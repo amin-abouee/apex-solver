@@ -110,3 +110,65 @@ fn ground_truth_loads_and_lies_inside_the_recording() -> TestResult {
     assert!(checked > 0, "no sequence with ground truth under {root:?}");
     Ok(())
 }
+
+/// Every recording's two SLAM cameras pair one to one within the stamp
+/// tolerance of the official evaluation (1 ms), and the IMU stream has no
+/// invalid sample dropped without notice.
+#[test]
+fn slam_cameras_pair_one_to_one_and_the_imu_is_ordered() -> TestResult {
+    let Some(root) = root() else {
+        writeln!(
+            std::io::stderr().lock(),
+            "APEX_LAMARIA_ROOT not set; skipping"
+        )?;
+        return Ok(());
+    };
+    for sequence in sequences(&root)
+        .iter()
+        .filter(|s| s.starts_with(root.join("training")))
+    {
+        let name = name(sequence)?;
+        let vrs = sequence.join("raw_data").join(format!("{name}.vrs"));
+        let mut recording = AriaRecording::open(&vrs)?;
+        let left = recording.sample_count(AriaSensor::SlamLeft);
+        let right = recording.sample_count(AriaSensor::SlamRight);
+        assert_eq!(left, right, "{name}: {left} left frames, {right} right");
+
+        let imu = recording.imu_samples(AriaSensor::ImuRight)?;
+        let stamps: Vec<i64> = imu.iter().map(|s| s.capture_ns).collect();
+        assert!(
+            stamps.windows(2).all(|w| w[0] < w[1]),
+            "{name}: IMU not increasing"
+        );
+        let total = recording.sample_count(AriaSensor::ImuRight);
+        assert!(
+            imu.len() * 100 >= total * 99,
+            "{name}: {} of {total} IMU samples valid",
+            imu.len()
+        );
+
+        let mut pairs = recording.into_stereo_pairs(1_000_000);
+        let mut count = 0usize;
+        let mut worst_gap_ns = 0i64;
+        for pair in pairs.by_ref() {
+            let pair = pair?;
+            let right = pair.right.as_ref().ok_or_else(|| {
+                format!(
+                    "{name}: left frame {} at {} ns has no partner within 1 ms",
+                    pair.left.frame_number, pair.left.capture_ns
+                )
+            })?;
+            worst_gap_ns = worst_gap_ns.max((right.capture_ns - pair.left.capture_ns).abs());
+            count += 1;
+        }
+        assert_eq!(count, left, "{name}");
+        assert_eq!(pairs.unpaired_left() + pairs.unpaired_right(), 0, "{name}");
+        writeln!(
+            std::io::stdout().lock(),
+            "{name}: {count} stereo pairs, worst left-right gap {:.0} us, {} of {total} IMU samples",
+            worst_gap_ns as f64 / 1e3,
+            imu.len()
+        )?;
+    }
+    Ok(())
+}

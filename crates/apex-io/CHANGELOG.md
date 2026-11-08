@@ -5,6 +5,17 @@ All notable changes to `apex-io` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- `vrs::stereo`: the Aria SLAM cameras as a stream of stereo pairs and the IMU as valid samples.
+  `AriaRecording::into_stereo_pairs(tolerance_ns)` yields `StereoPair { left, right }` in time order
+  (`StereoPairer` is the state machine). The two cameras are hardware-synchronized but their stamps differ by up
+  to 100 us in either direction, so a right frame may come first in a time-ordered merge; the pairing takes the
+  partner whichever arrives first. `AriaRecording::imu_samples(sensor)` keeps the samples the device flagged
+  valid for both accelerometer and gyroscope. Checked on all 23 LaMAria training recordings: one pair per frame,
+  worst gap 95 us, no invalid IMU sample.
+
 ## [0.5.0] - 2026-11-04
 
 ### Removed

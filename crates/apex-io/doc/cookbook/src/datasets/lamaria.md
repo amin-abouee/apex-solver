@@ -40,6 +40,26 @@ ground truth uses.
 `vrs_info --verify-index` checks the index against a full scan and the record
 chain; `R_06_medium` (749,793 records, 12 streams) passes both.
 
+## Stereo pairs and the IMU for odometry
+
+```rust
+use apex_io::vrs::aria::{AriaRecording, AriaSensor};
+
+let mut rec = AriaRecording::open("R_11_5cp.vrs")?;
+let imu = rec.imu_samples(AriaSensor::ImuRight)?;        // valid samples, as recorded
+let mut pairs = rec.into_stereo_pairs(1_000_000);        // 1 ms, in nanoseconds
+while let Some(pair) = pairs.next() {
+    let pair = pair?;
+    // pair.left, pair.right: the JPEG frames, undecoded
+}
+```
+
+The left and right SLAM cameras are hardware-synchronized, but their stamps differ by up to about 100 µs in
+either direction, so in a time-ordered merge the right frame of a pair can come first. `StereoPairer` pairs
+whichever arrives second; a left frame no right frame reaches is emitted alone and a right frame no left frame
+reaches is dropped, both counted (`unpaired_left`, `unpaired_right`). All 23 training recordings pair one to one.
+Use `capture_ns`, the integer stamp the ground truth and the LaMAria evaluation key on, not the record time.
+
 ## Writing
 
 `VrsWriter` writes streams, tags and per-record zstd or lz4, and builds the
