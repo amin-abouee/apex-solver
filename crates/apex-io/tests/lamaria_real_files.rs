@@ -172,3 +172,61 @@ fn slam_cameras_pair_one_to_one_and_the_imu_is_ordered() -> TestResult {
     }
     Ok(())
 }
+
+/// Every recording carries a usable factory calibration of the right IMU, and
+/// rectified accelerometer samples average to about one g over the first seconds.
+#[test]
+fn every_recording_has_a_factory_imu_calibration() -> TestResult {
+    let Some(root) = root() else {
+        writeln!(
+            std::io::stderr().lock(),
+            "APEX_LAMARIA_ROOT not set; skipping"
+        )?;
+        return Ok(());
+    };
+    for sequence in sequences(&root)
+        .iter()
+        .filter(|s| s.starts_with(root.join("training")))
+    {
+        let name = name(sequence)?;
+        let vrs = sequence.join("raw_data").join(format!("{name}.vrs"));
+        let mut recording = AriaRecording::open(&vrs)?;
+        let calibration = recording.imu_rectification(AriaSensor::ImuRight)?;
+        let imu = recording.imu_samples(AriaSensor::ImuRight)?;
+        let head: Vec<_> = imu.iter().take(2000).collect();
+        let mean_norm = |rectify: bool| {
+            let total: f64 = head
+                .iter()
+                .filter_map(|s| s.accel)
+                .map(|raw| {
+                    if rectify {
+                        calibration.accelerometer(raw).norm()
+                    } else {
+                        nalgebra::Vector3::new(
+                            f64::from(raw[0]),
+                            f64::from(raw[1]),
+                            f64::from(raw[2]),
+                        )
+                        .norm()
+                    }
+                })
+                .sum();
+            total / head.len() as f64
+        };
+        let (raw, rectified) = (mean_norm(false), mean_norm(true));
+        assert!(
+            (9.0..10.6).contains(&rectified),
+            "{name}: rectified |a| {rectified}"
+        );
+        writeln!(
+            std::io::stdout().lock(),
+            "{name}: first 2000 samples |a| raw {raw:.4}, rectified {rectified:.4}; gyro bias {:.4} {:.4} {:.4}; time offsets accel {:.2} ms gyro {:.2} ms",
+            calibration.gyroscope.bias.x,
+            calibration.gyroscope.bias.y,
+            calibration.gyroscope.bias.z,
+            1e3 * calibration.accelerometer.time_offset_s,
+            1e3 * calibration.gyroscope.time_offset_s,
+        )?;
+    }
+    Ok(())
+}

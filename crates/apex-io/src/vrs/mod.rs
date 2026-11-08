@@ -11,6 +11,7 @@ pub mod datalayout;
 pub mod description;
 pub mod error;
 pub mod format;
+pub mod imu_calibration;
 pub mod index;
 pub mod readahead;
 pub mod reader;
@@ -26,6 +27,7 @@ pub use format::{
     Compression, FILE_HEADER_SIZE, FileHeader, IndexEntry, RECORD_HEADER_SIZE, RecordHeader,
     RecordType, StreamId,
 };
+pub use imu_calibration::{ImuChannelCalibration, ImuRectification};
 pub use index::{IndexSource, RecordInfo};
 pub use readahead::SequentialReader;
 pub use reader::{ChainBreak, Cursor, Record, RecordFilter, RecordMeta, StoredRecord, VrsReader};

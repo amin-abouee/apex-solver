@@ -185,6 +185,16 @@ pub enum VrsError {
         sensor: &'static str,
     },
 
+    /// The recording's factory calibration (`calib_json` tag) is missing or has
+    /// no usable entry for the sensor.
+    #[error("factory calibration of {sensor}: {reason}")]
+    FactoryCalibration {
+        /// The sensor's label.
+        sensor: &'static str,
+        /// What is wrong.
+        reason: String,
+    },
+
     /// A sensor stream decoded to a different kind of sample than asked for.
     #[error("{sensor} is not a {expected} stream")]
     WrongSensor {

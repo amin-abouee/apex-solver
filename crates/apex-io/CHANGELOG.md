@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   partner whichever arrives first. `AriaRecording::imu_samples(sensor)` keeps the samples the device flagged
   valid for both accelerometer and gyroscope. Checked on all 23 LaMAria training recordings: one pair per frame,
   worst gap 95 us, no invalid IMU sample.
+- `vrs::imu_calibration`: `AriaRecording::imu_rectification(sensor)` reads the factory calibration from the
+  `calib_json` tag, `ImuRectification::{accelerometer, gyroscope}` rectify raw samples as `M^-1 (raw - bias)` like the
+  Project Aria tools, and the channels' time offsets to the device clock are reported (not applied). The VRS stream
+  holds raw samples, the official LaMAria pipeline rectifies them.
 
 ## [0.5.0] - 2026-11-04
 
