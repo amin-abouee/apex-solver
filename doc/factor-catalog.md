@@ -80,9 +80,9 @@ observability in every configuration.
 | `InverseDepthFactor<CAM>` | `InvDepthFactor3` (unstable) | anchor pixel + inverse depth; well-conditioned for distant landmarks |
 | `EssentialMatrixFactor` | `EssentialMatrixFactor` | scalar epipolar residual over the relative pose (scale-free) |
 | `EssentialMatrixConstraint` | `EssentialMatrixConstraint` | measured `(R_E, u_E)` as a 6D pose constraint |
-| `SampsonEssentialFactor` | — | signed Sampson-weighted epipolar residual per bearing pair over the relative pose; scale-free, analytic Jacobian |
+| `SampsonEssentialFactor` | — | signed Sampson-weighted epipolar residual per bearing pair over the relative pose; scale-free, analytic Jacobian. Prefer it over `EssentialMatrixFactor` (algebraic residual) when the residual should approximate an epipolar-line distance and be invariant to the scale of `t`; it needs unit bearings and a Levenberg-Marquardt solver (the scale invariance leaves the normal equations rank deficient) |
 | `BearingReprojectionFactor` | — | pose-only, fixed world points, 3-D cross-product residual `b × normalize(R p + t)` on a camera-from-world pose |
-| `Se2PatchFactor` | — | 52-point optical-flow patch, residual `I(warp)/mean − template/mean`, analytic 52×3 Jacobian including the patch-mean term; `[tx, ty, θ]` as an additive `RN` variable; 8-bit images via `GrayView` / `GrayU8Image` (no `image` crate) |
+| `Se2PatchFactor` | — | 52-point optical-flow patch, residual `I(warp)/mean − template/mean`, analytic 52×3 Jacobian including the patch-mean term; `[tx, ty, θ]` as an additive `RN` variable (an `SE2` variable is rejected at registration); 8-bit images via `GrayView` / `GrayU8Image` (no `image` crate). The Jacobian uses the two-pixel `image_grad` stencil, so on 8-bit texture it differs from central differences of the residual by up to about 3e-2 (exact on a ramp) |
 | `ProjectionFactor<CAM, OP>` | `GenericProjectionFactor` | 9 camera models, pose/point/intrinsics flags, smooth cheirality penalty |
 | `DepthFactor` / `OneSidedDepthFactor` | OKVIS `DepthErrorT` | 1D depth on a homogeneous landmark; one-sided variant penalizes only too-near points |
 | `HomogeneousPointFactor` | `HomogeneousPointFactor` | unary prior on an R⁴ homogeneous landmark |

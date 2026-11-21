@@ -66,7 +66,7 @@ edge; `bias::bias_random_walk_noise()` builds its `NoiseModel` from
 | `InverseDepthFactor<CAM>` | `(pose_i, anchor, pose_j)` | 2 | Inverse-depth landmark anchored at a pixel in the first view |
 | `SmartProjectionFactor<CAM>` | `N` poses (no landmark) | `2·N` | Structure-less multi-view factor; triangulates internally, self-whitening |
 | `EssentialMatrixFactor` | 1 relative pose `T_21` | `N` pairs | 2D–2D epipolar residual per normalized point pair |
-| `SampsonEssentialFactor` | 1 relative pose `T_21` | `N` pairs | Signed Sampson residual per bearing pair; invariant to translation scale, analytic Jacobian |
+| `SampsonEssentialFactor` | 1 relative pose `T_21` | `N` pairs | Signed Sampson residual per bearing pair; invariant to translation scale, analytic Jacobian. Use it instead of `EssentialMatrixFactor` (algebraic) for a residual that approximates epipolar-line distance; needs unit bearings and Levenberg-Marquardt (the scale invariance makes the normal equations rank deficient) |
 | `BearingReprojectionFactor` | 1 camera-from-world pose | `3·N` | `b × normalize(R p + t)` for fixed world points; zero residual and Jacobian at the camera centre |
 | `EssentialMatrixConstraint` | 1 relative pose `T_21` | 6 | Pose realizes a measured essential matrix (up to scale) |
 | `DepthFactor<ONESIDED>` | `(T_WS, homogeneous point, T_SC)` | 1 | RGB-D-style depth reading; `ONESIDED` penalizes only too-close points; self-whitening |
@@ -81,7 +81,7 @@ Generic over the pose group `G` (and the camera model where one is involved).
 | `PhotometricInverseRangeFactor<G>` | Photometric residual of one inverse-range point in one target frame, with affine brightness; paired with `AffinePriorFactor` (DSO's `λ_a·a² + λ_b·b²`) |
 | `PhotometricTwoViewFactor<G, CAM>` | Photometric residual between two views of a plane, with the camera extrinsic in both; self-whitening |
 | `PhotometricPatchFactor<G, CAM>` | FAST-LIVO2 photometric patch residual of one map point in one image |
-| `Se2PatchFactor` | Optical-flow patch alignment: 52 diamond-pattern samples of the current frame at an SE(2)-warped position against a mean-normalized template; variable `[tx, ty, θ]` as an additive `ManifoldType::RN` vector. Sampling helpers (`PATTERN_RAW`, `inbound`, `image_grad`, `GrayView`, `GrayU8Image`) live in `visual::patch_sampling` |
+| `Se2PatchFactor` | Optical-flow patch alignment: 52 diamond-pattern samples of the current frame at an SE(2)-warped position against a mean-normalized template; variable `[tx, ty, θ]` as an additive `ManifoldType::RN` vector (an `SE2` variable is rejected at registration); the Jacobian uses the two-pixel `image_grad` stencil and differs from central differences by up to ~3e-2 on 8-bit texture. Sampling helpers (`PATTERN_RAW`, `inbound`, `image_grad`, `GrayView`, `GrayU8Image`) live in `visual::patch_sampling`; only `GrayView` and `GrayU8Image` are also re-exported from `visual` |
 | `InverseDepthBearingFactor<G>` | Reprojection of an inverse-range landmark anchored in a host keyframe, measured in the tangent plane of the unit sphere |
 | `InverseDepthPlaneFactor<G>` | Reprojection of an inverse-depth landmark anchored in a host keyframe |
 | `InverseRangeProjectionFactor<G, CAM>` | A camera-0-anchored landmark observed by camera 1 at another keyframe |
