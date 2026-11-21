@@ -30,7 +30,11 @@ pub use homogeneous_point::HomogeneousPointFactor;
 pub use inverse_depth::InverseDepthFactor;
 pub use inverse_depth_bearing::InverseDepthBearingFactor;
 pub use inverse_depth_plane::InverseDepthPlaneFactor;
-pub use patch_sampling::{GrayU8Image, GrayView, PATTERN_RAW, PATTERN52_SIZE, image_grad, inbound};
+// The image types are re-exported because a caller builds them to construct
+// a `Se2PatchFactor`; the sampling helpers and the pattern (`inbound`,
+// `image_grad`, `PATTERN_RAW`, `PATTERN52_SIZE`) stay under
+// `patch_sampling::` rather than widening this namespace.
+pub use patch_sampling::{GrayU8Image, GrayView};
 pub use photometric_inverse_range::{
     AffinePriorFactor, GradientImage, PhotometricInverseRangeFactor, PhotometricPoint,
     PhotometricWeights,

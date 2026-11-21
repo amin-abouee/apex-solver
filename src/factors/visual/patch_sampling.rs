@@ -22,6 +22,10 @@
 //! Implementing a trait of this crate for `GrayImage` would break the orphan
 //! rule downstream, which is why the pixels travel as a slice.
 //!
+//! These helpers are reached through this module,
+//! `apex_solver::factors::visual::patch_sampling`; only the image types and the
+//! factor are re-exported flat from `factors::visual`.
+//!
 //! The arithmetic is the `f32` bilinear scheme of the original apex-cv
 //! implementation, unchanged, so results are bit-identical to it.
 
@@ -184,8 +188,13 @@ impl GrayU8Image {
     ///
     /// # Errors
     ///
-    /// The size does not fit in memory addressing.
+    /// `width · height` overflows `usize` (reachable on 32-bit targets); it is
+    /// checked before any pixel is generated. Otherwise the buffer has exactly
+    /// `width · height` entries and construction cannot fail.
     pub fn from_fn(width: u32, height: u32, pixel: impl Fn(u32, u32) -> u8) -> FactorResult<Self> {
+        if (width as usize).checked_mul(height as usize).is_none() {
+            check_pixels(width, height, 0)?;
+        }
         let pixels = (0..height)
             .flat_map(|y| (0..width).map(move |x| (x, y)))
             .map(|(x, y)| pixel(x, y))
@@ -226,9 +235,16 @@ impl GrayU8Image {
 /// Returns `true` if pixel `(x, y)` (rounded to nearest integer) is at least
 /// `radius` pixels away from all four image borders.
 ///
-/// An image no wider (or taller) than `2 · radius` has no such pixel; a
-/// negative or non-finite coordinate is never inbound.
+/// An image no wider (or taller) than `2 · radius` has no such pixel. A NaN
+/// coordinate, or one that rounds to a negative pixel (`x <= -0.5`), is never
+/// inbound, for any `radius`, including `0`: the explicit check matters there,
+/// because the `as u32` cast saturates negative and NaN values to `0`, which
+/// `radius = 0` would otherwise accept.
 pub fn inbound(image: GrayView<'_>, x: f32, y: f32, radius: u32) -> bool {
+    // False for NaN as well.
+    if !(x > -0.5 && y > -0.5) {
+        return false;
+    }
     let xi = x.round() as u32;
     let yi = y.round() as u32;
     xi >= radius
@@ -497,6 +513,29 @@ mod tests {
         }
         let empty = GrayU8Image::new(0, 0, Vec::new())?;
         assert!(!inbound(empty.view(), 0.0, 0.0, 0));
+        Ok(())
+    }
+
+    /// With `radius = 0` the `as u32` cast alone would accept a negative or NaN
+    /// coordinate (it saturates to 0); the explicit check refuses them.
+    #[test]
+    fn radius_zero_refuses_negative_and_nan_coordinates() -> TestResult {
+        let owned = textured(16, 12)?;
+        let image = owned.view();
+        for (x, y) in [
+            (-0.5, 5.0),
+            (-3.0, 5.0),
+            (5.0, -0.6),
+            (f32::NAN, 5.0),
+            (5.0, f32::NAN),
+            (f32::NEG_INFINITY, 5.0),
+            (f32::INFINITY, 5.0),
+        ] {
+            assert!(!inbound(image, x, y, 0), "({x}, {y})");
+        }
+        // -0.4 rounds to pixel 0, which is inside.
+        assert!(inbound(image, -0.4, 0.0, 0));
+        assert!(inbound(image, 0.0, 0.0, 0));
         Ok(())
     }
 
