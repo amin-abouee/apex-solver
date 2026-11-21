@@ -10,6 +10,7 @@ pub mod homogeneous_point;
 pub mod inverse_depth;
 pub mod inverse_depth_bearing;
 pub mod inverse_depth_plane;
+pub mod patch_sampling;
 pub mod photometric_inverse_range;
 pub mod photometric_patch;
 pub mod photometric_two_view;
@@ -28,6 +29,7 @@ pub use homogeneous_point::HomogeneousPointFactor;
 pub use inverse_depth::InverseDepthFactor;
 pub use inverse_depth_bearing::InverseDepthBearingFactor;
 pub use inverse_depth_plane::InverseDepthPlaneFactor;
+pub use patch_sampling::{GrayU8Image, GrayView, PATTERN_RAW, PATTERN52_SIZE, image_grad, inbound};
 pub use photometric_inverse_range::{
     AffinePriorFactor, GradientImage, PhotometricInverseRangeFactor, PhotometricPoint,
     PhotometricWeights,
