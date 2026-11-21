@@ -39,8 +39,17 @@
 //! `∇I_i` is the two-pixel central-difference gradient of
 //! [`image_grad`](super::patch_sampling::image_grad), not the exact derivative of
 //! the bilinear intensity, so on 8-bit texture the Jacobian differs from central
-//! differences of the residual by about one grey level per pixel (an ignored test
-//! records the size). On a linear ramp the two agree exactly.
+//! differences of the residual by about one grey level per pixel (an active test,
+//! `normalized_photometric_jacobian_stays_within_the_stencil_mismatch`, pins the
+//! measured bound). On a linear ramp the two agree exactly.
+//!
+//! # Out-of-bounds samples
+//!
+//! A pattern point whose warped position leaves the image (or whose template
+//! sample was invalid) contributes a zero residual row and a zero Jacobian row:
+//! `linearize` writes those zeros explicitly, so a caller's buffer need not be
+//! pre-zeroed. If fewer than half the points are inbound, or the sampled patch
+//! is black, the whole residual and Jacobian are zero.
 //!
 //! # Images
 //!
@@ -57,13 +66,16 @@ use nalgebra::Vector2;
 use super::patch_sampling::{
     GrayU8Image, GrayView, PATTERN_RAW, PATTERN52_SIZE, image_grad, inbound,
 };
-use crate::factors::Factor;
+use crate::core::variable::ManifoldVariable;
+use crate::factors::common::validate::{expect_manifolds, expect_size};
+use crate::factors::{Factor, FactorResult};
 
 /// Photometric patch factor using SE(2) warp.
 ///
 /// Holds the pre-extracted template intensities and a reference to the current frame.
-/// The optimizer variable connected to this factor is a single SE(2) element represented
-/// as `[tx, ty, θ]`.
+/// The optimizer variable connected to this factor is a single additive
+/// `[tx, ty, θ]` three-vector, registered as `ManifoldType::RN` (not
+/// `ManifoldType::SE2`; [`Factor::validate_variables`] rejects the latter).
 pub struct Se2PatchFactor {
     /// Normalized template patch intensities: `raw[i] / template_mean`.
     /// Zero for invalid (out-of-bounds) points.
@@ -94,6 +106,13 @@ impl Se2PatchFactor {
     /// # Returns
     /// `None` if fewer than half of the 52 pattern points land inside the image or the
     /// template mean is near zero.
+    ///
+    /// This returns an `Option` rather than a `FactorResult` on purpose: the
+    /// tracker builds one factor per point per pyramid level, and a patch near
+    /// the border or on a black region is an everyday, expected outcome that
+    /// the caller handles by dropping the point. A typed, logged error here
+    /// would put an error construction (and a log line) on that hot path for
+    /// a case that is not a fault.
     pub fn new(
         frame0: GrayView<'_>,
         center: Vector2<f64>,
@@ -296,6 +315,11 @@ fn write_jacobian(samples: &WarpedSamples, inv_mean: f64, jac: &mut faer::mat::M
         .enumerate()
     {
         if !valid {
+            // Not inbound: no sample, so no derivative. Explicit zeros keep
+            // the row defined whatever the caller's buffer held.
+            for col in 0..3 {
+                *jac.rb_mut().get_mut(i, col) = 0.0;
+            }
             continue;
         }
         let normalized = intensity * inv_mean;
@@ -308,7 +332,8 @@ fn write_jacobian(samples: &WarpedSamples, inv_mean: f64, jac: &mut faer::mat::M
 impl Factor for Se2PatchFactor {
     /// Compute the 52-D photometric residual and optional 52×3 Jacobian.
     ///
-    /// `params[0]` is the SE(2) variable as `[tx, ty, θ]`.
+    /// `params[0]` is the additive `[tx, ty, θ]` vector. Rows of points that
+    /// are not inbound are written as zeros, see the module docs.
     fn linearize(
         &self,
         params: &[&[f64]],
@@ -351,6 +376,16 @@ impl Factor for Se2PatchFactor {
 
     fn jacobian_shape(&self) -> (usize, usize) {
         (PATTERN52_SIZE, 3)
+    }
+
+    /// The variable is one plain 3-vector (`ManifoldType::RN`). An `SE2`
+    /// variable has the same three parameters but a different `right_plus`
+    /// (it rotates the translation step), so the additive Jacobian would be
+    /// silently wrong; it is rejected here instead.
+    fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
+        const FACTOR: &str = "Se2PatchFactor";
+        expect_manifolds(variables, &["Rn"], FACTOR)?;
+        expect_size(variables[0], 0, 3, FACTOR)
     }
 }
 
@@ -521,6 +556,10 @@ mod numerics_tests {
         })
     }
 
+    /// Largest analytic/finite-difference Jacobian gap the gradient stencil mismatch
+    /// allows: measured 3.09e-2 on this image and state, bounded with headroom.
+    const STENCIL_MISMATCH_BOUND: f64 = 5.0e-2;
+
     fn evaluate(
         factor: &Se2PatchFactor,
         state: &[f64; 3],
@@ -562,24 +601,24 @@ mod numerics_tests {
         Ok(())
     }
 
-    /// Executable specification, ignored: on a textured 8-bit image the analytic
-    /// Jacobian differs from central differences of the residual by ~3e-2, against
-    /// the 2e-4 apex-cv aimed for.
+    /// The analytic Jacobian versus central differences of the residual on 8-bit
+    /// texture, with the error bound the gradient stencil allows.
     ///
-    /// The cause is not the patch-mean term. The residual is `I_i / mean(I) - T_i`
-    /// and the Jacobian does carry `-(I_i / m^2) * d(mean)/d(state)` (it is exact
-    /// on a ramp, see `jacobian_matches_finite_differences`, which fails by 8e-3
-    /// when that term is dropped). The gap is that `image_grad` returns a
-    /// two-pixel-stencil central-difference gradient while the sampled intensity
-    /// is the bilinear interpolant, whose per-cell derivative is a one-pixel
-    /// difference. On a ramp the two agree; on 8-bit texture they differ by the
-    /// quantization and curvature of neighbouring pixels (about one grey level
-    /// per pixel, ~1e-2 of the normalized intensity), independent of the
-    /// finite-difference step. Closing it needs the exact interpolant gradient,
-    /// which changes the numerics and is deliberately not part of this move.
+    /// The residual is `I_i / mean(I) - T_i` and the Jacobian carries the
+    /// patch-mean term `-(I_i / m^2) * d(mean)/d(state)` (it is exact on a ramp,
+    /// see `jacobian_matches_finite_differences`, which fails by 8e-3 when that
+    /// term is dropped). What remains is a stencil mismatch: `image_grad` returns
+    /// a two-pixel central-difference gradient while the sampled intensity is the
+    /// bilinear interpolant, whose per-cell derivative is a one-pixel difference.
+    /// On a ramp the two agree; on 8-bit texture they differ by the quantization
+    /// and curvature of neighbouring pixels (about one grey level per pixel),
+    /// independent of the finite-difference step. Closing it needs the exact
+    /// interpolant gradient, which changes the numerics and is deliberately not
+    /// part of the move, so this test pins the measured size instead of the
+    /// 2e-4 an exact gradient would reach. A regression that drops the mean term
+    /// or breaks the rotation column exceeds the bound.
     #[test]
-    #[ignore = "image_grad is a two-pixel central difference, not the derivative of the bilinear intensity; ~3e-2 mismatch on 8-bit texture"]
-    fn normalized_photometric_jacobian_matches_finite_differences() -> TestResult {
+    fn normalized_photometric_jacobian_stays_within_the_stencil_mismatch() -> TestResult {
         let image = textured(200, 180)?;
         let factor = Se2PatchFactor::new(
             image.view(),
@@ -610,7 +649,7 @@ mod numerics_tests {
         }
 
         assert!(
-            maximum_error < 2.0e-4,
+            maximum_error < STENCIL_MISMATCH_BOUND,
             "maximum analytic/finite-difference error is {maximum_error:.3e}"
         );
         Ok(())
@@ -632,6 +671,70 @@ mod numerics_tests {
         let (residual, jacobian) = evaluate(&factor, &[80.0, 60.0, 0.0], true);
         assert!(residual.iter().all(|&v| v == 0.0));
         assert!(jacobian.iter().all(|&v| v == 0.0));
+        Ok(())
+    }
+
+    /// An SE(2) variable has three parameters too, but its `right_plus` rotates
+    /// the translation step, so the additive Jacobian would be silently wrong:
+    /// registration accepts only the plain `RN` vector.
+    #[test]
+    fn registration_accepts_rn_and_rejects_se2() -> TestResult {
+        use crate::core::variable::Variable;
+        use apex_manifolds::rn::Rn;
+        use apex_manifolds::se2::SE2;
+
+        let image = textured(160, 120)?;
+        let factor = Se2PatchFactor::new(
+            image.view(),
+            Vector2::new(80.0, 60.0),
+            Arc::new(image.clone()),
+            2.0,
+        )
+        .ok_or("failed to construct a valid patch factor")?;
+
+        let rn: Variable<Rn> =
+            Variable::new(Rn::new(nalgebra::DVector::from_vec(vec![80.0, 60.0, 0.0])));
+        let rn2: Variable<Rn> = Variable::new(Rn::new(nalgebra::DVector::zeros(2)));
+        let se2: Variable<SE2> = Variable::new(SE2::from_xy_angle(80.0, 60.0, 0.0));
+        assert!(factor.validate_variables(&[&rn]).is_ok());
+        assert!(factor.validate_variables(&[&se2]).is_err());
+        assert!(factor.validate_variables(&[&rn2]).is_err());
+        assert!(factor.validate_variables(&[]).is_err());
+        assert!(factor.validate_variables(&[&rn, &rn]).is_err());
+        Ok(())
+    }
+
+    /// Rows of samples that are not inbound are written as zeros even when the
+    /// caller's buffers held other values.
+    #[test]
+    fn out_of_bounds_rows_are_written_as_zeros() -> TestResult {
+        let image = textured(160, 120)?;
+        let factor = Se2PatchFactor::new(
+            image.view(),
+            Vector2::new(80.0, 60.0),
+            Arc::new(image.clone()),
+            2.0,
+        )
+        .ok_or("failed to construct a valid patch factor")?;
+        // Shifted so the left part of the pattern leaves the image but more
+        // than half of it stays inbound.
+        let state = [3.0, 60.0, 0.0];
+        let rows = factor.residual_dim();
+        let mut residual = vec![9.0; rows];
+        let mut data = vec![9.0; rows * 3];
+        let jacobian = faer::mat::MatMut::from_column_major_slice_mut(&mut data, rows, 3);
+        factor.linearize(&[&state], &mut residual, Some(jacobian));
+        let zero_rows: Vec<usize> = (0..rows).filter(|&i| residual[i] == 0.0).collect();
+        assert!(
+            !zero_rows.is_empty() && zero_rows.len() < rows / 2,
+            "expected some, but fewer than half, out-of-bounds rows: {}",
+            zero_rows.len()
+        );
+        for &i in &zero_rows {
+            for col in 0..3 {
+                assert_eq!(data[col * rows + i], 0.0, "row {i} col {col}");
+            }
+        }
         Ok(())
     }
 
