@@ -81,6 +81,7 @@ Generic over the pose group `G` (and the camera model where one is involved).
 | `PhotometricInverseRangeFactor<G>` | Photometric residual of one inverse-range point in one target frame, with affine brightness; paired with `AffinePriorFactor` (DSO's `λ_a·a² + λ_b·b²`) |
 | `PhotometricTwoViewFactor<G, CAM>` | Photometric residual between two views of a plane, with the camera extrinsic in both; self-whitening |
 | `PhotometricPatchFactor<G, CAM>` | FAST-LIVO2 photometric patch residual of one map point in one image |
+| `Se2PatchFactor` | Optical-flow patch alignment: 52 diamond-pattern samples of the current frame at an SE(2)-warped position against a mean-normalized template; variable `[tx, ty, θ]` as an additive `ManifoldType::RN` vector. Sampling helpers (`PATTERN_RAW`, `inbound`, `image_grad`, `GrayView`, `GrayU8Image`) live in `visual::patch_sampling` |
 | `InverseDepthBearingFactor<G>` | Reprojection of an inverse-range landmark anchored in a host keyframe, measured in the tangent plane of the unit sphere |
 | `InverseDepthPlaneFactor<G>` | Reprojection of an inverse-depth landmark anchored in a host keyframe |
 | `InverseRangeProjectionFactor<G, CAM>` | A camera-0-anchored landmark observed by camera 1 at another keyframe |

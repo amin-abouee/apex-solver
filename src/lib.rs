@@ -67,7 +67,9 @@ pub use core::marginalization::{
 pub use core::noise::{InformationRepair, NoiseModel, RepairStrategy, RepairSummary};
 pub use factors::Factor;
 pub use factors::pose::{BetweenFactor, EuclideanPriorFactor, PriorFactor};
-pub use factors::visual::{BearingReprojectionFactor, ProjectionFactor, SampsonEssentialFactor};
+pub use factors::visual::{
+    BearingReprojectionFactor, ProjectionFactor, SampsonEssentialFactor, Se2PatchFactor,
+};
 pub use linearizer::JacobianEvaluation;
 
 // Re-export linear algebra types

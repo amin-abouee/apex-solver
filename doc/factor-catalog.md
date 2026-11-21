@@ -82,6 +82,7 @@ observability in every configuration.
 | `EssentialMatrixConstraint` | `EssentialMatrixConstraint` | measured `(R_E, u_E)` as a 6D pose constraint |
 | `SampsonEssentialFactor` | — | signed Sampson-weighted epipolar residual per bearing pair over the relative pose; scale-free, analytic Jacobian |
 | `BearingReprojectionFactor` | — | pose-only, fixed world points, 3-D cross-product residual `b × normalize(R p + t)` on a camera-from-world pose |
+| `Se2PatchFactor` | — | 52-point optical-flow patch, residual `I(warp)/mean − template/mean`, analytic 52×3 Jacobian including the patch-mean term; `[tx, ty, θ]` as an additive `RN` variable; 8-bit images via `GrayView` / `GrayU8Image` (no `image` crate) |
 | `ProjectionFactor<CAM, OP>` | `GenericProjectionFactor` | 9 camera models, pose/point/intrinsics flags, smooth cheirality penalty |
 | `DepthFactor` / `OneSidedDepthFactor` | OKVIS `DepthErrorT` | 1D depth on a homogeneous landmark; one-sided variant penalizes only too-near points |
 | `HomogeneousPointFactor` | `HomogeneousPointFactor` | unary prior on an R⁴ homogeneous landmark |

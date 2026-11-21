@@ -43,6 +43,7 @@ use apex_solver::factors::visual::{
     DepthFactor, EssentialMatrixConstraint, EssentialMatrixFactor, HomogeneousPointFactor,
     OneSidedDepthFactor,
 };
+use apex_solver::factors::visual::{GrayU8Image, Se2PatchFactor};
 use apex_solver::factors::visual::{IntensityImage, PhotometricPatchFactor};
 use apex_solver::factors::visual::{InverseDepthBearingFactor, InverseDepthPlaneFactor};
 use apex_solver::factors::visual::{InverseRangeProjectionFactor, StereoInverseRangeFactor};
@@ -2778,5 +2779,53 @@ fn bearing_reprojection_factor_recovers_a_camera_pose() -> Result<(), Box<dyn st
         .norm();
     assert!(t_err < 1e-3, "translation error {t_err:.2e}");
     assert!(r_err < 1e-3, "rotation error {r_err:.2e}");
+    Ok(())
+}
+
+/// The SE(2) patch factor aligns a 52-point template to a translated copy of the
+/// same texture. The variable is the `[tx, ty, theta]` three-vector, additive.
+#[test]
+fn se2_patch_factor_tracks_a_translated_texture() -> Result<(), Box<dyn std::error::Error>> {
+    let texture = |x: f64, y: f64| {
+        let value = 120.0 + 50.0 * (0.16 * x + 0.09 * y).sin() + 35.0 * (0.11 * x - 0.14 * y).cos();
+        value.clamp(1.0, 254.0) as u8
+    };
+    let (shift_x, shift_y) = (1.2, -0.8);
+    let frame0 = GrayU8Image::from_fn(160, 120, |x, y| texture(f64::from(x), f64::from(y)))?;
+    let frame1 = GrayU8Image::from_fn(160, 120, |x, y| {
+        texture(f64::from(x) - shift_x, f64::from(y) - shift_y)
+    })?;
+    let center = Vector2::new(80.0, 60.0);
+    let factor = Se2PatchFactor::new(frame0.view(), center, std::sync::Arc::new(frame1), 2.0)
+        .ok_or("the template patch is inside the image")?;
+
+    let mut problem = Problem::new(JacobianMode::Sparse);
+    let key = problem.add_variable(
+        ManifoldType::RN,
+        DVector::from_vec(vec![center.x, center.y, 0.0]),
+    );
+    problem.add_residual_block_with_noise(
+        &[key],
+        Box::new(factor),
+        None,
+        NoiseModel::from_sigmas(&[0.05; 52])?,
+    )?;
+    let mut solver = lm_solver(100);
+    let result = solver.optimize(&mut problem)?;
+
+    let state = result.parameters[key].as_param_slice();
+    assert!(
+        (state[0] - (center.x + shift_x)).abs() < 0.1,
+        "tx {} expected {}",
+        state[0],
+        center.x + shift_x
+    );
+    assert!(
+        (state[1] - (center.y + shift_y)).abs() < 0.1,
+        "ty {} expected {}",
+        state[1],
+        center.y + shift_y
+    );
+    assert!(state[2].abs() < 0.02, "theta {}", state[2]);
     Ok(())
 }
