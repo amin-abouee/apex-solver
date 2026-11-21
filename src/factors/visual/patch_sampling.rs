@@ -135,12 +135,12 @@ impl<'a> GrayView<'a> {
         })
     }
 
-    /// Image width [px].
+    /// Image width in pixels.
     pub fn width(&self) -> u32 {
         self.width
     }
 
-    /// Image height [px].
+    /// Image height in pixels.
     pub fn height(&self) -> u32 {
         self.height
     }
@@ -202,12 +202,12 @@ impl GrayU8Image {
         Self::new(width, height, pixels)
     }
 
-    /// Image width [px].
+    /// Image width in pixels.
     pub fn width(&self) -> u32 {
         self.width
     }
 
-    /// Image height [px].
+    /// Image height in pixels.
     pub fn height(&self) -> u32 {
         self.height
     }

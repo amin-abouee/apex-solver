@@ -1,6 +1,6 @@
 //! SE(2) photometric patch factor for optical-flow tracking.
 //!
-//! [`Se2PatchFactor`] implements [`Factor`](crate::factors::Factor) and computes:
+//! [`Se2PatchFactor`] implements [`Factor`] and computes:
 //!
 //! - **Residual** (52-D): normalized intensity difference between the template patch
 //!   (extracted from frame 0) and the current patch (sampled from frame 1 at the
@@ -37,7 +37,7 @@
 //! border is a discontinuity, not a derivative.
 //!
 //! `∇I_i` is the two-pixel central-difference gradient of
-//! [`image_grad`](super::patch_sampling::image_grad), not the exact derivative of
+//! [`image_grad`], not the exact derivative of
 //! the bilinear intensity, so on 8-bit texture the Jacobian differs from central
 //! differences of the residual by about one grey level per pixel (an active test,
 //! `normalized_photometric_jacobian_stays_within_the_stencil_mismatch`, pins the
