@@ -38,6 +38,7 @@ use apex_solver::factors::lidar::{
 use apex_solver::factors::navigation::{GpsAsyncFactor, GpsFactor};
 use apex_solver::factors::ranging::bearing::BearingFactor;
 use apex_solver::factors::ranging::range::PosePoseRangeFactor;
+use apex_solver::factors::visual::{BearingReprojectionFactor, SampsonEssentialFactor};
 use apex_solver::factors::visual::{
     DepthFactor, EssentialMatrixConstraint, EssentialMatrixFactor, HomogeneousPointFactor,
     OneSidedDepthFactor,
@@ -2682,4 +2683,100 @@ fn every_exported_factor_is_exercised_by_an_integration_test() {
         "these exported factors have no integration coverage: {missing:?}\n\
          Add a scenario to tests/factor_coverage.rs."
     );
+}
+
+/// The Sampson-weighted epipolar factor recovers rotation and translation
+/// direction from unit bearings; scale is the factor's null direction, which
+/// Levenberg-Marquardt damping handles.
+#[test]
+fn sampson_essential_factor_recovers_rotation_and_direction()
+-> Result<(), Box<dyn std::error::Error>> {
+    let t_21 = SE3::new(
+        Vector3::new(0.8, -0.2, 0.1),
+        UnitQuaternion::from_euler_angles(0.03, 0.08, -0.05),
+    );
+    let rot = t_21.rotation_so3().rotation_matrix();
+    let trans = t_21.translation();
+    let mut b1 = Vec::new();
+    let mut b2 = Vec::new();
+    for i in 0..12 {
+        let a = i as f64 * 0.5;
+        let x1 = Vector3::new(0.4 * a.cos(), 0.3 * a.sin(), 3.0 + 0.2 * a);
+        b1.push(x1.normalize());
+        b2.push((rot * x1 + trans).normalize());
+    }
+
+    let mut problem = Problem::new(JacobianMode::Sparse);
+    let key = problem.add_variable(
+        ManifoldType::SE3,
+        nudge_se3(&t_21, [0.05, 0.05, -0.05, 0.04, -0.03, 0.05]),
+    );
+    problem.add_residual_block_with_noise(
+        &[key],
+        Box::new(SampsonEssentialFactor::new(b1, b2)?),
+        None,
+        NoiseModel::from_sigmas(&[1e-3; 12])?,
+    )?;
+    let mut solver = lm_solver(150);
+    let result = solver.optimize(&mut problem)?;
+
+    let hat = se3_of(result.parameters[key].as_param_slice());
+    let rot_err = hat
+        .rotation_so3()
+        .between(&t_21.rotation_so3(), None, None)
+        .log(None)
+        .axis_angle()
+        .norm();
+    assert!(rot_err < 1e-2, "relative rotation error {rot_err:.5} rad");
+    let dir_err = (hat.translation().normalize() - trans.normalize()).norm();
+    assert!(dir_err < 5e-2, "translation direction error {dir_err:.5}");
+    Ok(())
+}
+
+/// The bearing reprojection factor recovers a camera-from-world pose from
+/// fixed points and their measured bearings.
+#[test]
+fn bearing_reprojection_factor_recovers_a_camera_pose() -> Result<(), Box<dyn std::error::Error>> {
+    let truth = SE3::new(
+        Vector3::new(0.2, -0.1, 5.0),
+        UnitQuaternion::from_euler_angles(0.1, -0.2, 0.15),
+    );
+    let rot = truth.rotation_so3().rotation_matrix();
+    let trans = truth.translation();
+    let points: Vec<Vector3<f64>> = (0..10)
+        .map(|i| {
+            let a = i as f64 * 0.7;
+            Vector3::new(1.5 * a.cos(), 1.2 * a.sin(), 0.3 * i as f64 - 1.0)
+        })
+        .collect();
+    let bearings: Vec<Vector3<f64>> = points
+        .iter()
+        .map(|p| (rot * p + trans).normalize())
+        .collect();
+
+    let mut problem = Problem::new(JacobianMode::Sparse);
+    let key = problem.add_variable(
+        ManifoldType::SE3,
+        nudge_se3(&truth, [0.1, -0.1, 0.1, 0.05, -0.04, 0.06]),
+    );
+    problem.add_residual_block_with_noise(
+        &[key],
+        Box::new(BearingReprojectionFactor::new(points, bearings)?),
+        None,
+        NoiseModel::from_sigmas(&[1e-3; 30])?,
+    )?;
+    let mut solver = lm_solver(100);
+    let result = solver.optimize(&mut problem)?;
+
+    let hat = se3_of(result.parameters[key].as_param_slice());
+    let t_err = (hat.translation() - trans).norm();
+    let r_err = hat
+        .rotation_so3()
+        .between(&truth.rotation_so3(), None, None)
+        .log(None)
+        .axis_angle()
+        .norm();
+    assert!(t_err < 1e-3, "translation error {t_err:.2e}");
+    assert!(r_err < 1e-3, "rotation error {r_err:.2e}");
+    Ok(())
 }

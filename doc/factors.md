@@ -66,6 +66,8 @@ edge; `bias::bias_random_walk_noise()` builds its `NoiseModel` from
 | `InverseDepthFactor<CAM>` | `(pose_i, anchor, pose_j)` | 2 | Inverse-depth landmark anchored at a pixel in the first view |
 | `SmartProjectionFactor<CAM>` | `N` poses (no landmark) | `2·N` | Structure-less multi-view factor; triangulates internally, self-whitening |
 | `EssentialMatrixFactor` | 1 relative pose `T_21` | `N` pairs | 2D–2D epipolar residual per normalized point pair |
+| `SampsonEssentialFactor` | 1 relative pose `T_21` | `N` pairs | Signed Sampson residual per bearing pair; invariant to translation scale, analytic Jacobian |
+| `BearingReprojectionFactor` | 1 camera-from-world pose | `3·N` | `b × normalize(R p + t)` for fixed world points; zero residual and Jacobian at the camera centre |
 | `EssentialMatrixConstraint` | 1 relative pose `T_21` | 6 | Pose realizes a measured essential matrix (up to scale) |
 | `DepthFactor<ONESIDED>` | `(T_WS, homogeneous point, T_SC)` | 1 | RGB-D-style depth reading; `ONESIDED` penalizes only too-close points; self-whitening |
 | `HomogeneousPointFactor` | 1 homogeneous 4D point | 3 | Unary prior on a dehomogenized position; self-whitening |

@@ -2,6 +2,7 @@
 //! homogeneous landmark parameterizations, epipolar geometry, and
 //! structure-less smart projection.
 
+pub mod bearing_reprojection;
 pub mod depth;
 pub mod essential_matrix;
 pub mod extrinsic_projection;
@@ -13,11 +14,13 @@ pub mod photometric_inverse_range;
 pub mod photometric_patch;
 pub mod photometric_two_view;
 pub mod projection;
+pub mod sampson_essential;
 pub mod smart_projection;
 pub mod stereo;
 pub mod stereo_inverse_range;
 pub mod time_offset_projection;
 
+pub use bearing_reprojection::BearingReprojectionFactor;
 pub use depth::{DepthFactor, OneSidedDepthFactor, RegularDepthFactor};
 pub use essential_matrix::{EssentialMatrixConstraint, EssentialMatrixFactor};
 pub use extrinsic_projection::ExtrinsicProjectionFactor;
@@ -33,6 +36,7 @@ pub use photometric_patch::IntensityImage;
 pub use photometric_patch::PhotometricPatchFactor;
 pub use photometric_two_view::{PhotometricTwoViewFactor, PlanePoint, ReferenceView};
 pub use projection::{OptimizationConfig, ProjectionFactor};
+pub use sampson_essential::SampsonEssentialFactor;
 pub use smart_projection::{SmartProjectionFactor, TriangulationStatus};
 pub use stereo::{StereoCalibration, StereoFactor, StereoPoint2};
 pub use stereo_inverse_range::{InverseRangeProjectionFactor, StereoInverseRangeFactor};
