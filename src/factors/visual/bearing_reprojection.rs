@@ -31,6 +31,14 @@
 //! ∂e/∂ξ = [b]ₓ · (I − n nᵀ)/|q| · [ R , −R [p]ₓ ]        (3 × 6)
 //! ```
 //!
+//! # Cheirality is not enforced
+//!
+//! The residual `b × n` is zero when the point direction `n` is parallel *or
+//! antiparallel* to the bearing: a point behind the camera that lies on the
+//! bearing's line, on the wrong side, has zero residual too. Nothing here
+//! penalises a negative depth, so keep the initial pose close enough that the
+//! points start in front of the camera, or check depths afterwards.
+//!
 //! A point at the camera centre (`|q|` below `1e-12`) has no ray to compare:
 //! its residual and Jacobian are both zero.
 
@@ -71,12 +79,14 @@ fn point_residual(
 
 /// Angular reprojection of fixed world points under one camera-from-world
 /// `SE3` pose; `3 · N` residual rows.
+///
+/// The residual is zero when a point is parallel **or antiparallel** to its
+/// bearing; cheirality is not enforced (see the module docs). Read the data
+/// back through [`points`](Self::points) and [`bearings`](Self::bearings).
 #[derive(Clone)]
 pub struct BearingReprojectionFactor {
-    /// World points.
-    pub points: Vec<Vector3<f64>>,
-    /// Measured unit bearings in the camera frame, one per point.
-    pub bearings: Vec<Vector3<f64>>,
+    points: Vec<Vector3<f64>>,
+    bearings: Vec<Vector3<f64>>,
 }
 
 impl BearingReprojectionFactor {
@@ -103,6 +113,16 @@ impl BearingReprojectionFactor {
     /// Number of correspondences.
     pub fn num_points(&self) -> usize {
         self.points.len()
+    }
+
+    /// The world points.
+    pub fn points(&self) -> &[Vector3<f64>] {
+        &self.points
+    }
+
+    /// The measured unit bearings in the camera frame, one per point.
+    pub fn bearings(&self) -> &[Vector3<f64>] {
+        &self.bearings
     }
 }
 

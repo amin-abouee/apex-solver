@@ -17,6 +17,17 @@
 //! first-order equal to the point-to-epipolar-line distance. Where the
 //! denominator is below `1e-12` the residual and its Jacobian are zero.
 //!
+//! # Scale invariance needs Levenberg-Marquardt
+//!
+//! The residual is *exactly* invariant to the scale of `t`: scaling `t` by `s`
+//! scales both the numerator and the denominator by `s`. The Jacobian therefore
+//! has a null direction along `t` (the translation magnitude), the normal
+//! equations `JᵀJ` are rank deficient by one, and plain Gauss-Newton has no
+//! unique step. Solve with Levenberg-Marquardt (damping makes the system
+//! definite and leaves the scale where it started), not Gauss-Newton. The
+//! recovered translation is a direction; its length is whatever the initial
+//! value had.
+//!
 //! # Jacobian
 //!
 //! Analytic, `N × 6`, for the right perturbation `T' = T ∘ Exp(ρ, θ)`
@@ -79,21 +90,28 @@ fn sampson_residual(e: &Matrix3<f64>, b1: &Vector3<f64>, b2: &Vector3<f64>) -> f
 /// Signed Sampson residual per bearing pair, over the relative pose `T_21`.
 ///
 /// The bearings are fixed at construction and must be **unit vectors** (the
-/// tangent projections `I − bbᵀ` assume it); the only variable is the relative `SE3` pose with `b₂ ∝ R·b₁ + t`.
+/// tangent projections `I − bbᵀ` and the analytic Jacobian assume it, so
+/// [`new`](Self::new) rejects any bearing whose norm is not within `1e-9` of
+/// one); the only variable is the relative `SE3` pose with `b₂ ∝ R·b₁ + t`.
+/// The fields are private so the unit invariant cannot be broken afterwards;
+/// read them through [`bearings_1`](Self::bearings_1) and
+/// [`bearings_2`](Self::bearings_2).
 #[derive(Clone)]
 pub struct SampsonEssentialFactor {
-    /// Bearings in view 1.
-    pub bearings_1: Vec<Vector3<f64>>,
-    /// The matched bearings in view 2.
-    pub bearings_2: Vec<Vector3<f64>>,
+    bearings_1: Vec<Vector3<f64>>,
+    bearings_2: Vec<Vector3<f64>>,
 }
+
+/// How far a bearing's norm may be from one.
+const UNIT_TOLERANCE: f64 = 1e-9;
 
 impl SampsonEssentialFactor {
     /// Create the factor from matched bearing pairs, one residual row each.
     ///
     /// # Errors
     ///
-    /// The lists are empty or differ in length.
+    /// The lists are empty or differ in length, or a bearing is not a unit
+    /// vector within `1e-9` (this includes NaN and infinite entries).
     pub fn new(bearings_1: Vec<Vector3<f64>>, bearings_2: Vec<Vector3<f64>>) -> FactorResult<Self> {
         const FACTOR: &str = "SampsonEssentialFactor";
         crate::factors::common::validate::expect_at_least(
@@ -111,6 +129,20 @@ impl SampsonEssentialFactor {
             }
             .log());
         }
+        for bearing in bearings_1.iter().chain(&bearings_2) {
+            let norm = bearing.norm();
+            let deviation = (norm - 1.0).abs();
+            // A NaN norm (a NaN entry) is rejected too.
+            if deviation.is_nan() || deviation > UNIT_TOLERANCE {
+                return Err(FactorError::InvalidValue {
+                    factor: FACTOR,
+                    what: "bearing norm",
+                    requirement: "1 within 1e-9",
+                    value: norm,
+                }
+                .log());
+            }
+        }
         Ok(Self {
             bearings_1,
             bearings_2,
@@ -120,6 +152,16 @@ impl SampsonEssentialFactor {
     /// Number of bearing pairs.
     pub fn num_pairs(&self) -> usize {
         self.bearings_1.len()
+    }
+
+    /// The unit bearings in view 1.
+    pub fn bearings_1(&self) -> &[Vector3<f64>] {
+        &self.bearings_1
+    }
+
+    /// The matched unit bearings in view 2, same order as [`bearings_1`](Self::bearings_1).
+    pub fn bearings_2(&self) -> &[Vector3<f64>] {
+        &self.bearings_2
     }
 }
 
@@ -269,6 +311,32 @@ mod tests {
             crate::factors::common::conformance::evaluate(&factor, &[still.as_param_slice()]);
         assert_eq!(residual, vec![0.0]);
         assert!(jacobian.iter().all(|v| *v == 0.0));
+        Ok(())
+    }
+
+    #[test]
+    fn constructor_rejects_non_unit_and_non_finite_bearings() {
+        let unit = Vector3::z();
+        for bad in [
+            Vector3::new(0.0, 0.0, 1.001),
+            Vector3::zeros(),
+            Vector3::new(f64::NAN, 0.0, 1.0),
+            Vector3::new(f64::INFINITY, 0.0, 0.0),
+        ] {
+            assert!(SampsonEssentialFactor::new(vec![bad], vec![unit]).is_err());
+            assert!(SampsonEssentialFactor::new(vec![unit], vec![bad]).is_err());
+        }
+        // A rounding-level deviation is fine.
+        let almost = Vector3::new(0.0, 0.0, 1.0 + 1e-12);
+        assert!(SampsonEssentialFactor::new(vec![almost], vec![unit]).is_ok());
+    }
+
+    #[test]
+    fn getters_expose_the_bearings() -> TestResult {
+        let (a, b) = (Vector3::x(), Vector3::y());
+        let factor = SampsonEssentialFactor::new(vec![a], vec![b])?;
+        assert_eq!(factor.bearings_1(), &[a]);
+        assert_eq!(factor.bearings_2(), &[b]);
         Ok(())
     }
 
