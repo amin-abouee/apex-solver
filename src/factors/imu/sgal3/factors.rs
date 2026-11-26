@@ -160,10 +160,20 @@ fn evaluate(
     let reference = preint.speed_and_biases_ref();
     let db_g = b_g - reference.gyro_bias();
     let db_a = b_a - reference.accel_bias();
+    // Map frame-t0 bias derivatives into `delta_q`'s right-tangent frame via
+    // `ΔRᵀ`, matching `SGal3::right_plus` (which multiplies translation and
+    // velocity tangent increments by `ΔR`).
+    let rt = preint.delta_q().inverse().to_rotation_matrix().into_inner();
+    let dp_dbg_local = rt * preint.dp_db_g();
+    let dp_dba_local = -(rt * preint.dp_db_a());
+    let dv_dbg_local = rt * preint.dv_db_g();
+    let dv_dba_local = -(rt * preint.dv_db_a());
+    let dtheta_dbg = preint.dtheta_db_g();
+
     let correction = SGal3Tangent::new(
-        preint.dp_db_g() * db_g - preint.c_doubleintegral() * db_a,
-        preint.dv_db_g() * db_g - preint.c_integral() * db_a,
-        -preint.dalpha_db_g() * db_g,
+        dp_dbg_local * db_g + dp_dba_local * db_a,
+        dv_dbg_local * db_g + dv_dba_local * db_a,
+        dtheta_dbg * db_g,
         0.0,
     );
 
@@ -225,23 +235,24 @@ fn evaluate(
         jac_gc_uncorrected * d_gc_uncorrected_d_state_i + jac_correction * d_correction_d_state_i;
     let d_gc_d_state_j = jac_correction * d_correction_d_state_j;
 
-    // The correction enters as [ρ, ν, θ] blocks; it does not touch time.
+    // The correction enters as [ρ, ν, θ] blocks in `Δ`'s right tangent space;
+    // it does not touch time.
     let mut d_correction_d_bias = SMatrix::<f64, 10, 6>::zeros();
     d_correction_d_bias
         .fixed_view_mut::<3, 3>(0, 0)
-        .copy_from(preint.dp_db_g());
+        .copy_from(&dp_dbg_local);
     d_correction_d_bias
         .fixed_view_mut::<3, 3>(3, 0)
-        .copy_from(preint.dv_db_g());
+        .copy_from(&dv_dbg_local);
     d_correction_d_bias
         .fixed_view_mut::<3, 3>(6, 0)
-        .copy_from(&(-preint.dalpha_db_g()));
+        .copy_from(&dtheta_dbg);
     d_correction_d_bias
         .fixed_view_mut::<3, 3>(0, 3)
-        .copy_from(&(-preint.c_doubleintegral()));
+        .copy_from(&dp_dba_local);
     d_correction_d_bias
         .fixed_view_mut::<3, 3>(3, 3)
-        .copy_from(&(-preint.c_integral()));
+        .copy_from(&dv_dba_local);
 
     Interval {
         residual: SVector::<f64, 10>::from_column_slice(tangent.as_slice()),

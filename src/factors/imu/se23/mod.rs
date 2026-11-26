@@ -3,7 +3,7 @@
 pub mod factors;
 pub mod gravity;
 
-pub use factors::{CombinedImuFactor, ImuFactor};
+pub use factors::{CalibratedCombinedImuFactor, CombinedImuFactor, ImuFactor};
 pub use gravity::{
     GravityFrameImuFactor, ScaleGravityImuFactor, into_gravity_frame, into_metric_frame,
 };

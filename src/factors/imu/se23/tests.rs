@@ -10,7 +10,7 @@ use apex_manifolds::se23::{SE23, SE23Tangent};
 use apex_manifolds::{LieGroup, Tangent, rn::Rn};
 use nalgebra::{DMatrix, DVector, Vector3};
 
-use super::factors::{CombinedImuFactor, ImuFactor};
+use super::factors::{CalibratedCombinedImuFactor, CombinedImuFactor, ImuFactor};
 use crate::core::variable::{ManifoldVariable, Variable};
 use crate::factors::Factor;
 use crate::factors::imu::preintegration::ImuPreintegration;
@@ -309,4 +309,466 @@ fn factors_validate_their_layouts() {
     assert!(combined.validate_variables(&good).is_ok());
     let wrong: Vec<&dyn ManifoldVariable> = vec![&state, &state, &bias];
     assert!(combined.validate_variables(&wrong).is_err());
+}
+
+#[test]
+fn calibrated_combined_imu_factor_jacobians_match_finite_differences() {
+    use crate::factors::imu::preintegration::ImuCalibrationRef;
+    let params = euroc_params();
+    let g = params.g;
+    let dt_step = 0.005_f64;
+    let n = 101_usize;
+    let t1 = (n - 1) as f64 * dt_step;
+    // Rich 3-axis rotation, acceleration, and temperature variation so every
+    // entry of the 26-DoF calibration block has non-trivial sensitivity.
+    let measurements: Vec<_> = (0..n)
+        .map(|i| {
+            let t = i as f64 * dt_step;
+            ImuMeasurement::new(
+                t,
+                ImuSensorReadings {
+                    gyroscopes: Vector3::new(0.4 * (2.0 * t).cos(), -0.3 * (3.0 * t).sin(), 0.5),
+                    accelerometers: Vector3::new(
+                        1.2 + 0.4 * t,
+                        -0.8 + 0.3 * (2.0 * t).sin(),
+                        g + 0.5 * (4.0 * t).sin(),
+                    ),
+                },
+            )
+        })
+        .collect();
+    let temperatures: std::sync::Arc<[f64]> =
+        (0..n).map(|i| 5.0 + 12.0 * (i as f64 * dt_step)).collect();
+    let sb_zero = SpeedAndBias::zeros();
+    let preint = ImuPreintegration::new_full_calibrated(
+        measurements.clone().into(),
+        Some(temperatures),
+        params.clone(),
+        0.0,
+        t1,
+        &sb_zero,
+        ImuCalibrationRef::default(),
+    );
+    let mut pose_j = SE3::identity();
+    let mut sb_j = SpeedAndBias::zeros();
+    ImuPreintegration::propagation(&measurements, &params, &mut pose_j, &mut sb_j, 0.0, t1);
+
+    let factor = CalibratedCombinedImuFactor::new(preint);
+    let (si, sj, bias_i) = perturbed(&pose_j, &sb_j);
+    let bias_j = DVector::from_vec(vec![-5e-4, 1e-3, 2e-3, -8e-3, 4e-3, 1e-3]);
+    let calib = DVector::from_vec(vec![
+        0.002, -0.001, 0.0005, // row 0 of G
+        0.001, -0.0015, 0.0008, // row 1 of G
+        -0.0007, 0.0012, 0.0025, // row 2 of G
+        0.003, -0.002, 0.0015, // s_a
+        0.0004, -0.0005, 0.0006, // acc_cross
+        0.001, -0.0012, 0.0008, // acc_align
+        2e-5, -1e-5, 3e-5, // gyro_temp
+        -2e-5, 4e-5, -1e-5, // bias_temp
+        2e-4, -1.5e-4, // time_offset
+    ]);
+
+    check_jacobian(
+        &factor,
+        &[
+            si.clone(),
+            bias_i.clone(),
+            sj.clone(),
+            bias_j.clone(),
+            calib.clone(),
+        ],
+        &[true, false, true, false, false],
+        "se23::CalibratedCombinedImuFactor",
+    );
+
+    // Also verify all 26 calibration columns specifically to < 1e-6 relative error.
+    let blocks = [si, bias_i, sj, bias_j, calib];
+    let p_refs: Vec<&[f64]> = blocks.iter().map(|b| b.as_slice()).collect();
+    let (rows, cols) = factor.jacobian_shape();
+    let mut r = vec![0.0; rows];
+    let mut buf = vec![0.0; rows * cols];
+    let jm = faer::mat::MatMut::from_column_major_slice_mut(&mut buf, rows, cols);
+    factor.linearize(&p_refs, &mut r, Some(jm));
+    let analytic = DMatrix::from_column_slice(rows, cols, &buf);
+    for k in 0..26 {
+        let eps = if (18..24).contains(&k) { 1e-5 } else { 1e-6 };
+        let mut plus = blocks.to_vec();
+        let mut minus = blocks.to_vec();
+        plus[4][k] += eps;
+        minus[4][k] -= eps;
+        let rp = residual_of(
+            &factor,
+            &plus.iter().map(|b| b.as_slice()).collect::<Vec<_>>(),
+        );
+        let rm = residual_of(
+            &factor,
+            &minus.iter().map(|b| b.as_slice()).collect::<Vec<_>>(),
+        );
+        let num = DVector::from_vec((0..rows).map(|i| (rp[i] - rm[i]) / (2.0 * eps)).collect());
+        let ana = analytic.column(30 + k).into_owned();
+        let rel = (&ana - &num).norm() / num.norm().max(1.0);
+        assert!(
+            rel < 1e-6,
+            "CalibratedCombinedImuFactor calib col {k}: rel error {rel:.3e} >= 1e-6"
+        );
+    }
+}
+
+#[test]
+fn preintegration_calibration_jacobians_match_repreintegration() {
+    use crate::factors::imu::preintegration::ImuCalibrationRef;
+    use nalgebra::{Matrix3, Vector2};
+    let params = euroc_params();
+    let dt_step = 0.005_f64;
+    let n = 81_usize;
+    let t1 = (n - 1) as f64 * dt_step;
+    let measurements: Vec<_> = (0..n)
+        .map(|i| {
+            let t = i as f64 * dt_step;
+            ImuMeasurement::new(
+                t,
+                ImuSensorReadings {
+                    gyroscopes: Vector3::new(0.6 + 0.2 * t, -0.4, 0.35 + 0.1 * (2.0 * t).sin()),
+                    accelerometers: Vector3::new(1.5 + 0.8 * t, -0.9 - 0.5 * t, params.g + 0.4 * t),
+                },
+            )
+        })
+        .collect();
+    let temperatures: std::sync::Arc<[f64]> =
+        (0..n).map(|i| 4.0 + 15.0 * (i as f64 * dt_step)).collect();
+    let sb = SpeedAndBias::zeros();
+    let base = ImuPreintegration::new_full_calibrated(
+        measurements.clone().into(),
+        Some(temperatures.clone()),
+        params.clone(),
+        0.02,
+        t1 - 0.02,
+        &sb,
+        ImuCalibrationRef::default(),
+    );
+    let check_group = |deriv_r: Option<Matrix3<f64>>,
+                       deriv_v: Matrix3<f64>,
+                       deriv_p: Matrix3<f64>,
+                       eps: f64,
+                       label: &str,
+                       make_ref: &dyn Fn(usize, f64) -> ImuCalibrationRef| {
+        for axis in 0..3 {
+            let pp = ImuPreintegration::new_full_calibrated(
+                measurements.clone().into(),
+                Some(temperatures.clone()),
+                params.clone(),
+                0.02,
+                t1 - 0.02,
+                &sb,
+                make_ref(axis, eps),
+            );
+            let pm = ImuPreintegration::new_full_calibrated(
+                measurements.clone().into(),
+                Some(temperatures.clone()),
+                params.clone(),
+                0.02,
+                t1 - 0.02,
+                &sb,
+                make_ref(axis, -eps),
+            );
+            if let Some(dr) = deriv_r {
+                let dq = pm.delta_q().inverse() * pp.delta_q();
+                let num_theta = dq.scaled_axis() / (2.0 * eps);
+                assert!(
+                    (dr.column(axis) - num_theta).norm() < 1e-5,
+                    "{label} dtheta col {axis}"
+                );
+            }
+            let num_v = (pp.acc_integral() - pm.acc_integral()) / (2.0 * eps);
+            let num_p = (pp.acc_doubleintegral() - pm.acc_doubleintegral()) / (2.0 * eps);
+            assert!(
+                (deriv_v.column(axis) - num_v).norm() < 1e-5,
+                "{label} dv col {axis}"
+            );
+            assert!(
+                (deriv_p.column(axis) - num_p).norm() < 1e-5,
+                "{label} dp col {axis}"
+            );
+        }
+    };
+
+    // 1. 3x3 gyro matrix G
+    let eps = 1e-5;
+    for idx in 0..9 {
+        let mut gp = Matrix3::zeros();
+        let mut gm = Matrix3::zeros();
+        gp[(idx / 3, idx % 3)] = eps;
+        gm[(idx / 3, idx % 3)] = -eps;
+        let pp = ImuPreintegration::new_full_calibrated(
+            measurements.clone().into(),
+            Some(temperatures.clone()),
+            params.clone(),
+            0.02,
+            t1 - 0.02,
+            &sb,
+            ImuCalibrationRef {
+                gyro_matrix: gp,
+                ..Default::default()
+            },
+        );
+        let pm = ImuPreintegration::new_full_calibrated(
+            measurements.clone().into(),
+            Some(temperatures.clone()),
+            params.clone(),
+            0.02,
+            t1 - 0.02,
+            &sb,
+            ImuCalibrationRef {
+                gyro_matrix: gm,
+                ..Default::default()
+            },
+        );
+        let dq = pm.delta_q().inverse() * pp.delta_q();
+        let num_theta = dq.scaled_axis() / (2.0 * eps);
+        let num_v = (pp.acc_integral() - pm.acc_integral()) / (2.0 * eps);
+        let num_p = (pp.acc_doubleintegral() - pm.acc_doubleintegral()) / (2.0 * eps);
+        assert!((base.dtheta_dgm().column(idx) - num_theta).norm() < 1e-5);
+        assert!((base.dv_dgm().column(idx) - num_v).norm() < 1e-4);
+        assert!((base.dp_dgm().column(idx) - num_p).norm() < 1e-4);
+    }
+
+    // 2. s_a, acc_cross, acc_align, gyro_temp, bias_temp
+    check_group(
+        None,
+        *base.dv_dsa(),
+        *base.dp_dsa(),
+        eps,
+        "s_a",
+        &|axis, e| {
+            let mut v = Vector3::zeros();
+            v[axis] = e;
+            ImuCalibrationRef {
+                accel_scale: v,
+                ..Default::default()
+            }
+        },
+    );
+    check_group(
+        None,
+        *base.dv_dacc_cross(),
+        *base.dp_dacc_cross(),
+        eps,
+        "acc_cross",
+        &|axis, e| {
+            let mut v = Vector3::zeros();
+            v[axis] = e;
+            ImuCalibrationRef {
+                accel_cross: v,
+                ..Default::default()
+            }
+        },
+    );
+    check_group(
+        None,
+        *base.dv_dacc_align(),
+        *base.dp_dacc_align(),
+        eps,
+        "acc_align",
+        &|axis, e| {
+            let mut v = Vector3::zeros();
+            v[axis] = e;
+            ImuCalibrationRef {
+                accel_align: v,
+                ..Default::default()
+            }
+        },
+    );
+    check_group(
+        Some(*base.dtheta_dgt()),
+        *base.dv_dgt(),
+        *base.dp_dgt(),
+        eps,
+        "gyro_temp",
+        &|axis, e| {
+            let mut v = Vector3::zeros();
+            v[axis] = e;
+            ImuCalibrationRef {
+                gyro_temp: v,
+                ..Default::default()
+            }
+        },
+    );
+    check_group(
+        Some(*base.dtheta_dbt()),
+        *base.dv_dbt(),
+        *base.dp_dbt(),
+        eps,
+        "bias_temp",
+        &|axis, e| {
+            let mut v = Vector3::zeros();
+            v[axis] = e;
+            ImuCalibrationRef {
+                bias_temp: v,
+                ..Default::default()
+            }
+        },
+    );
+
+    // 3. time_offset col 0 (dt_cam_imu: shift [t0, t1]) and col 1 (dt_acc_gyro: shift accel timestamps)
+    let dt_eps = 1e-5;
+    let pp0 = ImuPreintegration::new_full_calibrated(
+        measurements.clone().into(),
+        Some(temperatures.clone()),
+        params.clone(),
+        0.02 + dt_eps,
+        t1 - 0.02 + dt_eps,
+        &sb,
+        ImuCalibrationRef::default(),
+    );
+    let pm0 = ImuPreintegration::new_full_calibrated(
+        measurements.clone().into(),
+        Some(temperatures.clone()),
+        params.clone(),
+        0.02 - dt_eps,
+        t1 - 0.02 - dt_eps,
+        &sb,
+        ImuCalibrationRef::default(),
+    );
+    let num_r0 = (pm0.delta_q().inverse() * pp0.delta_q()).scaled_axis() / (2.0 * dt_eps);
+    let num_v0 = (pp0.acc_integral() - pm0.acc_integral()) / (2.0 * dt_eps);
+    let num_p0 = (pp0.acc_doubleintegral() - pm0.acc_doubleintegral()) / (2.0 * dt_eps);
+    assert!(
+        (base.dtheta_dtm().column(0) - num_r0).norm() < 5e-4,
+        "dt_cam dtheta"
+    );
+    assert!(
+        (base.dv_dtm().column(0) - num_v0).norm() < 5e-4,
+        "dt_cam dv"
+    );
+    assert!(
+        (base.dp_dtm().column(0) - num_p0).norm() < 5e-4,
+        "dt_cam dp"
+    );
+
+    // Shift raw linear accel signal by +dt_eps / -dt_eps: a(t + d) = a(t) + slope * d.
+    let shift_acc = |d: f64| -> Vec<ImuMeasurement> {
+        measurements
+            .iter()
+            .map(|m| {
+                let mut m2 = m.clone();
+                m2.measurement.accelerometers += Vector3::new(0.8 * d, -0.5 * d, 0.4 * d);
+                m2
+            })
+            .collect()
+    };
+    let pp1 = ImuPreintegration::new_full_calibrated(
+        shift_acc(dt_eps).into(),
+        Some(temperatures.clone()),
+        params.clone(),
+        0.02,
+        t1 - 0.02,
+        &sb,
+        ImuCalibrationRef::default(),
+    );
+    let pm1 = ImuPreintegration::new_full_calibrated(
+        shift_acc(-dt_eps).into(),
+        Some(temperatures),
+        params,
+        0.02,
+        t1 - 0.02,
+        &sb,
+        ImuCalibrationRef::default(),
+    );
+    let num_v1 = (pp1.acc_integral() - pm1.acc_integral()) / (2.0 * dt_eps);
+    let num_p1 = (pp1.acc_doubleintegral() - pm1.acc_doubleintegral()) / (2.0 * dt_eps);
+    assert!(
+        (base.dv_dtm().column(1) - num_v1).norm() < 1e-5,
+        "dt_acc dv"
+    );
+    assert!(
+        (base.dp_dtm().column(1) - num_p1).norm() < 1e-5,
+        "dt_acc dp"
+    );
+    let _ = Vector2::<f64>::zeros();
+}
+
+/// Regression test: under a large (~90 deg) inter-keyframe rotation, the
+/// first-order bias correction inside `CombinedImuFactor` and
+/// `CalibratedCombinedImuFactor` must match exact re-preintegration at
+/// `(b_g + db_g, b_a + db_a)` to O(db^2). Without rotating the frame-t0
+/// derivatives into `delta_q`'s right-tangent frame via `Delta_R^T`, a 90 deg
+/// turn produces ~100% error in the bias correction.
+#[test]
+fn large_rotation_bias_correction_matches_repreintegration() {
+    let params = euroc_params();
+    let dt_step = 0.005_f64;
+    let n = 201_usize; // 1.0 s interval with ~1.6 rad (~92 deg) rotation
+    let t1 = (n - 1) as f64 * dt_step;
+    let measurements: Vec<_> = (0..n)
+        .map(|i| {
+            let t = i as f64 * dt_step;
+            ImuMeasurement::new(
+                t,
+                ImuSensorReadings {
+                    gyroscopes: Vector3::new(0.4, -0.3, 1.5),
+                    accelerometers: Vector3::new(1.2, -0.7, params.g + 0.3 * t),
+                },
+            )
+        })
+        .collect();
+    let sb0 = SpeedAndBias::zeros();
+    let preint0 =
+        ImuPreintegration::new(measurements.clone().into(), params.clone(), 0.0, t1, &sb0);
+
+    // Perturb both gyro and accel biases by small amounts.
+    let db = Vector3::new(2e-4, -1.5e-4, 3e-4);
+    let dba = Vector3::new(5e-3, -4e-3, 3e-3);
+    let mut sb1 = SpeedAndBias::zeros();
+    sb1[3] = db.x;
+    sb1[4] = db.y;
+    sb1[5] = db.z;
+    sb1[6] = dba.x;
+    sb1[7] = dba.y;
+    sb1[8] = dba.z;
+
+    // Exact propagated state at the perturbed bias.
+    let mut pose_j = SE3::identity();
+    let mut sb_j = sb1;
+    ImuPreintegration::propagation(&measurements, &params, &mut pose_j, &mut sb_j, 0.0, t1);
+
+    let state_i = state_of(&SE3::identity(), Vector3::zeros());
+    let state_j = state_of(&pose_j, sb_j.velocity());
+    let bias_vec = DVector::from_vec(vec![db.x, db.y, db.z, dba.x, dba.y, dba.z]);
+
+    // Residual of CombinedImuFactor linearized at sb0, evaluated at sb1, must
+    // be tiny (pure O(db^2) second-order error), NOT O(db) from a rotated frame.
+    let combined = CombinedImuFactor::new(preint0.clone());
+    let r = residual_of(
+        &combined,
+        &[
+            state_i.as_slice(),
+            bias_vec.as_slice(),
+            state_j.as_slice(),
+            bias_vec.as_slice(),
+        ],
+    );
+    let r_norm = r.iter().map(|v| v * v).sum::<f64>().sqrt();
+    assert!(
+        r_norm < 0.05,
+        "CombinedImuFactor bias correction under 90 deg rotation deviated from re-preintegration: ||r||={r_norm:.4}"
+    );
+
+    // Same check for CalibratedCombinedImuFactor at zero calibration perturbation.
+    let calib = DVector::zeros(crate::factors::imu::IMU_CALIBRATION_DIM);
+    let cal_factor = CalibratedCombinedImuFactor::new(preint0);
+    let rc = residual_of(
+        &cal_factor,
+        &[
+            state_i.as_slice(),
+            bias_vec.as_slice(),
+            state_j.as_slice(),
+            bias_vec.as_slice(),
+            calib.as_slice(),
+        ],
+    );
+    let rc_norm = rc.iter().map(|v| v * v).sum::<f64>().sqrt();
+    assert!(
+        (r_norm - rc_norm).abs() < 1e-12,
+        "CalibratedCombinedImuFactor must match CombinedImuFactor at zero calib"
+    );
 }
