@@ -340,17 +340,17 @@ impl Factor for CombinedImuFactor {
 
 /// Combined `SE23` IMU factor with shared global 26-DoF IMU calibration block
 /// `[gm(9), s_a(3), acc_cross(3), acc_align(3), gyro_temp(3), bias_temp(3), time_offset(2)]`
-/// on `R²⁶`:
+/// on `R²⁶` and a shared 3-DoF `world_gravity` vector on `R³`:
 ///
 /// - `calib[0..9]`   row-major 3×3 gyro scale/misalignment `G` in `ω_cal += G·ω_raw`
 /// - `calib[9..12]`  3D diagonal accel scale `s_a` in `a_cal += s_a ⊙ a_raw`
 /// - `calib[12..15]` 3D symmetric off-diagonal accel shear `[c_xy, c_xz, c_yz]`
 /// - `calib[15..18]` 3D skew-symmetric accel-to-gyro misalignment `ar` in `a_cal += ar × a_raw`
 /// - `calib[18..21]` 3D thermal gyro scale slope `gt` in `ω_cal += ΔT · (gt ⊙ ω_raw)`
-/// - `calib[21..24]` 3D thermal gyro bias slope `bt` in `ω_cal -= ΔT · bt`
+/// - `calib[21..24]` 3D thermal gyro bias RW slope `bt` in `r_bg = b_g_i − b_g_j + ΔT_ij · bt`
 /// - `calib[24..26]` 2D `[dt_cam_imu, dt_acc_gyro]` clock offsets [s]
 ///
-/// # Parameter layout (5 blocks, 56 minimal DOF)
+/// # Parameter layout (6 blocks, 59 minimal DOF)
 ///
 /// ```text
 /// params[0]: SE23 state i   — 10D, 9 DOF
@@ -358,6 +358,7 @@ impl Factor for CombinedImuFactor {
 /// params[2]: SE23 state j   — 10D, 9 DOF
 /// params[3]: imu bias j     — 6D [bg, ba]
 /// params[4]: imu calib      — 26D
+/// params[5]: world gravity  — 3D [+up specific force, nominally (0, 0, g)]
 /// ```
 pub struct CalibratedCombinedImuFactor {
     preintegration: ImuPreintegration,
@@ -376,7 +377,7 @@ impl CalibratedCombinedImuFactor {
 }
 
 impl Factor for CalibratedCombinedImuFactor {
-    /// Columns: `[state_i(9) | bias_i(6) | state_j(9) | bias_j(6) | calib(26)]`.
+    /// Columns: `[state_i(9) | bias_i(6) | state_j(9) | bias_j(6) | calib(26) | gravity(3)]`.
     fn linearize(
         &self,
         params: &[&[f64]],
@@ -389,6 +390,7 @@ impl Factor for CalibratedCombinedImuFactor {
         let state_j = SE23::from_param_slice(params[2]);
         let (b_g_j, b_a_j) = split_bias(params[3]);
         let calib = params[4];
+        let gravity = Vector3::new(params[5][0], params[5][1], params[5][2]);
 
         let cref = preint.calib_ref();
         let mut dgm = SVector::<f64, 9>::zeros();
@@ -403,11 +405,10 @@ impl Factor for CalibratedCombinedImuFactor {
         let dcross = vec3_at(12) - cref.accel_cross;
         let dalign = vec3_at(15) - cref.accel_align;
         let dgt = vec3_at(18) - cref.gyro_temp;
-        let dbt = vec3_at(21) - cref.bias_temp;
+        let bias_temp = vec3_at(21);
         let dtm = Vector2::new(calib[24], calib[25]) - cref.time_offset;
 
         let dt = preint.delta_t();
-        let gravity = Vector3::new(0.0, 0.0, preint.imu_params().g);
         let v_i = state_i.velocity();
         let gc_i = SE23::new(
             state_i.translation() + v_i * dt - 0.5 * gravity * dt * dt,
@@ -434,7 +435,6 @@ impl Factor for CalibratedCombinedImuFactor {
         let dp_dcross_local = rt * preint.dp_dacc_cross();
         let dp_dalign_local = rt * preint.dp_dacc_align();
         let dp_dgt_local = rt * preint.dp_dgt();
-        let dp_dbt_local = rt * preint.dp_dbt();
         let dp_dtm_local = rt * preint.dp_dtm();
 
         let dv_dgm_local = rt * preint.dv_dgm();
@@ -442,7 +442,6 @@ impl Factor for CalibratedCombinedImuFactor {
         let dv_dcross_local = rt * preint.dv_dacc_cross();
         let dv_dalign_local = rt * preint.dv_dacc_align();
         let dv_dgt_local = rt * preint.dv_dgt();
-        let dv_dbt_local = rt * preint.dv_dbt();
         let dv_dtm_local = rt * preint.dv_dtm();
 
         let correction = SE23Tangent::new(
@@ -453,12 +452,10 @@ impl Factor for CalibratedCombinedImuFactor {
                 + dp_dcross_local * dcross
                 + dp_dalign_local * dalign
                 + dp_dgt_local * dgt
-                + dp_dbt_local * dbt
                 + dp_dtm_local * dtm,
             dtheta_dbg * db_g
                 + preint.dtheta_dgm() * dgm
                 + preint.dtheta_dgt() * dgt
-                + preint.dtheta_dbt() * dbt
                 + preint.dtheta_dtm() * dtm,
             dv_dbg_local * db_g
                 + dv_dba_local * db_a
@@ -467,7 +464,6 @@ impl Factor for CalibratedCombinedImuFactor {
                 + dv_dcross_local * dcross
                 + dv_dalign_local * dalign
                 + dv_dgt_local * dgt
-                + dv_dbt_local * dbt
                 + dv_dtm_local * dtm,
         );
 
@@ -482,10 +478,12 @@ impl Factor for CalibratedCombinedImuFactor {
         let tangent =
             predicted.right_minus(&delta, Some(&mut d_r_d_predicted), Some(&mut d_r_d_delta));
 
+        let delta_temp = preint.delta_temp();
         let mut raw = SVector::<f64, 15>::zeros();
         raw.fixed_rows_mut::<9>(0)
             .copy_from_slice(tangent.as_slice());
-        raw.fixed_rows_mut::<3>(9).copy_from(&(b_g_i - b_g_j));
+        raw.fixed_rows_mut::<3>(9)
+            .copy_from(&(b_g_i - b_g_j + delta_temp * bias_temp));
         raw.fixed_rows_mut::<3>(12).copy_from(&(b_a_i - b_a_j));
 
         let sqrt_info = preint.square_root_information();
@@ -499,6 +497,16 @@ impl Factor for CalibratedCombinedImuFactor {
             .fixed_view_mut::<3, 3>(0, 6)
             .copy_from(&(Matrix3::identity() * dt));
         let d_state_i = d_r_d_predicted * d_predicted_d_gc * d_gc_d_state_i;
+
+        let ri_t = state_i.rotation_so3().rotation_matrix().transpose();
+        let mut d_gc_d_gravity = SMatrix::<f64, 9, 3>::zeros();
+        d_gc_d_gravity
+            .fixed_view_mut::<3, 3>(0, 0)
+            .copy_from(&(-0.5 * dt * dt * ri_t));
+        d_gc_d_gravity
+            .fixed_view_mut::<3, 3>(6, 0)
+            .copy_from(&(-dt * ri_t));
+        let d_gravity = d_r_d_predicted * d_predicted_d_gc * d_gc_d_gravity;
 
         let d_r_d_corr = d_r_d_delta * d_delta_d_correction;
 
@@ -536,9 +544,6 @@ impl Factor for CalibratedCombinedImuFactor {
             .fixed_view_mut::<3, 3>(0, 18)
             .copy_from(&dp_dgt_local);
         d_correction_d_calib
-            .fixed_view_mut::<3, 3>(0, 21)
-            .copy_from(&dp_dbt_local);
-        d_correction_d_calib
             .fixed_view_mut::<3, 2>(0, 24)
             .copy_from(&dp_dtm_local);
 
@@ -548,9 +553,6 @@ impl Factor for CalibratedCombinedImuFactor {
         d_correction_d_calib
             .fixed_view_mut::<3, 3>(3, 18)
             .copy_from(preint.dtheta_dgt());
-        d_correction_d_calib
-            .fixed_view_mut::<3, 3>(3, 21)
-            .copy_from(preint.dtheta_dbt());
         d_correction_d_calib
             .fixed_view_mut::<3, 2>(3, 24)
             .copy_from(preint.dtheta_dtm());
@@ -571,14 +573,11 @@ impl Factor for CalibratedCombinedImuFactor {
             .fixed_view_mut::<3, 3>(6, 18)
             .copy_from(&dv_dgt_local);
         d_correction_d_calib
-            .fixed_view_mut::<3, 3>(6, 21)
-            .copy_from(&dv_dbt_local);
-        d_correction_d_calib
             .fixed_view_mut::<3, 2>(6, 24)
             .copy_from(&dv_dtm_local);
 
         let identity = Matrix3::identity();
-        let mut full = SMatrix::<f64, 15, 56>::zeros();
+        let mut full = SMatrix::<f64, 15, { 30 + IMU_CALIBRATION_DIM + 3 }>::zeros();
         full.fixed_view_mut::<9, 9>(0, 0).copy_from(&d_state_i);
         full.fixed_view_mut::<9, 6>(0, 9)
             .copy_from(&(d_r_d_corr * d_correction_d_bias));
@@ -586,8 +585,12 @@ impl Factor for CalibratedCombinedImuFactor {
             .copy_from(&d_r_d_predicted);
         full.fixed_view_mut::<9, IMU_CALIBRATION_DIM>(0, 30)
             .copy_from(&(d_r_d_corr * d_correction_d_calib));
+        full.fixed_view_mut::<9, 3>(0, 30 + IMU_CALIBRATION_DIM)
+            .copy_from(&d_gravity);
         full.fixed_view_mut::<3, 3>(9, 9).copy_from(&identity);
         full.fixed_view_mut::<3, 3>(9, 24).copy_from(&(-identity));
+        full.fixed_view_mut::<3, 3>(9, 30 + 21)
+            .copy_from(&(identity * delta_temp));
         full.fixed_view_mut::<3, 3>(12, 12).copy_from(&identity);
         full.fixed_view_mut::<3, 3>(12, 27).copy_from(&(-identity));
 
@@ -599,14 +602,14 @@ impl Factor for CalibratedCombinedImuFactor {
     }
 
     fn jacobian_shape(&self) -> (usize, usize) {
-        (15, 30 + IMU_CALIBRATION_DIM)
+        (15, 30 + IMU_CALIBRATION_DIM + 3)
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
         expect_block_sizes(
             variables,
-            &[SE23::REP_SIZE, 6, SE23::REP_SIZE, 6, IMU_CALIBRATION_DIM],
-            "CalibratedCombinedImuFactor expects [SE23 state_i, bias_i, SE23 state_j, bias_j, imu_calib(26)]",
+            &[SE23::REP_SIZE, 6, SE23::REP_SIZE, 6, IMU_CALIBRATION_DIM, 3],
+            "CalibratedCombinedImuFactor expects [SE23 state_i, bias_i, SE23 state_j, bias_j, imu_calib(26), gravity(3)]",
         )
     }
 }

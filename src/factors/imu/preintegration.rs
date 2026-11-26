@@ -34,7 +34,7 @@ pub const IMU_CALIBRATION_DIM: usize = 26;
 ///   [12..15] accel_cross   3D symmetric off-diagonal shear [c_xy, c_xz, c_yz]
 ///   [15..18] accel_align   3D skew-symmetric misalignment ar in a_cal += ar × a_raw
 ///   [18..21] gyro_temp     3D thermal gyro scale slope gt in ω_cal += ΔT · (gt ⊙ ω_raw)
-///   [21..24] bias_temp     3D thermal gyro bias slope bt in ω_cal -= ΔT · bt
+///   [21..24] bias_temp     3D thermal gyro bias RW slope bt in r_bg = b_g_i - b_g_j + ΔT · bt
 ///   [24..26] time_offset   2D [dt_cam_imu, dt_acc_gyro] [s]
 /// ```
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -110,6 +110,7 @@ pub struct ImuPreintegration {
     temperatures: Option<Arc<[f64]>>,
     t0: f64,
     t1: f64,
+    delta_temp: f64,
 
     // Preintegrated increments (body frame at t0)
     /// ΔR: preintegrated rotation
@@ -370,6 +371,7 @@ impl ImuPreintegration {
             temperatures,
             t0,
             t1,
+            delta_temp: 0.0,
             delta_q: UnitQuaternion::identity(),
             c_integral: Matrix3::zeros(),
             c_doubleintegral: Matrix3::zeros(),
@@ -410,6 +412,7 @@ impl ImuPreintegration {
 
     /// Full re-integration from scratch at the given bias linearization point.
     pub fn redo_preintegration(&mut self, speed_and_biases: &SpeedAndBias) -> usize {
+        self.delta_temp = 0.0;
         self.delta_q = UnitQuaternion::identity();
         self.c_integral = Matrix3::zeros();
         self.c_doubleintegral = Matrix3::zeros();
@@ -492,6 +495,8 @@ impl ImuPreintegration {
         let mut a_start = Vector3::zeros();
         let mut w_end = Vector3::zeros();
         let mut a_end = Vector3::zeros();
+        let mut temp_start = 0.0_f64;
+        let mut temp_end = 0.0_f64;
 
         for i in start_idx..(n - 1) {
             let orig_acc_0 = self.measurements[i].measurement.accelerometers;
@@ -574,8 +579,7 @@ impl ImuPreintegration {
             let eval_omega = |w_raw: &Vector3<f64>, t_rel: f64| -> Vector3<f64> {
                 r_bs * ((Matrix3::identity() + calib.gyro_matrix) * w_raw
                     + t_rel * calib.gyro_temp.component_mul(w_raw)
-                    - b_g
-                    - t_rel * calib.bias_temp)
+                    - b_g)
             };
             let eval_acc = |a_raw: &Vector3<f64>| -> Vector3<f64> {
                 let delta = calib.accel_scale.component_mul(a_raw)
@@ -587,10 +591,12 @@ impl ImuPreintegration {
             if !has_started {
                 w_start = eval_omega(&omega_s_0, temp_0);
                 a_start = eval_acc(&acc_s_0);
+                temp_start = temp_0;
                 has_started = true;
             }
             w_end = eval_omega(&omega_s_1, temp_1);
             a_end = eval_acc(&acc_s_1);
+            temp_end = temp_1;
 
             let omega_meas = 0.5 * (omega_s_0 + omega_s_1);
             let acc_meas = 0.5 * (acc_s_0 + acc_s_1);
@@ -723,14 +729,6 @@ impl ImuPreintegration {
                 &k_gt,
             );
 
-            let k_bt = -temp_rel * Matrix3::identity();
-            propagate_gyro_calib(
-                &mut self.cross_bt,
-                &mut self.dv_dbt,
-                &mut self.dp_dbt,
-                &k_bt,
-            );
-
             // Time offset column 1 (`dt_acc_gyro`): sample derivative of raw accel.
             let sample_span = t1_meas - t0_meas;
             if sample_span > 1e-12 {
@@ -814,6 +812,7 @@ impl ImuPreintegration {
         // both integration boundaries by `d_tm0`: `w_start, a_start` leave the
         // front and `w_end, a_end` enter the back (`preintegration.hpp:94-96`).
         if num_steps > 0 {
+            self.delta_temp += temp_end - temp_start;
             let dt_total = self.t1 - self.t0;
             let r_t = self.delta_q.inverse().to_rotation_matrix().into_inner();
             let rot = self.delta_q.to_rotation_matrix().into_inner();
@@ -1105,6 +1104,11 @@ impl ImuPreintegration {
     /// Full 26-DoF hardware calibration linearization point used during preintegration.
     pub fn calib_ref(&self) -> &ImuCalibrationRef {
         &self.calib_ref
+    }
+
+    /// Net IMU temperature change `T(t1) − T(t0)` over the integrated span [°C].
+    pub fn delta_temp(&self) -> f64 {
+        self.delta_temp
     }
 
     /// Right-tangent `∂Δθ / ∂vec_row_major(G)` (3×9).

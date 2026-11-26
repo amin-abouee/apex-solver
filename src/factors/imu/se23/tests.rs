@@ -364,9 +364,10 @@ fn calibrated_combined_imu_factor_jacobians_match_finite_differences() {
         0.0004, -0.0005, 0.0006, // acc_cross
         0.001, -0.0012, 0.0008, // acc_align
         2e-5, -1e-5, 3e-5, // gyro_temp
-        -2e-5, 4e-5, -1e-5, // bias_temp
+        -2e-5, 4e-5, -1e-5, // bias_temp (thermal RW)
         2e-4, -1.5e-4, // time_offset
     ]);
+    let gravity = DVector::from_vec(vec![0.35, -0.45, params.g - 0.05]);
 
     check_jacobian(
         &factor,
@@ -376,13 +377,14 @@ fn calibrated_combined_imu_factor_jacobians_match_finite_differences() {
             sj.clone(),
             bias_j.clone(),
             calib.clone(),
+            gravity.clone(),
         ],
-        &[true, false, true, false, false],
+        &[true, false, true, false, false, false],
         "se23::CalibratedCombinedImuFactor",
     );
 
-    // Also verify all 26 calibration columns specifically to < 1e-6 relative error.
-    let blocks = [si, bias_i, sj, bias_j, calib];
+    // Also verify all 26 calibration columns and 3 gravity columns to < 1e-6 relative error.
+    let blocks = [si, bias_i, sj, bias_j, calib, gravity];
     let p_refs: Vec<&[f64]> = blocks.iter().map(|b| b.as_slice()).collect();
     let (rows, cols) = factor.jacobian_shape();
     let mut r = vec![0.0; rows];
@@ -390,12 +392,13 @@ fn calibrated_combined_imu_factor_jacobians_match_finite_differences() {
     let jm = faer::mat::MatMut::from_column_major_slice_mut(&mut buf, rows, cols);
     factor.linearize(&p_refs, &mut r, Some(jm));
     let analytic = DMatrix::from_column_slice(rows, cols, &buf);
-    for k in 0..26 {
+    for k in 0..29 {
+        let (block_idx, offset) = if k < 26 { (4, k) } else { (5, k - 26) };
         let eps = if (18..24).contains(&k) { 1e-5 } else { 1e-6 };
         let mut plus = blocks.to_vec();
         let mut minus = blocks.to_vec();
-        plus[4][k] += eps;
-        minus[4][k] -= eps;
+        plus[block_idx][offset] += eps;
+        minus[block_idx][offset] -= eps;
         let rp = residual_of(
             &factor,
             &plus.iter().map(|b| b.as_slice()).collect::<Vec<_>>(),
@@ -409,7 +412,7 @@ fn calibrated_combined_imu_factor_jacobians_match_finite_differences() {
         let rel = (&ana - &num).norm() / num.norm().max(1.0);
         assert!(
             rel < 1e-6,
-            "CalibratedCombinedImuFactor calib col {k}: rel error {rel:.3e} >= 1e-6"
+            "CalibratedCombinedImuFactor calib/gravity col {k}: rel error {rel:.3e} >= 1e-6"
         );
     }
 }
@@ -593,21 +596,7 @@ fn preintegration_calibration_jacobians_match_repreintegration() {
             }
         },
     );
-    check_group(
-        Some(*base.dtheta_dbt()),
-        *base.dv_dbt(),
-        *base.dp_dbt(),
-        eps,
-        "bias_temp",
-        &|axis, e| {
-            let mut v = Vector3::zeros();
-            v[axis] = e;
-            ImuCalibrationRef {
-                bias_temp: v,
-                ..Default::default()
-            }
-        },
-    );
+    assert!(base.delta_temp() > 1.0, "expected positive net temp change");
 
     // 3. time_offset col 0 (dt_cam_imu: shift [t0, t1]) and col 1 (dt_acc_gyro: shift accel timestamps)
     let dt_eps = 1e-5;
@@ -753,8 +742,10 @@ fn large_rotation_bias_correction_matches_repreintegration() {
         "CombinedImuFactor bias correction under 90 deg rotation deviated from re-preintegration: ||r||={r_norm:.4}"
     );
 
-    // Same check for CalibratedCombinedImuFactor at zero calibration perturbation.
+    // Same check for CalibratedCombinedImuFactor at zero calibration perturbation
+    // and nominal gravity [0, 0, g].
     let calib = DVector::zeros(crate::factors::imu::IMU_CALIBRATION_DIM);
+    let gravity = DVector::from_vec(vec![0.0, 0.0, params.g]);
     let cal_factor = CalibratedCombinedImuFactor::new(preint0);
     let rc = residual_of(
         &cal_factor,
@@ -764,6 +755,7 @@ fn large_rotation_bias_correction_matches_repreintegration() {
             state_j.as_slice(),
             bias_vec.as_slice(),
             calib.as_slice(),
+            gravity.as_slice(),
         ],
     );
     let rc_norm = rc.iter().map(|v| v * v).sum::<f64>().sqrt();
