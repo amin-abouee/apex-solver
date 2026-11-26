@@ -46,6 +46,8 @@ pub struct ImuRectification {
     pub accelerometer: ImuChannelCalibration,
     /// The gyroscope.
     pub gyroscope: ImuChannelCalibration,
+    /// Rigid transform `T_Device_Imu` mapping IMU-frame vectors/points into the Aria device frame.
+    pub device_from_imu: Option<nalgebra::Isometry3<f64>>,
 }
 
 #[derive(Deserialize)]
@@ -62,6 +64,30 @@ struct RawImu {
     accelerometer: RawChannel,
     #[serde(rename = "Gyroscope")]
     gyroscope: RawChannel,
+    #[serde(rename = "T_Device_Imu", default)]
+    t_device_imu: Option<RawTransform>,
+}
+
+#[derive(Deserialize)]
+struct RawTransform {
+    #[serde(rename = "Translation")]
+    translation: [f64; 3],
+    #[serde(rename = "UnitQuaternion")]
+    unit_quaternion: (f64, [f64; 3]),
+}
+
+impl RawTransform {
+    fn into_isometry(self) -> nalgebra::Isometry3<f64> {
+        let (w, [x, y, z]) = self.unit_quaternion;
+        let rotation =
+            nalgebra::UnitQuaternion::new_normalize(nalgebra::Quaternion::new(w, x, y, z));
+        let translation = nalgebra::Translation3::new(
+            self.translation[0],
+            self.translation[1],
+            self.translation[2],
+        );
+        nalgebra::Isometry3::from_parts(translation, rotation)
+    }
 }
 
 #[derive(Deserialize)]
@@ -123,6 +149,7 @@ impl ImuRectification {
         let calibration = Self {
             accelerometer: imu.accelerometer.into_calibration(),
             gyroscope: imu.gyroscope.into_calibration(),
+            device_from_imu: imu.t_device_imu.map(RawTransform::into_isometry),
         };
         for (name, channel) in [
             ("accelerometer", calibration.accelerometer),
@@ -209,10 +236,42 @@ mod tests {
         let calibration = ImuRectification::parse(CALIBRATION, "imu-right", "imu-right")?;
         assert!((calibration.accelerometer.time_offset_s - 0.0026).abs() < 1e-12);
         assert!((calibration.gyroscope.time_offset_s - 0.0041).abs() < 1e-12);
+        assert!(calibration.device_from_imu.is_none());
         let left = ImuRectification::parse(CALIBRATION, "imu-left", "imu-left")?;
         assert_eq!(left.accelerometer.rectification, Matrix3::identity());
         assert!(ImuRectification::parse(CALIBRATION, "imu-none", "imu-none").is_err());
         assert!(ImuRectification::parse("not json", "imu-right", "imu-right").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn parses_optional_t_device_imu_pose() -> TestResult {
+        let json = r#"{
+            "ImuCalibrations": [
+                {
+                    "Label": "imu-right",
+                    "T_Device_Imu": {
+                        "Translation": [0.005, -0.102, -0.086],
+                        "UnitQuaternion": [0.6, [-0.8, 0.0, 0.0]]
+                    },
+                    "Accelerometer": {
+                        "Bias": { "Offset": [0.0, 0.0, 0.0] },
+                        "Model": { "RectificationMatrix": [[1,0,0],[0,1,0],[0,0,1]] }
+                    },
+                    "Gyroscope": {
+                        "Bias": { "Offset": [0.0, 0.0, 0.0] },
+                        "Model": { "RectificationMatrix": [[1,0,0],[0,1,0],[0,0,1]] }
+                    }
+                }
+            ]
+        }"#;
+        let calibration = ImuRectification::parse(json, "imu-right", "imu-right")?;
+        let pose = calibration
+            .device_from_imu
+            .ok_or("expected T_Device_Imu to parse")?;
+        assert!((pose.translation.vector - Vector3::new(0.005, -0.102, -0.086)).norm() < 1e-12);
+        assert!((pose.rotation.w - 0.6).abs() < 1e-12);
+        assert!((pose.rotation.i - (-0.8)).abs() < 1e-12);
         Ok(())
     }
 }
