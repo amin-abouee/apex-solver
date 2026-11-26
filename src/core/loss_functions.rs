@@ -484,6 +484,7 @@ impl LossFunction for HuberLoss {
 /// # Ok(())
 /// # }
 /// ```
+#[derive(Debug, Clone)]
 pub struct CauchyLoss {
     /// Cached value δ² (scale squared)
     scale2: f64,
