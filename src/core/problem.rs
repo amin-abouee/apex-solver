@@ -607,6 +607,11 @@ impl Problem {
         self.fixed_variable_indexes.remove(var_key);
     }
 
+    /// Tangent-space indices held fixed on `var_key` via [`Self::fix_variable`].
+    pub fn fixed_indices(&self, var_key: VarKey) -> Option<&HashSet<usize>> {
+        self.fixed_variable_indexes.get(var_key)
+    }
+
     /// Constrain tangent-space component `idx` of `var_key` to `[lower, upper]`.
     ///
     /// # Errors
