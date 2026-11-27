@@ -320,6 +320,18 @@ impl ImuFactor {
     }
 }
 
+/// Block-diagonal rotation `blkdiag(ΔR, ΔR, ΔR)` mapping `SGal3::right_minus`
+/// kinematic residuals (frame `t1`) back into frame `t0`, where
+/// `ImuPreintegration::p_delta` and `square_root_information` are expressed.
+fn kinematic_to_t0(preint: &ImuPreintegration) -> SMatrix<f64, 9, 9> {
+    let rot = preint.delta_q().to_rotation_matrix().into_inner();
+    let mut r9 = SMatrix::<f64, 9, 9>::zeros();
+    r9.fixed_view_mut::<3, 3>(0, 0).copy_from(&rot);
+    r9.fixed_view_mut::<3, 3>(3, 3).copy_from(&rot);
+    r9.fixed_view_mut::<3, 3>(6, 6).copy_from(&rot);
+    r9
+}
+
 impl Factor for ImuFactor {
     /// Columns: `[state_i(10) | state_j(10) | bias(6)]`.
     fn linearize(
@@ -334,7 +346,7 @@ impl Factor for ImuFactor {
         let (b_g, b_a) = split_bias(params[2]);
 
         let interval = evaluate(preint, &state_i, &state_j, b_g, b_a);
-        let rows = kinematic_rows();
+        let rows = kinematic_to_t0(preint) * kinematic_rows();
         let sqrt_info = preint.kinematic_square_root_information();
         let w_time = 1.0 / self.time_sigma;
 
@@ -442,15 +454,15 @@ impl Factor for CombinedImuFactor {
         let (b_g_j, b_a_j) = split_bias(params[3]);
 
         let interval = evaluate(preint, &state_i, &state_j, b_g_i, b_a_i);
-        let rows = kinematic_rows();
+        let rows = kinematic_to_t0(preint) * kinematic_rows();
         let sqrt_info = preint.square_root_information();
         let w_time = 1.0 / self.time_sigma;
 
         let mut raw = SVector::<f64, 15>::zeros();
         raw.fixed_rows_mut::<9>(0)
             .copy_from(&(rows * interval.residual));
-        raw.fixed_rows_mut::<3>(9).copy_from(&(b_g_i - b_g_j));
-        raw.fixed_rows_mut::<3>(12).copy_from(&(b_a_i - b_a_j));
+        raw.fixed_rows_mut::<3>(9).copy_from(&(b_g_j - b_g_i));
+        raw.fixed_rows_mut::<3>(12).copy_from(&(b_a_j - b_a_i));
 
         let mut out = SVector::<f64, 16>::zeros();
         out.fixed_rows_mut::<15>(0).copy_from(&(sqrt_info * raw));
@@ -470,14 +482,14 @@ impl Factor for CombinedImuFactor {
         raw_jac
             .fixed_view_mut::<9, 10>(0, 16)
             .copy_from(&(rows * interval.d_state_j));
-        raw_jac.fixed_view_mut::<3, 3>(9, 10).copy_from(&identity);
         raw_jac
-            .fixed_view_mut::<3, 3>(9, 26)
+            .fixed_view_mut::<3, 3>(9, 10)
             .copy_from(&(-identity));
-        raw_jac.fixed_view_mut::<3, 3>(12, 13).copy_from(&identity);
+        raw_jac.fixed_view_mut::<3, 3>(9, 26).copy_from(&identity);
         raw_jac
-            .fixed_view_mut::<3, 3>(12, 29)
+            .fixed_view_mut::<3, 3>(12, 13)
             .copy_from(&(-identity));
+        raw_jac.fixed_view_mut::<3, 3>(12, 29).copy_from(&identity);
 
         let mut full = SMatrix::<f64, 16, 32>::zeros();
         full.fixed_view_mut::<15, 32>(0, 0)

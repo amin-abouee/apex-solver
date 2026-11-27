@@ -188,6 +188,18 @@ impl ImuFactor {
     }
 }
 
+/// Block-diagonal rotation `blkdiag(ΔR, ΔR, ΔR)` mapping `SE23::right_minus`
+/// residuals (frame `t1`) back into frame `t0`, where `ImuPreintegration::p_delta`
+/// and `square_root_information` are expressed.
+fn kinematic_to_t0(preint: &ImuPreintegration) -> Matrix9<f64> {
+    let rot = preint.delta_q().to_rotation_matrix().into_inner();
+    let mut r9 = Matrix9::<f64>::zeros();
+    r9.fixed_view_mut::<3, 3>(0, 0).copy_from(&rot);
+    r9.fixed_view_mut::<3, 3>(3, 3).copy_from(&rot);
+    r9.fixed_view_mut::<3, 3>(6, 6).copy_from(&rot);
+    r9
+}
+
 impl Factor for ImuFactor {
     /// Columns: `[state_i(9) | state_j(9) | bias(6)]`.
     fn linearize(
@@ -202,7 +214,8 @@ impl Factor for ImuFactor {
         let (b_g, b_a) = split_bias(params[2]);
 
         let interval = evaluate(preint, &state_i, &state_j, b_g, b_a);
-        let sqrt_info = preint.kinematic_square_root_information();
+        let to_t0 = kinematic_to_t0(preint);
+        let sqrt_info = preint.kinematic_square_root_information() * to_t0;
         residual.copy_from_slice((sqrt_info * interval.residual).as_slice());
 
         let Some(mut jac) = jacobian else { return };
@@ -291,11 +304,16 @@ impl Factor for CombinedImuFactor {
         let (b_g_j, b_a_j) = split_bias(params[3]);
 
         let interval = evaluate(preint, &state_i, &state_j, b_g_i, b_a_i);
+        let to_t0 = kinematic_to_t0(preint);
 
+        // Rotate frame-t1 kinematic residuals into frame t0 and use `b_j - b_i`
+        // so the 15D vector matches the exact frame and cross-covariance sign
+        // of `ImuPreintegration::p_delta` (`e_t0 = [δp, δα, δv, δb_g, δb_a]`).
         let mut raw = SVector::<f64, 15>::zeros();
-        raw.fixed_rows_mut::<9>(0).copy_from(&interval.residual);
-        raw.fixed_rows_mut::<3>(9).copy_from(&(b_g_i - b_g_j));
-        raw.fixed_rows_mut::<3>(12).copy_from(&(b_a_i - b_a_j));
+        raw.fixed_rows_mut::<9>(0)
+            .copy_from(&(to_t0 * interval.residual));
+        raw.fixed_rows_mut::<3>(9).copy_from(&(b_g_j - b_g_i));
+        raw.fixed_rows_mut::<3>(12).copy_from(&(b_a_j - b_a_i));
 
         let sqrt_info = preint.square_root_information();
         residual.copy_from_slice((sqrt_info * raw).as_slice());
@@ -305,16 +323,16 @@ impl Factor for CombinedImuFactor {
         let identity = Matrix3::identity();
         let mut full = SMatrix::<f64, 15, 30>::zeros();
         full.fixed_view_mut::<9, 9>(0, 0)
-            .copy_from(&interval.d_state_i);
+            .copy_from(&(to_t0 * interval.d_state_i));
         full.fixed_view_mut::<9, 6>(0, 9)
-            .copy_from(&interval.d_bias);
+            .copy_from(&(to_t0 * interval.d_bias));
         full.fixed_view_mut::<9, 9>(0, 15)
-            .copy_from(&interval.d_state_j);
+            .copy_from(&(to_t0 * interval.d_state_j));
         // The kinematic rows do not depend on bias_j.
-        full.fixed_view_mut::<3, 3>(9, 9).copy_from(&identity);
-        full.fixed_view_mut::<3, 3>(9, 24).copy_from(&(-identity));
-        full.fixed_view_mut::<3, 3>(12, 12).copy_from(&identity);
-        full.fixed_view_mut::<3, 3>(12, 27).copy_from(&(-identity));
+        full.fixed_view_mut::<3, 3>(9, 9).copy_from(&(-identity));
+        full.fixed_view_mut::<3, 3>(9, 24).copy_from(&identity);
+        full.fixed_view_mut::<3, 3>(12, 12).copy_from(&(-identity));
+        full.fixed_view_mut::<3, 3>(12, 27).copy_from(&identity);
 
         write_jacobian(&(sqrt_info * full), &mut jac);
     }
@@ -479,12 +497,13 @@ impl Factor for CalibratedCombinedImuFactor {
             predicted.right_minus(&delta, Some(&mut d_r_d_predicted), Some(&mut d_r_d_delta));
 
         let delta_temp = preint.delta_temp();
+        let to_t0 = kinematic_to_t0(preint);
+        let tangent_vec = SVector::<f64, 9>::from_column_slice(tangent.as_slice());
         let mut raw = SVector::<f64, 15>::zeros();
-        raw.fixed_rows_mut::<9>(0)
-            .copy_from_slice(tangent.as_slice());
+        raw.fixed_rows_mut::<9>(0).copy_from(&(to_t0 * tangent_vec));
         raw.fixed_rows_mut::<3>(9)
-            .copy_from(&(b_g_i - b_g_j + delta_temp * bias_temp));
-        raw.fixed_rows_mut::<3>(12).copy_from(&(b_a_i - b_a_j));
+            .copy_from(&(b_g_j - b_g_i - delta_temp * bias_temp));
+        raw.fixed_rows_mut::<3>(12).copy_from(&(b_a_j - b_a_i));
 
         let sqrt_info = preint.square_root_information();
         residual.copy_from_slice((sqrt_info * raw).as_slice());
@@ -578,21 +597,22 @@ impl Factor for CalibratedCombinedImuFactor {
 
         let identity = Matrix3::identity();
         let mut full = SMatrix::<f64, 15, { 30 + IMU_CALIBRATION_DIM + 3 }>::zeros();
-        full.fixed_view_mut::<9, 9>(0, 0).copy_from(&d_state_i);
+        full.fixed_view_mut::<9, 9>(0, 0)
+            .copy_from(&(to_t0 * d_state_i));
         full.fixed_view_mut::<9, 6>(0, 9)
-            .copy_from(&(d_r_d_corr * d_correction_d_bias));
+            .copy_from(&(to_t0 * d_r_d_corr * d_correction_d_bias));
         full.fixed_view_mut::<9, 9>(0, 15)
-            .copy_from(&d_r_d_predicted);
+            .copy_from(&(to_t0 * d_r_d_predicted));
         full.fixed_view_mut::<9, IMU_CALIBRATION_DIM>(0, 30)
-            .copy_from(&(d_r_d_corr * d_correction_d_calib));
+            .copy_from(&(to_t0 * d_r_d_corr * d_correction_d_calib));
         full.fixed_view_mut::<9, 3>(0, 30 + IMU_CALIBRATION_DIM)
-            .copy_from(&d_gravity);
-        full.fixed_view_mut::<3, 3>(9, 9).copy_from(&identity);
-        full.fixed_view_mut::<3, 3>(9, 24).copy_from(&(-identity));
+            .copy_from(&(to_t0 * d_gravity));
+        full.fixed_view_mut::<3, 3>(9, 9).copy_from(&(-identity));
+        full.fixed_view_mut::<3, 3>(9, 24).copy_from(&identity);
         full.fixed_view_mut::<3, 3>(9, 30 + 21)
-            .copy_from(&(identity * delta_temp));
-        full.fixed_view_mut::<3, 3>(12, 12).copy_from(&identity);
-        full.fixed_view_mut::<3, 3>(12, 27).copy_from(&(-identity));
+            .copy_from(&(-identity * delta_temp));
+        full.fixed_view_mut::<3, 3>(12, 12).copy_from(&(-identity));
+        full.fixed_view_mut::<3, 3>(12, 27).copy_from(&identity);
 
         write_jacobian(&(sqrt_info * full), &mut jac);
     }

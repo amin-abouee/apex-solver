@@ -764,3 +764,143 @@ fn large_rotation_bias_correction_matches_repreintegration() {
         "CalibratedCombinedImuFactor must match CombinedImuFactor at zero calib"
     );
 }
+
+/// Regression test: under a large (~45 deg) rotation with acceleration and
+/// bias random walk, the exact first-order covariance of `CombinedImuFactor`'s
+/// whitened 15D residual with respect to the per-step sensor noise and bias
+/// walk must equal `I_15`.
+///
+/// This simultaneously locks down three invariants:
+/// 1. Kinematic residuals from `SE23::right_minus` (frame `t1`) are rotated
+///    by `blkdiag(ΔR, ΔR, ΔR)` into frame `t0` before whitening.
+/// 2. Bias-walk rows use `b_j - b_i` to match the sign of the cross-covariance
+///    blocks in `ImuPreintegration::p_delta`.
+/// 3. `F_delta` does not double-count `acc_integral_old * dt` or
+///    `c_integral_old * dt` when propagating position covariance.
+#[test]
+fn combined_imu_factor_whitened_residual_covariance_is_identity_under_large_rotation() {
+    use nalgebra::{SMatrix, SVector, UnitQuaternion};
+
+    let params = ImuParameters {
+        sigma_g_c: 1.0e-3,
+        sigma_a_c: 1.0e-2,
+        sigma_gw_c: 2.0e-4,
+        sigma_aw_c: 5.0e-3,
+        g: 9.81,
+        ..ImuParameters::default()
+    };
+    let steps = 50usize;
+    let dt = 0.01_f64;
+    let t1 = steps as f64 * dt;
+    let omega_m = Vector3::new(0.4, -0.3, 1.5); // ~45 deg over 0.5 s
+    let acc_m = Vector3::new(1.5, -0.8, 10.5);
+    let g_w = Vector3::new(0.0, 0.0, params.g);
+
+    let measurements: Vec<_> = (0..=steps)
+        .map(|i| {
+            ImuMeasurement::new(
+                i as f64 * dt,
+                ImuSensorReadings {
+                    gyroscopes: omega_m,
+                    accelerometers: acc_m,
+                },
+            )
+        })
+        .collect();
+    let preint = ImuPreintegration::new(
+        measurements.into(),
+        params.clone(),
+        0.0,
+        t1,
+        &SpeedAndBias::zeros(),
+    );
+    let factor = CombinedImuFactor::new(preint);
+    let state_i = state_of(&SE3::identity(), Vector3::zeros());
+    let bias_i = DVector::zeros(6);
+
+    // Propagate the true state when a single noise component `comp` (0..12)
+    // is perturbed by `delta` at step `step_idx` (0..steps):
+    //   0..3  : white gyro noise on step `step_idx`
+    //   3..6  : white accel noise on step `step_idx`
+    //   6..9  : gyro bias random-walk increment at end of step `step_idx`
+    //   9..12 : accel bias random-walk increment at end of step `step_idx`
+    let eval_with_noise = |step_idx: usize, comp: usize, delta: f64| -> SVector<f64, 15> {
+        let mut p = Vector3::zeros();
+        let mut v = Vector3::zeros();
+        let mut q = UnitQuaternion::identity();
+        let mut bg = Vector3::zeros();
+        let mut ba = Vector3::zeros();
+
+        for k in 0..steps {
+            let mut n_g = Vector3::zeros();
+            let mut n_a = Vector3::zeros();
+            if k == step_idx {
+                if comp < 3 {
+                    n_g[comp] = delta;
+                } else if comp < 6 {
+                    n_a[comp - 3] = delta;
+                }
+            }
+            let omega_true = omega_m - bg - n_g;
+            let acc_true = acc_m - ba - n_a;
+
+            let dq = UnitQuaternion::from_scaled_axis(omega_true * dt);
+            let r_before = q.to_rotation_matrix().into_inner();
+            let q_new = q * dq;
+            let r_after = q_new.to_rotation_matrix().into_inner();
+            let r_mid = 0.5 * (r_before + r_after);
+            let a_world = r_mid * acc_true - g_w;
+
+            p += v * dt + 0.5 * a_world * dt * dt;
+            v += a_world * dt;
+            q = q_new;
+
+            if k == step_idx {
+                if (6..9).contains(&comp) {
+                    bg[comp - 6] += delta;
+                } else if (9..12).contains(&comp) {
+                    ba[comp - 9] += delta;
+                }
+            }
+        }
+
+        let state_j = state_of(&SE3::new(p, q), v);
+        let bias_j = DVector::from_vec(vec![bg.x, bg.y, bg.z, ba.x, ba.y, ba.z]);
+        let r = residual_of(
+            &factor,
+            &[
+                state_i.as_slice(),
+                bias_i.as_slice(),
+                state_j.as_slice(),
+                bias_j.as_slice(),
+            ],
+        );
+        SVector::<f64, 15>::from_column_slice(&r)
+    };
+
+    let eps = 1e-6;
+    let var_g = params.sigma_g_c * params.sigma_g_c / dt;
+    let var_a = params.sigma_a_c * params.sigma_a_c / dt;
+    let var_gw = params.sigma_gw_c * params.sigma_gw_c * dt;
+    let var_aw = params.sigma_aw_c * params.sigma_aw_c * dt;
+    let vars = [
+        var_g, var_g, var_g, var_a, var_a, var_a, var_gw, var_gw, var_gw, var_aw, var_aw, var_aw,
+    ];
+
+    let mut cov = SMatrix::<f64, 15, 15>::zeros();
+    for k in 0..steps {
+        for (c, &var_c) in vars.iter().enumerate() {
+            let rp = eval_with_noise(k, c, eps);
+            let rm = eval_with_noise(k, c, -eps);
+            let j = (rp - rm) / (2.0 * eps);
+            cov += (j * j.transpose()) * var_c;
+        }
+    }
+
+    let eye = SMatrix::<f64, 15, 15>::identity();
+    let max_err = (cov - eye).iter().map(|x| x.abs()).fold(0.0_f64, f64::max);
+    assert!(
+        max_err < 0.05,
+        "whitened CombinedImuFactor covariance deviated from I_15 (max |Cov - I| = {max_err:.4})"
+    );
+}

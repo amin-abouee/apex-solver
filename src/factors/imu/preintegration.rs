@@ -34,7 +34,7 @@ pub const IMU_CALIBRATION_DIM: usize = 26;
 ///   [12..15] accel_cross   3D symmetric off-diagonal shear [c_xy, c_xz, c_yz]
 ///   [15..18] accel_align   3D skew-symmetric misalignment ar in a_cal += ar × a_raw
 ///   [18..21] gyro_temp     3D thermal gyro scale slope gt in ω_cal += ΔT · (gt ⊙ ω_raw)
-///   [21..24] bias_temp     3D thermal gyro bias RW slope bt in r_bg = b_g_i - b_g_j + ΔT · bt
+///   [21..24] bias_temp     3D thermal gyro bias RW slope bt in r_bg = b_g_j - b_g_i - ΔT · bt
 ///   [24..26] time_offset   2D [dt_cam_imu, dt_acc_gyro] [s]
 /// ```
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -748,25 +748,22 @@ impl ImuPreintegration {
                     .copy_from(&(dv_tm1_old + dv_tm1_step));
             }
 
-            // ── Covariance propagation (OKVIS F_delta and K matrices) ──────
-            let acc_doubleintegral_step = acc_integral_old * dt + 0.5 * c_mid * acc_true * dt * dt;
+            // ── Covariance propagation (frame-t0 error state [δp, δα, δv, δb_g, δb_a]) ──
+            // Each step propagates the incremental error without double-counting
+            // prior velocity/bias integrals that already propagate through `dt · δv_k`
+            // and `δα_k`.
             let acc_integral_step = c_mid * acc_true * dt;
 
             let mut f_delta = SMatrix::<f64, 15, 15>::identity();
             f_delta
                 .fixed_view_mut::<3, 3>(0, 3)
-                .copy_from(&(-skew(&acc_doubleintegral_step)));
+                .copy_from(&(-0.5 * dt * skew(&acc_integral_step)));
             f_delta
                 .fixed_view_mut::<3, 3>(0, 6)
                 .copy_from(&(dt * Matrix3::identity()));
             f_delta
-                .fixed_view_mut::<3, 3>(0, 9)
-                .copy_from(&dp_db_g_step);
-            f_delta
                 .fixed_view_mut::<3, 3>(0, 12)
-                // OKVIS's `-C_integral*dt + 0.25*(C + C_1)*dt*dt`, with the
-                // same sum-to-average correction as the integrals above.
-                .copy_from(&(-c_integral_old * dt + 0.5 * c_mid * dt * dt));
+                .copy_from(&(-0.5 * c_mid * dt * dt));
             f_delta
                 .fixed_view_mut::<3, 3>(3, 9)
                 .copy_from(&(-dt * c_after));
@@ -774,18 +771,16 @@ impl ImuPreintegration {
                 .fixed_view_mut::<3, 3>(6, 3)
                 .copy_from(&(-skew(&acc_integral_step)));
             f_delta
-                .fixed_view_mut::<3, 3>(6, 9)
-                .copy_from(&dv_db_g_step);
-            f_delta
                 .fixed_view_mut::<3, 3>(6, 12)
                 .copy_from(&(-c_mid * dt));
 
-            // K matrices (per-sigma² noise): scaled identities on a few 3x3
-            // diagonal blocks.
+            // Per-sigma² discrete step process noise (continuous-time white noise
+            // integrated over `dt`, including the exact `½ dt²` position–velocity
+            // cross-covariance of accelerometer noise).
             let k_diagonals: [&[(usize, f64)]; 4] = [
                 &[(3, gyr_sat_mult * dt)],
                 &[
-                    (0, 0.5 * dt * dt * dt * acc_sat_mult.powi(3)),
+                    (0, (dt * dt * dt / 3.0) * acc_sat_mult.powi(3)),
                     (6, acc_sat_mult * dt),
                 ],
                 &[(9, dt)],
@@ -793,9 +788,16 @@ impl ImuPreintegration {
             ];
 
             let f_t = f_delta.transpose();
-            for (dp, blocks) in self.dp_dsigma.iter_mut().zip(k_diagonals) {
+            for (idx, (dp, blocks)) in self.dp_dsigma.iter_mut().zip(k_diagonals).enumerate() {
                 *dp = f_delta * *dp * f_t;
                 add_block_diagonals(dp, blocks);
+                if idx == 1 {
+                    let pv = 0.5 * dt * dt * acc_sat_mult * acc_sat_mult;
+                    for axis in 0..3 {
+                        dp[(axis, 6 + axis)] += pv;
+                        dp[(6 + axis, axis)] += pv;
+                    }
+                }
                 symmetrize(dp);
             }
 
