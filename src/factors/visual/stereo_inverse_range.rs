@@ -17,6 +17,17 @@
 //! r    = s·(π_K(P) − uv)                  pixels, whitened by s = 1/σ
 //! ```
 //!
+//! The factors project the homogeneous point `ρ·P` instead of `P`: a camera
+//! projects a direction, so for `ρ > 0` the pixel is the same, but `ρ·P` is
+//! finite and smooth through `ρ = 0` (the point at infinity) where `P` is not.
+//! A far landmark whose step takes `ρ` across zero then costs what the
+//! linearization predicts. A flat penalty there was a cliff right next to
+//! every far point: its damped step did not shrink with the damping, so
+//! Levenberg–Marquardt rejected step after step until it stalled. The price
+//! is that `ρ < 0`, a point behind its host, costs as little as its mirror in
+//! front; [`InverseRangeBarrierFactor`] adds a smooth one-sided wall there, and
+//! a landmark still left at `ρ ≤ 0` is the caller's to cull.
+//!
 //! Two factors share this chain:
 //!
 //! - [`InverseRangeProjectionFactor`] — camera 1 at a **different**
@@ -246,7 +257,7 @@ where
             Observation::write_invalid(residual, jacobian);
             return;
         };
-        if !rho.is_finite() || rho <= 0.0 {
+        if !rho.is_finite() {
             Observation::write_invalid(residual, jacobian);
             return;
         }
@@ -258,33 +269,35 @@ where
         let r_k = host.rotation();
         let r_i = observer.rotation();
 
+        // The homogeneous point `ρ·P`: every intermediate times `ρ`, so nothing
+        // divides by it (see the module documentation).
         let m = self.observation.host_bearing;
-        let f = m / rho;
-        let p_bk = r_b0 * f + p_b0;
-        let p_w = r_k * p_bk + host.position();
-        let p_bi = r_i.transpose() * (p_w - observer.position());
-        let point = r_b1.transpose() * (p_bi - p_b1);
+        let baseline = host.position() - observer.position();
+        let p_bk = r_b0 * m + p_b0 * rho;
+        let p_bi = r_i.transpose() * (r_k * p_bk + baseline * rho);
+        let point = r_b1.transpose() * (p_bi - p_b1 * rho);
 
         // Body of the host to camera 1 of the observer.
         let a = r_b1.transpose() * r_i.transpose() * r_k;
         let (observer_at, b0_at, b1_at) = (G::DOF, 2 * G::DOF, 2 * G::DOF + 6);
         let mut d = DMatrix::<f64>::zeros(3, moving_columns::<G>());
-        d.fixed_view_mut::<3, 3>(0, 0).copy_from(&a);
+        d.fixed_view_mut::<3, 3>(0, 0).copy_from(&(a * rho));
         d.fixed_view_mut::<3, 3>(0, 3)
             .copy_from(&(-a * skew(&p_bk)));
         d.fixed_view_mut::<3, 3>(0, observer_at)
-            .copy_from(&(-r_b1.transpose()));
+            .copy_from(&(-r_b1.transpose() * rho));
         d.fixed_view_mut::<3, 3>(0, observer_at + 3)
             .copy_from(&(r_b1.transpose() * skew(&p_bi)));
-        d.fixed_view_mut::<3, 3>(0, b0_at).copy_from(&(a * r_b0));
+        d.fixed_view_mut::<3, 3>(0, b0_at)
+            .copy_from(&(a * r_b0 * rho));
         d.fixed_view_mut::<3, 3>(0, b0_at + 3)
-            .copy_from(&(-a * r_b0 * skew(&f)));
+            .copy_from(&(-a * r_b0 * skew(&m)));
         d.fixed_view_mut::<3, 3>(0, b1_at)
-            .copy_from(&(-Matrix3::identity()));
+            .copy_from(&(-Matrix3::identity() * rho));
         d.fixed_view_mut::<3, 3>(0, b1_at + 3)
             .copy_from(&skew(&point));
         d.fixed_view_mut::<3, 1>(0, b1_at + 6)
-            .copy_from(&(a * r_b0 * (-m / (rho * rho))));
+            .copy_from(&(r_b1.transpose() * (r_i.transpose() * (r_k * p_b0 + baseline) - p_b1)));
 
         self.observation
             .write(&camera, &point, &d, residual, jacobian);
@@ -377,26 +390,26 @@ where
             Observation::write_invalid(residual, jacobian);
             return;
         };
-        if !rho.is_finite() || rho <= 0.0 {
+        if !rho.is_finite() {
             Observation::write_invalid(residual, jacobian);
             return;
         }
 
+        // The homogeneous point `ρ·P`, as in the temporal factor.
         let (r_b0, p_b0) = extrinsic(t_b0);
         let (r_b1, p_b1) = extrinsic(t_b1);
         let m = self.observation.host_bearing;
-        let f = m / rho;
-        let point = r_b1.transpose() * (r_b0 * f + p_b0 - p_b1);
+        let point = r_b1.transpose() * (r_b0 * m + (p_b0 - p_b1) * rho);
 
         let a = r_b1.transpose() * r_b0;
         let mut d = DMatrix::<f64>::zeros(3, STEREO_COLUMNS);
-        d.fixed_view_mut::<3, 3>(0, 0).copy_from(&a);
-        d.fixed_view_mut::<3, 3>(0, 3).copy_from(&(-a * skew(&f)));
+        d.fixed_view_mut::<3, 3>(0, 0).copy_from(&(a * rho));
+        d.fixed_view_mut::<3, 3>(0, 3).copy_from(&(-a * skew(&m)));
         d.fixed_view_mut::<3, 3>(0, 6)
-            .copy_from(&(-Matrix3::identity()));
+            .copy_from(&(-Matrix3::identity() * rho));
         d.fixed_view_mut::<3, 3>(0, 9).copy_from(&skew(&point));
         d.fixed_view_mut::<3, 1>(0, 12)
-            .copy_from(&(a * (-m / (rho * rho))));
+            .copy_from(&(r_b1.transpose() * (p_b0 - p_b1)));
 
         self.observation
             .write(&camera, &point, &d, residual, jacobian);
@@ -415,6 +428,79 @@ where
             variables,
             &[SE3::REP_SIZE, SE3::REP_SIZE, 1, CAM::INTRINSIC_DIM],
             "StereoInverseRangeFactor expects [SE3 T_b0, SE3 T_b1, Rn(1) rho, Rn(N) intrinsics]",
+        )
+    }
+}
+
+/// One-sided barrier on an inverse range: `r = min(ρ, 0) / σ`.
+///
+/// The homogeneous factors are smooth through `ρ = 0`, which is what keeps
+/// Levenberg–Marquardt moving on far points, but they also give a finite cost
+/// to `ρ < 0`: a point behind its host, projected as if it were in front.
+/// Nothing in the observation factors stops an inconsistent track from
+/// running far into that region to absorb its error. This factor does: it
+/// is exactly zero, with a zero Jacobian, for every `ρ ≥ 0`, so it never moves
+/// a valid landmark, and its cost `½ (ρ/σ)²` for `ρ < 0` is continuous with a
+/// continuous gradient at `ρ = 0`, so it adds no cliff. With `σ` around
+/// `1e-3 / m`, a landmark may drift a little past infinity (where `+ρ` and
+/// `−ρ` look alike) but not behind the camera.
+///
+/// # Parameter layout
+///
+/// ```text
+/// params[0]: Rn(1) ρ — inverse range
+/// ```
+#[derive(Debug, Clone)]
+pub struct InverseRangeBarrierFactor {
+    sqrt_information: f64,
+}
+
+impl InverseRangeBarrierFactor {
+    /// Create from the barrier's width `sigma`, in inverse metres.
+    ///
+    /// # Errors
+    ///
+    /// A `sigma` that is not finite and positive.
+    pub fn new(sigma: f64) -> FactorResult<Self> {
+        expect_positive("InverseRangeBarrierFactor", "sigma", sigma)?;
+        Ok(Self {
+            sqrt_information: 1.0 / sigma,
+        })
+    }
+}
+
+impl Factor for InverseRangeBarrierFactor {
+    fn linearize(
+        &self,
+        params: &[&[f64]],
+        residual: &mut [f64],
+        jacobian: Option<faer::mat::MatMut<'_, f64>>,
+    ) {
+        let rho = params.first().and_then(|block| block.first()).copied();
+        let active = rho.filter(|rho| *rho < 0.0);
+        residual[0] = active.map_or(0.0, |rho| rho * self.sqrt_information);
+        if let Some(mut jac) = jacobian {
+            *jac.rb_mut().get_mut(0, 0) = if active.is_some() {
+                self.sqrt_information
+            } else {
+                0.0
+            };
+        }
+    }
+
+    fn residual_dim(&self) -> usize {
+        1
+    }
+
+    fn jacobian_shape(&self) -> (usize, usize) {
+        (1, 1)
+    }
+
+    fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
+        expect_block_sizes(
+            variables,
+            &[1],
+            "InverseRangeBarrierFactor expects [Rn(1) rho]",
         )
     }
 }
@@ -541,7 +627,7 @@ mod tests {
             for coord in 0..size {
                 let (plus, _) = evaluate(factor, &perturb(blocks, index, coord, h));
                 let (minus, _) = evaluate(factor, &perturb(blocks, index, coord, -h));
-                for row in 0..2 {
+                for row in 0..plus.len() {
                     let numeric = (plus[row] - minus[row]) / (2.0 * h);
                     let error = (numeric - analytic[(row, column)]).abs();
                     let scale = 1.0_f64.max(numeric.abs());
@@ -692,16 +778,54 @@ mod tests {
         Ok(())
     }
 
+    /// The residual is continuous through `ρ = 0`, the point at infinity, so a
+    /// far landmark the step pushes across it costs what the model predicts
+    /// rather than a penalty (a cliff a damped step can never get under). Its
+    /// Jacobian stays right there and beyond.
     #[test]
-    fn a_non_positive_range_is_a_flat_penalty() -> TestResult {
+    fn the_range_crosses_infinity_smoothly() -> TestResult {
         let camera = kb()?;
         let (mut blocks, bearing, pixel) = moving_blocks(&camera, Vector3::new(0.8, 0.3, -1.5))?;
-        blocks[4] = vec![-0.1];
         let factor =
             InverseRangeProjectionFactor::<SE23, KannalaBrandtCamera>::new(bearing, pixel, 1.0)?;
-        let (residual, jac) = evaluate(&factor, &blocks);
-        assert_eq!(residual, vec![CHEIRALITY_BASE_PENALTY; 2]);
-        assert!(jac.iter().all(|v| *v == 0.0));
+        blocks[4] = vec![1e-9];
+        let (above, _) = evaluate(&factor, &blocks);
+        blocks[4] = vec![-1e-9];
+        let (below, _) = evaluate(&factor, &blocks);
+        for (a, b) in above.iter().zip(&below) {
+            assert!(a.is_finite() && (a - b).abs() < 1e-6, "{above:?} {below:?}");
+            assert!(a.abs() < CHEIRALITY_BASE_PENALTY, "{above:?}");
+        }
+        for rho in [0.0, -0.02] {
+            blocks[4] = vec![rho];
+            check_jacobian(&factor, &blocks)?;
+        }
+
+        let (t_b0, t_b1) = rig();
+        let (r_b0, p_b0) = extrinsic(&t_b0);
+        let body = se23(
+            Vector3::zeros(),
+            Vector3::zeros(),
+            UnitQuaternion::identity(),
+        );
+        let world = r_b0 * Vector3::new(0.4, -0.3, 2.0) + p_b0;
+        let (bearing, _, pixel) = truth(&camera, &body, &body, &t_b0, &t_b1, world)?;
+        let intrinsics: DVector<f64> = (&camera).into();
+        let stereo = StereoInverseRangeFactor::<KannalaBrandtCamera>::new(bearing, pixel, 1.0)?;
+        for rho in [0.0, -0.02] {
+            let blocks = vec![
+                t_b0.clone(),
+                t_b1.clone(),
+                vec![rho],
+                intrinsics.as_slice().to_vec(),
+            ];
+            let (residual, _) = evaluate(&stereo, &blocks);
+            assert!(
+                residual.iter().all(|r| r.abs() < CHEIRALITY_BASE_PENALTY),
+                "{residual:?}"
+            );
+            check_jacobian(&stereo, &blocks)?;
+        }
         Ok(())
     }
 
@@ -722,5 +846,28 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn the_barrier_is_silent_in_front_and_a_smooth_wall_behind() -> TestResult {
+        let barrier = InverseRangeBarrierFactor::new(1e-3)?;
+        for rho in [0.0, 1e-9, 0.02, 3.0] {
+            let (residual, jacobian) = evaluate(&barrier, &[vec![rho]]);
+            assert_eq!((residual[0], jacobian[(0, 0)]), (0.0, 0.0), "rho {rho}");
+        }
+        for rho in [-1e-9, -0.004, -2.0] {
+            let (residual, jacobian) = evaluate(&barrier, &[vec![rho]]);
+            assert!(
+                (residual[0] - rho * 1e3).abs() < 1e-12,
+                "rho {rho}: {residual:?}"
+            );
+            assert!((jacobian[(0, 0)] - 1e3).abs() < 1e-12, "rho {rho}");
+        }
+        for rho in [-0.004, -2.0] {
+            check_jacobian(&barrier, &[vec![rho]])?;
+        }
+        assert!(InverseRangeBarrierFactor::new(0.0).is_err());
+        assert!(InverseRangeBarrierFactor::new(f64::NAN).is_err());
+        Ok(())
     }
 }
