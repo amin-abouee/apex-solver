@@ -16,9 +16,9 @@
 //! Parameter blocks: `[pose_i (7), anchor (3), pose_j (7)]` — 15 minimal DOF,
 //! 2D residual. The camera model (intrinsics) is fixed at construction.
 
-use apex_sensor_models::camera::{CameraModel, NUMERICAL_DERIVATIVE_EPS};
 use apex_manifolds::LieGroup;
 use apex_manifolds::se3::SE3;
+use apex_sensor_models::camera::{CameraModel, NUMERICAL_DERIVATIVE_EPS};
 use faer::prelude::ReborrowMut;
 use nalgebra::{Matrix3, SMatrix, Vector2, Vector3};
 use tracing::warn;
@@ -277,9 +277,9 @@ impl<CAM: CameraModel> Factor for InverseDepthFactor<CAM> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use apex_sensor_models::camera::PinholeCamera;
     use apex_manifolds::Tangent;
     use apex_manifolds::se3::SE3Tangent;
+    use apex_sensor_models::camera::PinholeCamera;
 
     type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
 

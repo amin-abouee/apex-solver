@@ -47,11 +47,11 @@ use tracing::{error, info, warn};
 const SOLVER_TIMEOUT: Duration = Duration::from_secs(600);
 
 // apex-solver imports
-use apex_sensor_models::camera::{BALPinholeCameraStrict, DistortionModel, PinholeParams};
 use apex_io::{BalDataset, BalLoader, utils::DatasetRegistry};
 use apex_manifolds::LieGroup;
 use apex_manifolds::se3::SE3;
 use apex_manifolds::so3::SO3;
+use apex_sensor_models::camera::{BALPinholeCameraStrict, DistortionModel, PinholeParams};
 use apex_solver::ManifoldType;
 use apex_solver::core::loss_functions::HuberLoss;
 use apex_solver::core::problem::Problem;

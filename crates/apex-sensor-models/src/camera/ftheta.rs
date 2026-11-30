@@ -409,7 +409,9 @@ impl TryFrom<&[f64]> for FThetaCamera {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::camera::{JACOBIAN_TEST_TOLERANCE, NUMERICAL_DERIVATIVE_EPS, PROJECTION_TEST_TOLERANCE};
+    use crate::camera::{
+        JACOBIAN_TEST_TOLERANCE, NUMERICAL_DERIVATIVE_EPS, PROJECTION_TEST_TOLERANCE,
+    };
     use nalgebra::{Matrix2xX, Matrix3xX};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;

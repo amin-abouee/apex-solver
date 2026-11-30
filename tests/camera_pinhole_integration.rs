@@ -11,8 +11,8 @@
 //! - Linear projection model (no distortion)
 //! - Best parameter recovery expected among all camera models
 
-use apex_sensor_models::camera::{CameraModel, DistortionModel, PinholeCamera, PinholeParams};
 use apex_manifolds::LieGroup;
+use apex_sensor_models::camera::{CameraModel, DistortionModel, PinholeCamera, PinholeParams};
 use apex_solver::JacobianMode;
 use apex_solver::ManifoldType;
 use apex_solver::core::VarKey;

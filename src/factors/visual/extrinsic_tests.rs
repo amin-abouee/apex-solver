@@ -5,11 +5,11 @@
 //! the residual only through terms that vanish at zero, so a Jacobian verified
 //! only at the truth would say nothing.
 
-use apex_sensor_models::camera::{CameraModel, PinholeCamera};
 use apex_manifolds::se3::{SE3, SE3Tangent};
 use apex_manifolds::se23::{SE23, SE23Tangent};
 use apex_manifolds::so3::SO3Tangent;
 use apex_manifolds::{LieGroup, Tangent, rn::Rn};
+use apex_sensor_models::camera::{CameraModel, PinholeCamera};
 use nalgebra::{DMatrix, DVector, UnitQuaternion, Vector2, Vector3};
 
 use super::{ExtrinsicProjectionFactor, TimeOffsetProjectionFactor};

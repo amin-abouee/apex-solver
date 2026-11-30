@@ -37,9 +37,9 @@
 //!
 //! [`ProjectionFactor`]: crate::factors::visual::projection::ProjectionFactor
 
-use apex_sensor_models::camera::{CameraModel, ProjectionError};
 use apex_manifolds::LieGroup;
 use apex_manifolds::se3::SE3;
+use apex_sensor_models::camera::{CameraModel, ProjectionError};
 use faer::prelude::ReborrowMut;
 use nalgebra::{DMatrix, Matrix3, SMatrix, SVector, Vector2, Vector3};
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -490,9 +490,9 @@ impl<CAM: CameraModel> Factor for SmartProjectionFactor<CAM> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use apex_sensor_models::camera::PinholeCamera;
     use apex_manifolds::Tangent;
     use apex_manifolds::se3::SE3Tangent;
+    use apex_sensor_models::camera::PinholeCamera;
 
     type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
 

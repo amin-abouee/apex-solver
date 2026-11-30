@@ -208,7 +208,10 @@ impl CameraModel for BALPinholeCameraStrict {
     /// than `PointBehindCamera`: the `PointBehindCamera { z, min_z }` shape
     /// assumes a z-forward inequality.
     fn projection_deficit(&self, p_cam: &Vector3<f64>) -> (f64, Vector3<f64>) {
-        (p_cam.z + crate::camera::MIN_DEPTH, Vector3::new(0.0, 0.0, 1.0))
+        (
+            p_cam.z + crate::camera::MIN_DEPTH,
+            Vector3::new(0.0, 0.0, 1.0),
+        )
     }
 
     /// Returns the 2×3 Jacobian of the projection with respect to the 3D point in

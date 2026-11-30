@@ -11,8 +11,10 @@
 //! - Polynomial angle-based distortion model
 //! - Popular for wide-angle fisheye cameras (OpenCV fisheye model)
 
-use apex_sensor_models::camera::{CameraModel, DistortionModel, KannalaBrandtCamera, PinholeParams};
 use apex_manifolds::LieGroup;
+use apex_sensor_models::camera::{
+    CameraModel, DistortionModel, KannalaBrandtCamera, PinholeParams,
+};
 use apex_solver::JacobianMode;
 use apex_solver::ManifoldType;
 use apex_solver::core::VarKey;

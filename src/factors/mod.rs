@@ -46,8 +46,8 @@
 
 use crate::core::variable::ManifoldVariable;
 use crate::factors::imu::PreintegrationError;
-use apex_sensor_models::camera::CameraModelError;
 use apex_manifolds::ManifoldError;
+use apex_sensor_models::camera::CameraModelError;
 use thiserror::Error;
 
 pub mod aggregate;

@@ -37,10 +37,10 @@
 
 use std::marker::PhantomData;
 
-use apex_sensor_models::camera::CameraModel;
 use apex_manifolds::LieGroup;
 use apex_manifolds::capability::RigidPose;
 use apex_manifolds::se3::SE3;
+use apex_sensor_models::camera::CameraModel;
 use faer::prelude::ReborrowMut;
 use nalgebra::{DMatrix, Matrix3, Vector2, Vector3};
 
@@ -422,10 +422,12 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use apex_sensor_models::camera::{DistortionModel, KannalaBrandtCamera, PinholeParams, RadTanCamera};
     use apex_manifolds::Tangent;
     use apex_manifolds::se3::SE3Tangent;
     use apex_manifolds::se23::{SE23, SE23Tangent};
+    use apex_sensor_models::camera::{
+        DistortionModel, KannalaBrandtCamera, PinholeParams, RadTanCamera,
+    };
     use nalgebra::{DVector, UnitQuaternion};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;

@@ -11,10 +11,10 @@ use crate::core::variable::ManifoldVariable;
 use crate::error::ErrorLogging;
 use crate::factors::common::validate::{expect_count, expect_manifold, expect_size};
 use crate::factors::{Factor, FactorError, FactorResult, OptimizeParams};
-use apex_sensor_models::camera::{CameraModel, ProjectionError};
 use apex_manifolds::Tangent;
 use apex_manifolds::capability::ActsOnPoints3;
 use apex_manifolds::se3::SE3;
+use apex_sensor_models::camera::{CameraModel, ProjectionError};
 
 use crate::factors::common::group_point::{PointAct, act_point};
 
@@ -606,10 +606,10 @@ mod tests {
         BundleAdjustment, LandmarksAndIntrinsics, OnlyIntrinsics, OnlyLandmarks, OnlyPose,
         PoseAndIntrinsics, SelfCalibration,
     };
-    use apex_sensor_models::camera::{DoubleSphereCamera, PinholeCamera};
     use apex_manifolds::LieGroup;
     use apex_manifolds::Tangent;
     use apex_manifolds::se3::SE3Tangent;
+    use apex_sensor_models::camera::{DoubleSphereCamera, PinholeCamera};
     use nalgebra::{DMatrix, DVector, Vector2, Vector3};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;

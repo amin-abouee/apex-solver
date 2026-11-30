@@ -30,10 +30,10 @@ use nalgebra::{DMatrix, Matrix2, SMatrix, Vector2, Vector3};
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use apex_sensor_models::camera::CameraModel;
 use apex_manifolds::LieGroup;
 use apex_manifolds::capability::ActsOnPoints3;
 use apex_manifolds::se3::SE3;
+use apex_sensor_models::camera::CameraModel;
 
 use crate::core::variable::ManifoldVariable;
 use crate::error::ErrorLogging;
@@ -362,10 +362,10 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use apex_sensor_models::camera::pinhole::PinholeCamera;
     use apex_manifolds::Tangent;
     use apex_manifolds::se23::SE23;
     use apex_manifolds::sim3::Sim3;
+    use apex_sensor_models::camera::pinhole::PinholeCamera;
     use faer::Mat;
     use nalgebra::UnitQuaternion;
 

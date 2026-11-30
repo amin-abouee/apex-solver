@@ -33,10 +33,10 @@ use std::sync::Arc;
 use faer::prelude::ReborrowMut;
 use nalgebra::{Vector2, Vector3};
 
-use apex_sensor_models::camera::CameraModel;
 use apex_manifolds::capability::ActsOnPoints3;
 use apex_manifolds::se3::SE3;
 use apex_manifolds::{LieGroup, Tangent};
+use apex_sensor_models::camera::CameraModel;
 
 use super::photometric_patch::IntensityImage;
 use crate::core::variable::ManifoldVariable;
@@ -318,8 +318,8 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use apex_sensor_models::camera::PinholeCamera;
     use apex_manifolds::se23::SE23;
+    use apex_sensor_models::camera::PinholeCamera;
     use nalgebra::UnitQuaternion;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;

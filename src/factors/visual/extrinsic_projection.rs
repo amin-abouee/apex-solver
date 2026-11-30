@@ -7,9 +7,9 @@
 //! that camera — so they belong in the graph as their own variable, where many
 //! observations can determine them.
 
-use apex_sensor_models::camera::{CameraModel, ProjectionError};
 use apex_manifolds::LieGroup;
 use apex_manifolds::se3::SE3;
+use apex_sensor_models::camera::{CameraModel, ProjectionError};
 use faer::prelude::ReborrowMut;
 use nalgebra::{Matrix3, SMatrix, Vector2, Vector3};
 use tracing::warn;
