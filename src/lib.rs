@@ -24,12 +24,12 @@
 //! - **Sparse QR**: More robust for rank-deficient or ill-conditioned systems
 
 // Re-export workspace crates
-pub use apex_camera_models;
 pub use apex_io;
 pub use apex_manifolds;
+pub use apex_sensor_models;
 
 // Re-export commonly used types from workspace crates
-pub use apex_camera_models::{
+pub use apex_sensor_models::camera::{
     CameraModel, CameraModelError, DoubleSphereCamera, EucmCamera, FovCamera, KannalaBrandtCamera,
     PinholeCamera, RadTanCamera, UcmCamera,
 };

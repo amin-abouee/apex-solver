@@ -22,7 +22,7 @@
 //! observable at all: the correction is proportional to how fast the platform
 //! is moving, so a stationary platform determines nothing.
 
-use apex_camera_models::{CameraModel, ProjectionError};
+use apex_sensor_models::camera::{CameraModel, ProjectionError};
 use apex_manifolds::se3::SE3;
 use apex_manifolds::se23::SE23;
 use apex_manifolds::so3::SO3Tangent;

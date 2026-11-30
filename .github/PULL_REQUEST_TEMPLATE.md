@@ -4,7 +4,7 @@
 
 ## Scope
 
-- Crates touched: <!-- apex-solver / apex-manifolds / apex-io / apex-camera-models -->
+- Crates touched: <!-- apex-solver / apex-manifolds / apex-io / apex-sensor-models -->
 - Other Apex crates affected (apex-cv, ...): <!-- none, or what must change there -->
 
 ## Breaking?

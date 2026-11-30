@@ -151,7 +151,7 @@ fn gravity_frame_imu_factor_recovers_a_tilted_world() -> Result<(), Box<dyn std:
 /// start, the current body pose comes back, the extrinsic held.
 #[test]
 fn photometric_two_view_factor_recovers_a_pose() -> Result<(), Box<dyn std::error::Error>> {
-    use apex_solver::apex_camera_models::{CameraModel, PinholeCamera};
+    use apex_solver::apex_sensor_models::camera::{CameraModel, PinholeCamera};
     use std::sync::Arc;
     let camera = PinholeCamera::from([400.0, 400.0, 320.0, 240.0]);
     let t_sc = SE3::new(
@@ -1583,7 +1583,7 @@ fn lidar_submap_field_factors_register_a_scan_and_a_submap()
 #[test]
 fn photometric_patch_factor_recovers_a_navigation_state() -> Result<(), Box<dyn std::error::Error>>
 {
-    use apex_camera_models::{CameraModel, PinholeCamera};
+    use apex_sensor_models::camera::{CameraModel, PinholeCamera};
 
     let texture = |x: f64, y: f64| {
         100.0 + 40.0 * (0.15 * x).sin() + 30.0 * (0.11 * y).cos() + 20.0 * (0.05 * (x + y)).sin()
@@ -2184,7 +2184,7 @@ fn motion_constraints_pin_a_stopped_ground_vehicle() -> Result<(), Box<dyn std::
 #[test]
 fn extrinsic_projection_recovers_the_camera_to_body_transform()
 -> Result<(), Box<dyn std::error::Error>> {
-    use apex_camera_models::{CameraModel, PinholeCamera};
+    use apex_sensor_models::camera::{CameraModel, PinholeCamera};
     use apex_solver::factors::visual::ExtrinsicProjectionFactor;
 
     let camera = PinholeCamera::from([480.0, 480.0, 320.0, 240.0]);
@@ -2294,7 +2294,7 @@ fn extrinsic_projection_recovers_the_camera_to_body_transform()
 /// through motion, so the scenario keeps the platform translating and rotating.
 #[test]
 fn time_offset_projection_recovers_the_clock_offset() -> Result<(), Box<dyn std::error::Error>> {
-    use apex_camera_models::{CameraModel, PinholeCamera};
+    use apex_sensor_models::camera::{CameraModel, PinholeCamera};
     use apex_solver::apex_manifolds::so3::SO3Tangent;
     use apex_solver::factors::visual::TimeOffsetProjectionFactor;
 
@@ -2415,7 +2415,7 @@ fn time_offset_projection_recovers_the_clock_offset() -> Result<(), Box<dyn std:
 #[test]
 fn stereo_inverse_range_factors_recover_ranges_and_a_pose() -> Result<(), Box<dyn std::error::Error>>
 {
-    use apex_solver::apex_camera_models::{
+    use apex_solver::apex_sensor_models::camera::{
         CameraModel, DistortionModel, KannalaBrandtCamera, PinholeParams,
     };
 

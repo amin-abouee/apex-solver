@@ -60,7 +60,7 @@ use std::collections::HashMap;
 use std::hint::black_box;
 use std::time::Duration;
 
-use apex_camera_models::{BALPinholeCameraStrict, DistortionModel, PinholeParams};
+use apex_sensor_models::camera::{BALPinholeCameraStrict, DistortionModel, PinholeParams};
 use apex_io::utils::ensure_ba_dataset;
 use apex_io::{BalDataset, BalLoader};
 use apex_manifolds::LieGroup;

@@ -19,7 +19,7 @@
 //! - k2, p1, p2: <15% error (secondary distortion terms)
 //! - k3: <0.3 absolute error (higher-order term, poorly constrained by planar target)
 
-use apex_camera_models::{CameraModel, DistortionModel, PinholeParams, RadTanCamera};
+use apex_sensor_models::camera::{CameraModel, DistortionModel, PinholeParams, RadTanCamera};
 use apex_manifolds::LieGroup;
 use apex_manifolds::se3::SE3;
 use apex_solver::JacobianMode;

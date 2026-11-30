@@ -30,7 +30,7 @@ use nalgebra::{DMatrix, Matrix2, SMatrix, Vector2, Vector3};
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use apex_camera_models::CameraModel;
+use apex_sensor_models::camera::CameraModel;
 use apex_manifolds::LieGroup;
 use apex_manifolds::capability::ActsOnPoints3;
 use apex_manifolds::se3::SE3;
@@ -362,7 +362,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use apex_camera_models::pinhole::PinholeCamera;
+    use apex_sensor_models::camera::pinhole::PinholeCamera;
     use apex_manifolds::Tangent;
     use apex_manifolds::se23::SE23;
     use apex_manifolds::sim3::Sim3;

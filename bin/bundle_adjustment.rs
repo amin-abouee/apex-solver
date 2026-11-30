@@ -28,7 +28,7 @@
 //! Uses ProjectionFactor with SE3 poses and BALPinholeCameraStrict camera model.
 
 use apex_solver::JacobianMode;
-use apex_solver::apex_camera_models::{BALPinholeCameraStrict, DistortionModel, PinholeParams};
+use apex_solver::apex_sensor_models::camera::{BALPinholeCameraStrict, DistortionModel, PinholeParams};
 use apex_solver::apex_io::{BalDataset, BalLoader};
 use apex_solver::apex_manifolds::se3::SE3;
 use apex_solver::apex_manifolds::so3::SO3;

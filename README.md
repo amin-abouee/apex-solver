@@ -67,7 +67,7 @@ Apex Solver is a comprehensive optimization library that bridges the gap between
 - **Twelve examples as a learning path**, from a custom factor to a windowed
   bundle adjustment on a real dataset: [`examples/README.md`](examples/README.md).
 - **Workspace crates**: apex-manifolds 0.5 (capability traits, checked
-  constructors, SGal(3) fix), apex-camera-models 0.5 (Project Aria `Fisheye62` /
+  constructors, SGal(3) fix), apex-sensor-models 0.5 (Project Aria `Fisheye62` /
   `Fisheye624`, `convert_camera`), apex-io 0.5 (VRS, format-agnostic bag
   reader/writer, ROS1 ↔ CDR transcoder, `bag_merge`).
 - **Faster and more robust solves**: cheaper `JᵀJ` and Schur setup, allocation-free
@@ -82,12 +82,12 @@ Apex Solver is a comprehensive optimization library that bridges the gap between
 `1.6`, not `2.0`, on purpose — see the [changelog](CHANGELOG.md)). Code on `1.5.x` needs:
 
 - `apex_solver::manifold` → `apex_solver::apex_manifolds`, `apex_solver::camera_models` →
-  `apex_solver::apex_camera_models`, `factors::camera` → `apex_camera_models`.
+  `apex_solver::apex_sensor_models::camera`, `factors::camera` → `apex_sensor_models::camera`.
 - `Problem::mark_as_schur_landmark` → `mark_for_elimination`.
 - `LevenbergMarquardtConfig::with_trust_region` → `with_step_quality`;
   `with_min_trust_region_radius` → `with_damping_bounds` (both did nothing).
 - apex-io: `ReaderResult` / `ReaderError` → `BagResult` / `BagError`; `IoError` is now the crate
-  root over one error per module. apex-manifolds 0.5 and apex-camera-models 0.5 also change
+  root over one error per module. apex-manifolds 0.5 and apex-sensor-models 0.5 also change
   their error types — see their changelogs.
 
 The [migration chapter](doc/cookbook/src/tools/migration.md) lists every item with its
@@ -138,7 +138,7 @@ every problem.
   hashing or per-key allocation on the hot path, and keeps manifold parameters in contiguous
   `nalgebra` storage that `faer` views **without copying** — minimizing data movement between
   the two linear-algebra backends. See [Performance](#performance--data-structure).
-- **Bundle Adjustment with Camera Intrinsic Optimization**: Simultaneous optimization of camera poses, 3D landmarks, and camera intrinsics (12 camera models via apex-camera-models crate, including Project Aria fisheye) [apex-camera-models](crates/apex-camera-models/README.md)
+- **Bundle Adjustment with Camera Intrinsic Optimization**: Simultaneous optimization of camera poses, 3D landmarks, and camera intrinsics (12 camera models via apex-sensor-models crate, including Project Aria fisheye) [apex-sensor-models](crates/apex-sensor-models/README.md)
 - **Explicit & Implicit Schur Complement Solvers**: Memory-efficient matrix-free PCG for large-scale problems (10,000+ cameras) alongside traditional explicit formulation
 - **15 Robust Loss Functions**: Comprehensive outlier rejection (Huber, Cauchy, Tukey, Welsch, Barron, and more)
 - **Manifold-Aware**: Full Lie group support (SE2, SE3, SO2, SO3, SE_2(3), SGal(3), Sim(3), Rn) with analytic Jacobians [apex-manifolds](crates/apex-manifolds/README.md)
@@ -148,7 +148,7 @@ every problem.
 - **Real-time Visualization**: Integrated [Rerun](https://rerun.io/) support for live debugging of optimization progress
 - **I/O**: Read and write G2O, Toro, BAL format files for seamless integration with SLAM ecosystems [apex-io](crates/apex-io/README.md)
 - **High Performance**: Sparse linear algebra with persistent symbolic factorization
-- **Mathematical Cookbooks**: Full derivations and explanations for [apex-manifolds](crates/apex-manifolds/doc/cookbook/src/introduction.md), [apex-camera-models](crates/apex-camera-models/doc/cookbook/src/introduction.md), and [apex-io](crates/apex-io/doc/cookbook/src/introduction.md)
+- **Mathematical Cookbooks**: Full derivations and explanations for [apex-manifolds](crates/apex-manifolds/doc/cookbook/src/introduction.md), [apex-sensor-models](crates/apex-sensor-models/doc/cookbook/src/introduction.md), and [apex-io](crates/apex-io/doc/cookbook/src/introduction.md)
 - **Production-Grade**: Comprehensive error handling, structured tracing, integration test suite
 
 ## Factors
@@ -260,7 +260,7 @@ apex-solver/                # workspace root = apex-solver crate
 └── crates/
     ├── apex-manifolds/     # Lie groups: SE2, SE3, SO2, SO3, SE_2(3), SGal(3), Sim(3), Rn
     ├── apex-io/            # File I/O: pose graphs, ROS bags, VRS, trajectories
-    └── apex-camera-models/ # 12 camera projection models
+    └── apex-sensor-models/ # 12 camera projection models
 ```
 
 **Core Modules** (in `src/`):
@@ -272,7 +272,7 @@ apex-solver/                # workspace root = apex-solver crate
 **Workspace Sub-crates** (in `crates/`):
 - **`apex-manifolds`**: Lie group implementations (SE2, SE3, SO2, SO3, SE_2(3), SGal(3), Sim(3), Rn) with analytic Jacobians
 - **`apex-io`**: Pose graphs (G2O, TORO, BAL), ROS1/ROS2 bags (SQLite3, MCAP), Meta VRS, trajectories (TUM, ASL, LaMAria) and the dataset downloader
-- **`apex-camera-models`**: Camera projection models with analytic Jacobians (12 models)
+- **`apex-sensor-models`**: Camera projection models with analytic Jacobians (12 models)
 
 **Low-level Dependencies**:
 - **`faer`** / **`nalgebra`**: High-performance linear algebra backends
@@ -342,7 +342,7 @@ Apex Solver is organized as a Cargo workspace with specialized sub-crates that c
 | Crate | Description | Docs | Cookbook |
 |-------|-------------|------|----------|
 | **[apex-manifolds](crates/apex-manifolds)** | Lie group manifolds (SE2, SE3, SO2, SO3, SE_2(3), SGal(3), Sim(3), Rn) with analytic Jacobians | [README](crates/apex-manifolds/README.md) | [Cookbook](crates/apex-manifolds/doc/cookbook/src/introduction.md) |
-| **[apex-camera-models](crates/apex-camera-models)** | 12 camera projection models for bundle adjustment and SLAM | [README](crates/apex-camera-models/README.md) | [Cookbook](crates/apex-camera-models/doc/cookbook/src/introduction.md) |
+| **[apex-sensor-models](crates/apex-sensor-models)** | 12 camera projection models for bundle adjustment and SLAM | [README](crates/apex-sensor-models/README.md) | [Cookbook](crates/apex-sensor-models/doc/cookbook/src/introduction.md) |
 | **[apex-io](crates/apex-io)** | File I/O: pose graphs (G2O, TORO, BAL), ROS bags, VRS and trajectories | [README](crates/apex-io/README.md) | [Cookbook](crates/apex-io/doc/cookbook/src/introduction.md) |
 
 ### Cookbooks
@@ -354,7 +354,7 @@ for its domain — derived from the implementation, not restated from papers:
   and operation: exp/log, adjoints, left/right Jacobians and inverses, ⊞/⊟, plus a shared
   [Conventions](crates/apex-manifolds/doc/cookbook/src/manifolds/conventions.md) page
   documenting w-first quaternions and `[ρ, θ]` twist order.
-- **[apex-camera-models](crates/apex-camera-models/doc/cookbook/src/introduction.md)** — one
+- **[apex-sensor-models](crates/apex-sensor-models/doc/cookbook/src/introduction.md)** — one
   chapter per model on an eight-section template (Parameters → Projection → Inverse
   Projection → Point Jacobian → Intrinsic Jacobian → Linear Estimation → Example →
   References), with validity conditions merged into the projection sections.
@@ -376,7 +376,7 @@ mdbook build crates/apex-manifolds/doc/cookbook      # then open book/index.html
 apex-manifolds = "0.5.0"
 
 [dependencies]
-apex-camera-models = "0.5.0"
+apex-sensor-models = "0.5.0"
 
 [dependencies]
 apex-io = "0.5.0"

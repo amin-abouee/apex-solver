@@ -11,7 +11,7 @@
 //! - Extension of UCM with additional beta parameter for distortion
 //! - Suitable for fisheye and wide-angle cameras
 
-use apex_camera_models::{CameraModel, DistortionModel, EucmCamera, PinholeParams};
+use apex_sensor_models::camera::{CameraModel, DistortionModel, EucmCamera, PinholeParams};
 use apex_manifolds::LieGroup;
 use apex_solver::JacobianMode;
 use apex_solver::ManifoldType;

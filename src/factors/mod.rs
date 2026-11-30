@@ -26,7 +26,7 @@
 //! ## Camera Projection Factors
 //!
 //! Use [`ProjectionFactor`] with a specific
-//! [`CameraModel`](apex_camera_models::CameraModel).
+//! [`CameraModel`](apex_sensor_models::camera::CameraModel).
 //!
 //! Supported camera models:
 //! - [`PinholeCamera`](camera::PinholeCamera)
@@ -46,7 +46,7 @@
 
 use crate::core::variable::ManifoldVariable;
 use crate::factors::imu::PreintegrationError;
-use apex_camera_models::CameraModelError;
+use apex_sensor_models::camera::CameraModelError;
 use apex_manifolds::ManifoldError;
 use thiserror::Error;
 
@@ -666,7 +666,7 @@ mod tests {
     #[test]
     fn a_camera_error_keeps_its_leaf_as_the_source() {
         use crate::error::ErrorChainExt;
-        use apex_camera_models::ParamError;
+        use apex_sensor_models::camera::ParamError;
         let error = FactorError::from(CameraModelError::from(ParamError::FocalLengthNotPositive {
             fx: 0.0,
             fy: 1.0,

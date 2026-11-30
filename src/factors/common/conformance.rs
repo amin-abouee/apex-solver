@@ -471,7 +471,7 @@ mod tests {
         use super::*;
         use crate::factors::visual::projection::ProjectionFactor;
         use crate::factors::{BundleAdjustment, OnlyPose};
-        use apex_camera_models::PinholeCamera;
+        use apex_sensor_models::camera::PinholeCamera;
         use apex_manifolds::capability::ActsOnPoints3;
         use nalgebra::{Matrix2xX, Vector2};
 
@@ -513,7 +513,7 @@ mod tests {
         use crate::factors::visual::{
             InverseDepthBearingFactor, InverseDepthPlaneFactor, InverseRangeProjectionFactor,
         };
-        use apex_camera_models::PinholeCamera;
+        use apex_sensor_models::camera::PinholeCamera;
         use apex_manifolds::capability::RigidPose;
         use nalgebra::{Vector2, Vector3};
 

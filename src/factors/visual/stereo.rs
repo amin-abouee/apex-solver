@@ -13,7 +13,7 @@
 //! (`z ≤ 0`) are handled with the same smooth penalty as the monocular
 //! [`ProjectionFactor`](crate::factors::visual::projection::ProjectionFactor).
 
-use apex_camera_models::{ProjectionError, ProjectionResult};
+use apex_sensor_models::camera::{ProjectionError, ProjectionResult};
 use std::marker::PhantomData;
 
 use apex_manifolds::capability::ActsOnPoints3;
@@ -64,10 +64,10 @@ impl StereoCalibration {
     /// cheirality boundary surface as [`ProjectionError::PointBehindCamera`].
     pub fn project(&self, p_cam: &Vector3<f64>) -> ProjectionResult<Vector3<f64>> {
         let z = p_cam.z;
-        if !(z.is_finite()) || z <= apex_camera_models::MIN_DEPTH {
+        if !(z.is_finite()) || z <= apex_sensor_models::camera::MIN_DEPTH {
             return Err(ProjectionError::PointBehindCamera {
                 z,
-                min_z: apex_camera_models::MIN_DEPTH,
+                min_z: apex_sensor_models::camera::MIN_DEPTH,
             });
         }
         let x = p_cam.x;

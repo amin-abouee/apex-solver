@@ -13,7 +13,7 @@
 //!
 //! This is a more complex model than pinhole, suitable for wide-angle cameras.
 
-use apex_camera_models::{CameraModel, DistortionModel, DoubleSphereCamera, PinholeParams};
+use apex_sensor_models::camera::{CameraModel, DistortionModel, DoubleSphereCamera, PinholeParams};
 use apex_manifolds::LieGroup;
 use apex_solver::JacobianMode;
 use apex_solver::ManifoldType;

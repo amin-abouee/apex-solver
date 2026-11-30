@@ -7,7 +7,7 @@
 //! that camera — so they belong in the graph as their own variable, where many
 //! observations can determine them.
 
-use apex_camera_models::{CameraModel, ProjectionError};
+use apex_sensor_models::camera::{CameraModel, ProjectionError};
 use apex_manifolds::LieGroup;
 use apex_manifolds::se3::SE3;
 use faer::prelude::ReborrowMut;

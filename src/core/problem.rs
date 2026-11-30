@@ -1624,7 +1624,7 @@ mod tests {
         use super::*;
         use crate::factors::visual::projection::ProjectionFactor;
         use crate::factors::{BundleAdjustment, Factor};
-        use apex_camera_models::PinholeCamera;
+        use apex_sensor_models::camera::PinholeCamera;
         use nalgebra::Matrix2xX;
         use rn::Rn;
 

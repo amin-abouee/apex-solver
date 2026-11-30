@@ -148,8 +148,8 @@ two quality thresholds; the radius never did anything) and
 `with_min_trust_region_radius` (use `with_damping_bounds`). The
 back-compatibility module aliases go too: `apex_solver::manifold` and
 `apex_solver::camera_models` are `apex_solver::apex_manifolds` and
-`apex_solver::apex_camera_models` (or the crates themselves),
-`factors::camera` is `apex_camera_models`, and apex-io's `ReaderResult` /
+`apex_solver::apex_sensor_models::camera` (or the crates themselves),
+`factors::camera` is `apex_sensor_models::camera`, and apex-io's `ReaderResult` /
 `ReaderError` are `BagResult` / `BagError`.
 
 <div class="apx-table">

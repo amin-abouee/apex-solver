@@ -37,7 +37,7 @@
 //!
 //! [`ProjectionFactor`]: crate::factors::visual::projection::ProjectionFactor
 
-use apex_camera_models::{CameraModel, ProjectionError};
+use apex_sensor_models::camera::{CameraModel, ProjectionError};
 use apex_manifolds::LieGroup;
 use apex_manifolds::se3::SE3;
 use faer::prelude::ReborrowMut;
@@ -371,12 +371,12 @@ impl<CAM: CameraModel> Factor for SmartProjectionFactor<CAM> {
             .iter()
             .map(|pose| pose.act(&point, None, None).z)
             .fold(f64::INFINITY, f64::min);
-        if min_z <= apex_camera_models::MIN_DEPTH {
+        if min_z <= apex_sensor_models::camera::MIN_DEPTH {
             if self.verbose {
                 warn!("SmartProjectionFactor: cheirality violation (min z = {min_z})");
             }
             self.set_status(TriangulationStatus::CheiralityViolation);
-            let depth_deficit = (apex_camera_models::MIN_DEPTH - min_z).max(0.0);
+            let depth_deficit = (apex_sensor_models::camera::MIN_DEPTH - min_z).max(0.0);
             self.write_cheirality_penalty(&poses, &point, depth_deficit, residual, jacobian);
             return;
         }
@@ -490,7 +490,7 @@ impl<CAM: CameraModel> Factor for SmartProjectionFactor<CAM> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use apex_camera_models::PinholeCamera;
+    use apex_sensor_models::camera::PinholeCamera;
     use apex_manifolds::Tangent;
     use apex_manifolds::se3::SE3Tangent;
 

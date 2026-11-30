@@ -42,7 +42,7 @@ breaks when it is violated, and which line of code enforces it.
 | `linearizer/` | 2 026 | residual/Jacobian assembly, sparse and dense, the evaluation policy |
 | `optimizer/` | 8 310 | Gauss–Newton, Levenberg–Marquardt, Dog Leg, the `Optimizer` trait |
 | `observers/` | 3 125 | Rerun visualisation of the solve |
-| crates | — | `apex-manifolds`, `apex-camera-models`, `apex-io` |
+| crates | — | `apex-manifolds`, `apex-sensor-models`, `apex-io` |
 
 </div>
 
@@ -55,7 +55,7 @@ included), no `unsafe`, typed errors throughout, and a test suite of roughly
 
 Three sub-crates carry their own cookbooks and should be read alongside this
 one: `apex-manifolds` (the groups and their Jacobians),
-`apex-camera-models` (projection and unprojection), and `apex-io` (the
+`apex-sensor-models` (projection and unprojection), and `apex-io` (the
 recording formats). This book assumes their vocabulary — right perturbations,
 $SE_2(3)$ tangents, unit bearings — and derives only what the solver itself
 needs.

@@ -13,7 +13,7 @@ where the boundaries are.
 |---|---|---|
 | `apex-solver` | the factor-graph engine: variables, factors, optimizers, linear solvers, marginalization | **this book** |
 | `apex-manifolds` | the Lie groups: `SE3`, `SE23`, `SGal3`, `SO3`, `SE2`, `Sim3`, and their Jacobians | `crates/apex-manifolds/doc/cookbook/` |
-| `apex-camera-models` | projection and unprojection: pinhole, radtan, Brown-Conrady, double sphere, EUCM, Kannala–Brandt, FOV, UCM, f-theta | `crates/apex-camera-models/doc/cookbook/` |
+| `apex-sensor-models` | projection and unprojection: pinhole, radtan, Brown-Conrady, double sphere, EUCM, Kannala–Brandt, FOV, UCM, f-theta | `crates/apex-sensor-models/doc/cookbook/` |
 | `apex-io` | the recording formats: ASL, EuRoC, TUM, rosbag, CDR, mcap, pose graphs | `crates/apex-io/doc/cookbook/` |
 
 </div>
@@ -29,7 +29,7 @@ it:
   not re-derive them (chapter [Common Utilities](../factors/common.md)).
 - **A camera model owns its own projection.** The pinhole's `K` and its
   distortion polynomial, the fisheye's tangent mapping, the double sphere's
-  two-sphere parameterization — these live in `apex-camera-models`, and a
+  two-sphere parameterization — these live in `apex-sensor-models`, and a
   visual factor is generic over them.
 - **A format owns its own quirks.** A rosbag's timestamps, an ASL dataset's
   naming, a TUM trajectory's format — these live in `apex-io`, and the solver
@@ -46,7 +46,7 @@ Three things are assumed and never re-derived here:
 1. the right-perturbation convention and the tangent-space calculus
    (`apex-manifolds`);
 2. the camera projection conventions — a camera's pose is world-to-camera,
-   $\mathbf{p}_C = R\mathbf{p}_W + \mathbf{t}$ (`apex-camera-models`);
+   $\mathbf{p}_C = R\mathbf{p}_W + \mathbf{t}$ (`apex-sensor-models`);
 3. the dataset and trajectory formats (`apex-io`).
 
 Where this book *does* restate a piece of that theory, it is because the
@@ -80,7 +80,7 @@ books point at.
 A consumer needs a factor that measures a point's bearing in a fisheye
 camera. Three crates are involved:
 
-- `apex-camera-models` provides the unprojection that turns the pixel into a
+- `apex-sensor-models` provides the unprojection that turns the pixel into a
   unit bearing, and the right Jacobian of that unprojection;
 - `apex-solver` provides the factor that compares the bearing with the
   measurement, the noise model that scales it, and the optimizer that
@@ -109,6 +109,6 @@ the code.
 <span class="apx-title">Note — the version pins</span>
 
 This book describes the tree at `apex-solver` **1.6.0**. The three sibling
-crates are at apex-manifolds 0.5.0, apex-camera-models 0.5.0 and apex-io 0.5.0. The migration chapter lists what changed and when.
+crates are at apex-manifolds 0.5.0, apex-sensor-models 0.5.0 and apex-io 0.5.0. The migration chapter lists what changed and when.
 
 </div>

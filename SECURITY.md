@@ -3,7 +3,7 @@
 ## Supported versions
 
 Security fixes go to the latest released version of each crate in this
-workspace (`apex-solver`, `apex-manifolds`, `apex-io`, `apex-camera-models`).
+workspace (`apex-solver`, `apex-manifolds`, `apex-io`, `apex-sensor-models`).
 
 ## Reporting a vulnerability
 

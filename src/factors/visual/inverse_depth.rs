@@ -16,7 +16,7 @@
 //! Parameter blocks: `[pose_i (7), anchor (3), pose_j (7)]` — 15 minimal DOF,
 //! 2D residual. The camera model (intrinsics) is fixed at construction.
 
-use apex_camera_models::{CameraModel, NUMERICAL_DERIVATIVE_EPS};
+use apex_sensor_models::camera::{CameraModel, NUMERICAL_DERIVATIVE_EPS};
 use apex_manifolds::LieGroup;
 use apex_manifolds::se3::SE3;
 use faer::prelude::ReborrowMut;
@@ -136,7 +136,7 @@ impl<CAM: CameraModel> Factor for InverseDepthFactor<CAM> {
 
         let uv_j = match self.camera.project(&p_cj) {
             Ok(uv) => uv,
-            Err(apex_camera_models::ProjectionError::PointBehindCamera { z, min_z }) => {
+            Err(apex_sensor_models::camera::ProjectionError::PointBehindCamera { z, min_z }) => {
                 if self.verbose_cheirality {
                     warn!("InverseDepthFactor: point behind camera j (z={z})");
                 }
@@ -277,7 +277,7 @@ impl<CAM: CameraModel> Factor for InverseDepthFactor<CAM> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use apex_camera_models::PinholeCamera;
+    use apex_sensor_models::camera::PinholeCamera;
     use apex_manifolds::Tangent;
     use apex_manifolds::se3::SE3Tangent;
 

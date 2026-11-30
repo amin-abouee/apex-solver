@@ -292,16 +292,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
-name = "apex-camera-models"
-version = "0.5.0"
-dependencies = [
- "apex-manifolds",
- "nalgebra 0.35.0",
- "thiserror 2.0.21",
- "tracing",
-]
-
-[[package]]
 name = "apex-io"
 version = "0.5.0"
 dependencies = [
@@ -350,12 +340,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "apex-sensor-models"
+version = "0.5.0"
+dependencies = [
+ "apex-manifolds",
+ "nalgebra 0.35.0",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "apex-solver"
 version = "1.6.0"
 dependencies = [
- "apex-camera-models",
  "apex-io",
  "apex-manifolds",
+ "apex-sensor-models",
  "chrono",
  "clap",
  "criterion",

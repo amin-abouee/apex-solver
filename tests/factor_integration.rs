@@ -27,7 +27,7 @@ use common::{
 };
 use std::io::Write;
 
-use apex_camera_models::CameraModel;
+use apex_sensor_models::camera::CameraModel;
 use apex_solver::JacobianMode;
 use apex_solver::apex_manifolds::se3::SE3;
 use apex_solver::apex_manifolds::se23::{SE23, SE23Tangent};
@@ -245,7 +245,7 @@ fn vio_imu_gnss_recovers_trajectory_with_biases() -> Result<(), Box<dyn std::err
 
 #[test]
 fn mono_ba_recovers_poses_with_behind_camera_landmark() -> Result<(), Box<dyn std::error::Error>> {
-    let cam = apex_camera_models::PinholeCamera::from([500.0, 500.0, 320.0, 240.0]);
+    let cam = apex_sensor_models::camera::PinholeCamera::from([500.0, 500.0, 320.0, 240.0]);
     let view_times = [0.0f64, 0.4, 0.8];
     let truth_poses: Vec<SE3> = view_times.iter().map(|t| Trajectory::pose(*t)).collect();
 
@@ -310,7 +310,7 @@ fn mono_ba_recovers_poses_with_behind_camera_landmark() -> Result<(), Box<dyn st
             }
         }
         let observations = Matrix2xX::from_columns(&obs);
-        let factor: ProjectionFactor<apex_camera_models::PinholeCamera, BundleAdjustment> =
+        let factor: ProjectionFactor<apex_sensor_models::camera::PinholeCamera, BundleAdjustment> =
             ProjectionFactor::new(observations, cam);
         problem.add_residual_block_with_noise(
             &[pose_keys[k], lm_keys[k]],
@@ -833,7 +833,7 @@ fn loop_closure_with_rotation_prior_closes_the_loop() -> Result<(), Box<dyn std:
 
 #[test]
 fn smart_factor_pose_only_ba_recovers_poses() -> Result<(), Box<dyn std::error::Error>> {
-    let cam = apex_camera_models::PinholeCamera::from([500.0, 500.0, 320.0, 240.0]);
+    let cam = apex_sensor_models::camera::PinholeCamera::from([500.0, 500.0, 320.0, 240.0]);
     // Well-spread depths and lateral offsets, wide baseline: a narrow slab
     // of points is near-degenerate for structure-less multi-view factors.
     let points = [
@@ -909,7 +909,7 @@ fn smart_factor_pose_only_ba_recovers_poses() -> Result<(), Box<dyn std::error::
 
 #[test]
 fn inverse_depth_factor_slides_along_ray_for_distant_landmarks() {
-    let cam = apex_camera_models::PinholeCamera::from([500.0, 500.0, 320.0, 240.0]);
+    let cam = apex_sensor_models::camera::PinholeCamera::from([500.0, 500.0, 320.0, 240.0]);
     let pose_i = SE3::identity();
     let pose_j = SE3::from_isometry(nalgebra::Isometry3::from_parts(
         nalgebra::Translation3::new(-0.8, 0.05, 0.0),

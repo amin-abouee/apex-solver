@@ -11,7 +11,7 @@ use crate::core::variable::ManifoldVariable;
 use crate::error::ErrorLogging;
 use crate::factors::common::validate::{expect_count, expect_manifold, expect_size};
 use crate::factors::{Factor, FactorError, FactorResult, OptimizeParams};
-use apex_camera_models::{CameraModel, ProjectionError};
+use apex_sensor_models::camera::{CameraModel, ProjectionError};
 use apex_manifolds::Tangent;
 use apex_manifolds::capability::ActsOnPoints3;
 use apex_manifolds::se3::SE3;
@@ -53,7 +53,7 @@ impl<const P: bool, const L: bool, const I: bool> OptimizationConfig for Optimiz
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// use apex_solver::factors::visual::projection::ProjectionFactor;
 /// use apex_solver::factors::BundleAdjustment;
-/// use apex_camera_models::PinholeCamera;
+/// use apex_sensor_models::camera::PinholeCamera;
 /// use nalgebra::{Matrix2xX, Vector2};
 ///
 /// let camera = PinholeCamera::from([500.0, 500.0, 320.0, 240.0]);
@@ -140,7 +140,7 @@ where
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// # use apex_solver::factors::visual::projection::ProjectionFactor;
     /// # use apex_solver::factors::BundleAdjustment;
-    /// # use apex_camera_models::PinholeCamera;
+    /// # use apex_sensor_models::camera::PinholeCamera;
     /// # use nalgebra::{Matrix2xX, Vector2};
     /// # let camera = PinholeCamera::from([500.0, 500.0, 320.0, 240.0]);
     /// # let observations = Matrix2xX::from_columns(&[Vector2::new(100.0, 150.0)]);
@@ -169,7 +169,7 @@ where
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// # use apex_solver::factors::visual::projection::ProjectionFactor;
     /// # use apex_solver::factors::BundleAdjustment;
-    /// # use apex_camera_models::PinholeCamera;
+    /// # use apex_sensor_models::camera::PinholeCamera;
     /// # use apex_solver::apex_manifolds::se3::SE3;
     /// # use nalgebra::{Matrix2xX, Vector2};
     /// # let camera = PinholeCamera::from([500.0, 500.0, 320.0, 240.0]);
@@ -192,7 +192,7 @@ where
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// # use apex_solver::factors::visual::projection::ProjectionFactor;
     /// # use apex_solver::factors::BundleAdjustment;
-    /// # use apex_camera_models::PinholeCamera;
+    /// # use apex_sensor_models::camera::PinholeCamera;
     /// # use nalgebra::{Matrix2xX, Matrix3xX, Vector2, Vector3};
     /// # let camera = PinholeCamera::from([500.0, 500.0, 320.0, 240.0]);
     /// # let observations = Matrix2xX::from_columns(&[Vector2::new(100.0, 150.0)]);
@@ -606,7 +606,7 @@ mod tests {
         BundleAdjustment, LandmarksAndIntrinsics, OnlyIntrinsics, OnlyLandmarks, OnlyPose,
         PoseAndIntrinsics, SelfCalibration,
     };
-    use apex_camera_models::{DoubleSphereCamera, PinholeCamera};
+    use apex_sensor_models::camera::{DoubleSphereCamera, PinholeCamera};
     use apex_manifolds::LieGroup;
     use apex_manifolds::Tangent;
     use apex_manifolds::se3::SE3Tangent;

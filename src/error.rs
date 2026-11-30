@@ -39,7 +39,7 @@ use crate::{
     factors::imu::PreintegrationError, linalg::LinAlgError, linalg::covariance::CovarianceError,
     linearizer::LinearizerError, observers::ObserverError, optimizer::OptimizerError,
 };
-use apex_camera_models::CameraModelError;
+use apex_sensor_models::camera::CameraModelError;
 use apex_io::IoError;
 use apex_manifolds::ManifoldError;
 use thiserror::Error;
@@ -286,7 +286,7 @@ mod logging {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use apex_camera_models::{
+    use apex_sensor_models::camera::{
         CameraModelResult, ConversionError, ConversionResult, EstimationError, ParamError,
         ParamResult, ProjectionError, UnprojectionError,
     };

@@ -31,5 +31,5 @@ name = "apex-manifolds"
 changelog_path = "crates/apex-manifolds/CHANGELOG.md"
 
 [[package]]
-name = "apex-camera-models"
-changelog_path = "crates/apex-camera-models/CHANGELOG.md"
+name = "apex-sensor-models"
+changelog_path = "crates/apex-sensor-models/CHANGELOG.md"

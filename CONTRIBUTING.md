@@ -2,7 +2,7 @@
 
 Thanks for helping with nonlinear least squares for SLAM and vision. This
 repository is a Cargo workspace of four crates released together:
-`apex-solver` (root), `apex-manifolds`, `apex-io` and `apex-camera-models`.
+`apex-solver` (root), `apex-manifolds`, `apex-io` and `apex-sensor-models`.
 
 By taking part you agree to the [Code of Conduct](CODE_OF_CONDUCT.md). Report
 security problems privately, as described in [SECURITY.md](SECURITY.md), not in

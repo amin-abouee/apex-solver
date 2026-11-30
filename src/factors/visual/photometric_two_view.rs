@@ -33,7 +33,7 @@ use std::sync::Arc;
 use faer::prelude::ReborrowMut;
 use nalgebra::{Vector2, Vector3};
 
-use apex_camera_models::CameraModel;
+use apex_sensor_models::camera::CameraModel;
 use apex_manifolds::capability::ActsOnPoints3;
 use apex_manifolds::se3::SE3;
 use apex_manifolds::{LieGroup, Tangent};
@@ -318,7 +318,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use apex_camera_models::PinholeCamera;
+    use apex_sensor_models::camera::PinholeCamera;
     use apex_manifolds::se23::SE23;
     use nalgebra::UnitQuaternion;
 

@@ -103,7 +103,7 @@ in one step.
 | Path | Contents |
 |---|---|
 | `crates/apex-manifolds/` | the Lie groups and their Jacobians — its own cookbook |
-| `crates/apex-camera-models/` | the camera projections — its own cookbook |
+| `crates/apex-sensor-models/` | the camera projections — its own cookbook |
 | `crates/apex-io/` | the recording formats — its own cookbook |
 | `benches/` | the criterion benches: pose graphs, bundle adjustment, micro-kernels, window kernels |
 | `tests/` | the integration suites (the multi-sensor one is `factor_integration.rs`) |
