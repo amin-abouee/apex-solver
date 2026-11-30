@@ -15,6 +15,7 @@ use super::problem::Problem;
 use super::residual_block::ResidualBlock;
 use super::variable::ManifoldVariable;
 use faer::Mat;
+use rayon::prelude::*;
 
 /// The worst disagreement found for one factor type.
 #[derive(Debug, Clone, PartialEq)]
@@ -249,21 +250,8 @@ impl Problem {
     pub fn cost_by_factor_type(&self) -> Vec<FactorTypeCost> {
         let mut by_type: BTreeMap<&'static str, FactorTypeCost> = BTreeMap::new();
         for block in self.residual_blocks().values() {
-            let slices: Option<Vec<&[f64]>> = block
-                .variable_keys
-                .iter()
-                .map(|key| self.variables().get(*key).map(|v| v.as_param_slice()))
-                .collect();
-            let Some(slices) = slices else {
+            let Some((squared, cost)) = self.block_cost(block) else {
                 continue;
-            };
-            let mut residual = vec![0.0; block.factor.residual_dim()];
-            block.factor.linearize(&slices, &mut residual, None);
-            block.noise.whiten_residual(&mut residual);
-            let squared: f64 = residual.iter().map(|x| x * x).sum();
-            let cost = match &block.loss_func {
-                Some(loss) => Corrector::new(loss.as_ref(), squared).robust_cost(),
-                None => 0.5 * squared,
             };
             let entry = by_type
                 .entry(block.factor.type_name())
@@ -282,6 +270,104 @@ impl Problem {
             }
         }
         by_type.into_values().collect()
+    }
+
+    /// The whitened squared norm `‖S·r‖²` of `block` at the current values and
+    /// its robust cost `0.5·ρ(‖S·r‖²)`; `None` when one of its variables is
+    /// not in the problem.
+    ///
+    /// One evaluation shared by [`Self::cost_by_factor_type`] and
+    /// [`Self::cost_by_factor_type_grouped`], so the two splits cannot price a
+    /// block differently.
+    fn block_cost(&self, block: &ResidualBlock) -> Option<(f64, f64)> {
+        let slices: Option<Vec<&[f64]>> = block
+            .variable_keys
+            .iter()
+            .map(|key| self.variables().get(*key).map(|v| v.as_param_slice()))
+            .collect();
+        let slices = slices?;
+        let mut residual = vec![0.0; block.factor.residual_dim()];
+        block.factor.linearize(&slices, &mut residual, None);
+        block.noise.whiten_residual(&mut residual);
+        let squared: f64 = residual.iter().map(|x| x * x).sum();
+        let cost = match &block.loss_func {
+            Some(loss) => Corrector::new(loss.as_ref(), squared).robust_cost(),
+            None => 0.5 * squared,
+        };
+        Some((squared, cost))
+    }
+}
+
+/// The robust cost of one factor type within one group of blocks, from
+/// [`Problem::cost_by_factor_type_grouped`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroupedFactorCost {
+    /// The group the caller assigned the blocks to; `None` is the global
+    /// bucket, the blocks the grouping function returned `None` for.
+    pub group: Option<u32>,
+    /// The factor's type name.
+    pub factor: &'static str,
+    /// Blocks of this type in this group.
+    pub blocks: usize,
+    /// Their summed robust cost `Σ 0.5·ρ(‖S·r‖²)`, non-finite costs skipped,
+    /// as in [`FactorTypeCost::cost`].
+    pub cost: f64,
+    /// Blocks whose whitened squared norm is above 9 (beyond 3 sigma).
+    pub over_3_sigma: usize,
+}
+
+impl Problem {
+    /// [`Self::cost_by_factor_type`] split further by a caller-defined group of
+    /// each block, to see *where* (which stretch of a trajectory, say) a kind
+    /// of measurement is paid for, not only how much.
+    ///
+    /// `group` maps a block's variable keys, in registration order, to its
+    /// group; `None` puts the block in the global bucket (`group: None` in the
+    /// output). Each block is priced exactly as [`Self::cost_by_factor_type`]
+    /// prices it, so summing the entries of one factor type over all groups,
+    /// the global bucket included, gives that type's entry there.
+    ///
+    /// The blocks are evaluated in parallel and accumulated in registration
+    /// order, so the sums are deterministic. The output is sorted by group —
+    /// the global bucket first — then by factor type name.
+    #[must_use]
+    pub fn cost_by_factor_type_grouped(
+        &self,
+        group: impl Fn(&[super::VarKey]) -> Option<u32> + Sync,
+    ) -> Vec<GroupedFactorCost> {
+        let blocks: Vec<&ResidualBlock> = self.residual_blocks().values().collect();
+        let priced: Vec<Option<(Option<u32>, f64, f64)>> = blocks
+            .par_iter()
+            .map(|block| {
+                self.block_cost(block)
+                    .map(|(squared, cost)| (group(&block.variable_keys), squared, cost))
+            })
+            .collect();
+        let mut by_group: BTreeMap<(Option<u32>, &'static str), GroupedFactorCost> =
+            BTreeMap::new();
+        for (block, priced) in blocks.iter().zip(priced) {
+            let Some((group, squared, cost)) = priced else {
+                continue;
+            };
+            let factor = block.factor.type_name();
+            let entry = by_group
+                .entry((group, factor))
+                .or_insert_with(|| GroupedFactorCost {
+                    group,
+                    factor,
+                    blocks: 0,
+                    cost: 0.0,
+                    over_3_sigma: 0,
+                });
+            entry.blocks += 1;
+            if cost.is_finite() {
+                entry.cost += cost;
+            }
+            if squared > 9.0 {
+                entry.over_3_sigma += 1;
+            }
+        }
+        by_group.into_values().collect()
     }
 }
 
