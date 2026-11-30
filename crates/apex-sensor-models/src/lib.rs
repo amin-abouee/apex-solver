@@ -4,3 +4,5 @@
 //! parameters, measurement types and sensor-side math.
 
 pub mod camera;
+pub mod imu;
+pub mod lidar;
