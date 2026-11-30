@@ -559,4 +559,180 @@ mod tests {
         }
         Ok(())
     }
+
+    /// `r = x` per coordinate: a second factor type for the grouped split.
+    struct Identity;
+
+    impl Factor for Identity {
+        fn linearize(
+            &self,
+            params: &[&[f64]],
+            residual: &mut [f64],
+            jacobian: Option<faer::mat::MatMut<'_, f64>>,
+        ) {
+            residual[0] = params[0][0];
+            residual[1] = params[0][1];
+            if let Some(mut j) = jacobian {
+                j[(0, 0)] = 1.0;
+                j[(0, 1)] = 0.0;
+                j[(1, 0)] = 0.0;
+                j[(1, 1)] = 1.0;
+            }
+        }
+
+        fn residual_dim(&self) -> usize {
+            2
+        }
+
+        fn jacobian_shape(&self) -> (usize, usize) {
+            (2, 2)
+        }
+    }
+
+    /// Four blocks over two factor types: three `Square` (the one on `c` has
+    /// whitened squared norm 4⁴ = 256 > 9) and two `Identity`, one with a
+    /// Huber loss. Returns the problem and the variable keys.
+    fn grouped_problem() -> Result<(Problem, Vec<super::super::VarKey>), Box<dyn std::error::Error>>
+    {
+        use crate::core::loss_functions::HuberLoss;
+        let mut problem = Problem::new(JacobianMode::Sparse);
+        let a = problem.add_variable(ManifoldType::RN, dvector![1.0, 0.5]);
+        let b = problem.add_variable(ManifoldType::RN, dvector![0.3, -0.2]);
+        let c = problem.add_variable(ManifoldType::RN, dvector![4.0, 0.0]);
+        let d = problem.add_variable(ManifoldType::RN, dvector![5.0, 1.0]);
+        problem.add_residual_block(&[a], Box::new(Square { wrong: false }), None)?;
+        problem.add_residual_block(&[b], Box::new(Square { wrong: false }), None)?;
+        problem.add_residual_block(&[c], Box::new(Square { wrong: false }), None)?;
+        problem.add_residual_block(&[b], Box::new(Identity), None)?;
+        problem.add_residual_block(
+            &[d],
+            Box::new(Identity),
+            Some(Box::new(HuberLoss::new(1.0)?)),
+        )?;
+        Ok((problem, vec![a, b, c, d]))
+    }
+
+    fn totals(grouped: &[GroupedFactorCost]) -> BTreeMap<&'static str, (usize, f64, usize)> {
+        let mut out: BTreeMap<&'static str, (usize, f64, usize)> = BTreeMap::new();
+        for entry in grouped {
+            let slot = out.entry(entry.factor).or_insert((0, 0.0, 0));
+            slot.0 += entry.blocks;
+            slot.1 += entry.cost;
+            slot.2 += entry.over_3_sigma;
+        }
+        out
+    }
+
+    #[test]
+    fn grouped_cost_sums_to_cost_by_factor_type() -> TestResult {
+        let (problem, keys) = grouped_problem()?;
+        let grouped = problem.cost_by_factor_type_grouped(|vars| {
+            let first = vars.first()?;
+            keys.iter()
+                .position(|k| k == first)
+                .and_then(|i| u32::try_from(i % 2).ok())
+        });
+        let plain = problem.cost_by_factor_type();
+        let sums = totals(&grouped);
+        assert_eq!(sums.len(), plain.len(), "factor types differ");
+        for expected in &plain {
+            let (blocks, cost, over) = sums
+                .get(expected.factor)
+                .ok_or("factor type missing from grouped output")?;
+            assert_eq!(*blocks, expected.blocks, "{}", expected.factor);
+            assert_eq!(*over, expected.over_3_sigma, "{}", expected.factor);
+            let scale = expected.cost.abs().max(1.0);
+            assert!(
+                (cost - expected.cost).abs() <= 1e-9 * scale,
+                "{}: {cost} vs {}",
+                expected.factor,
+                expected.cost
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_grouping_that_returns_none_puts_everything_in_global() -> TestResult {
+        let (problem, _) = grouped_problem()?;
+        let grouped = problem.cost_by_factor_type_grouped(|_| None);
+        assert!(!grouped.is_empty());
+        assert!(grouped.iter().all(|e| e.group.is_none()), "{grouped:?}");
+        let plain = problem.cost_by_factor_type();
+        assert_eq!(grouped.len(), plain.len(), "one global entry per type");
+        for (g, p) in grouped.iter().zip(&plain) {
+            assert_eq!(g.factor, p.factor);
+            assert_eq!(g.blocks, p.blocks);
+            assert!((g.cost - p.cost).abs() <= 1e-9 * p.cost.abs().max(1.0));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn grouped_output_is_sorted_with_global_first() -> TestResult {
+        let (problem, keys) = grouped_problem()?;
+        // Group by variable: a -> global, b -> 7, c -> 2, d -> 2.
+        let grouped = problem.cost_by_factor_type_grouped(|vars| {
+            let first = vars.first()?;
+            if *first == *keys.first()? {
+                None
+            } else if *first == *keys.get(1)? {
+                Some(7)
+            } else {
+                Some(2)
+            }
+        });
+        let order: Vec<(Option<u32>, &str)> = grouped.iter().map(|e| (e.group, e.factor)).collect();
+        let mut sorted = order.clone();
+        sorted.sort();
+        assert_eq!(order, sorted, "not sorted by (group, factor)");
+        assert_eq!(order.first().map(|e| e.0), Some(None), "global not first");
+        assert_eq!(order.last().map(|e| e.0), Some(Some(7)));
+        let mut unique = order.clone();
+        unique.dedup();
+        assert_eq!(unique.len(), order.len(), "duplicate (group, factor)");
+        Ok(())
+    }
+
+    #[test]
+    fn over_3_sigma_counts_blocks_above_nine() -> TestResult {
+        let (problem, keys) = grouped_problem()?;
+        // The Square block on `c` is the only Square block with ‖r‖² > 9
+        // (r = (16, 0), 256); `a` gives 1.25, `b` 0.0145.
+        let grouped = problem.cost_by_factor_type_grouped(|vars| {
+            let first = vars.first()?;
+            keys.iter()
+                .position(|k| k == first)
+                .and_then(|i| u32::try_from(i).ok())
+        });
+        let square = |group: u32| {
+            grouped
+                .iter()
+                .find(|e| e.group == Some(group) && e.factor.contains("Square"))
+        };
+        let on_c = square(2).ok_or("no Square entry for c")?;
+        assert_eq!(on_c.blocks, 1);
+        assert_eq!(on_c.over_3_sigma, 1);
+        assert!((on_c.cost - 0.5 * 256.0).abs() < 1e-9);
+        let on_a = square(0).ok_or("no Square entry for a")?;
+        assert_eq!(on_a.over_3_sigma, 0);
+        let on_b = square(1).ok_or("no Square entry for b")?;
+        assert_eq!(on_b.over_3_sigma, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn grouped_cost_is_repeatable() -> TestResult {
+        let (problem, keys) = grouped_problem()?;
+        let group = |vars: &[super::super::VarKey]| {
+            let first = vars.first()?;
+            keys.iter()
+                .position(|k| k == first)
+                .and_then(|i| u32::try_from(i % 3).ok())
+        };
+        let first = problem.cost_by_factor_type_grouped(group);
+        let second = problem.cost_by_factor_type_grouped(group);
+        assert_eq!(first, second);
+        Ok(())
+    }
 }
