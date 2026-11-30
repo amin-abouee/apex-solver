@@ -10,11 +10,11 @@
 
 use std::collections::BTreeMap;
 
-use faer::Mat;
 use super::corrector::Corrector;
 use super::problem::Problem;
 use super::residual_block::ResidualBlock;
 use super::variable::ManifoldVariable;
+use faer::Mat;
 
 /// The worst disagreement found for one factor type.
 #[derive(Debug, Clone, PartialEq)]
@@ -80,12 +80,7 @@ impl Problem {
 
     /// The Jacobian and gradient errors of one block, or `None` when it cannot be
     /// evaluated or has no free coordinate.
-    fn check_block(
-        &self,
-        block: &ResidualBlock,
-        step: f64,
-        rng: &mut Lcg,
-    ) -> Option<(f64, f64)> {
+    fn check_block(&self, block: &ResidualBlock, step: f64, rng: &mut Lcg) -> Option<(f64, f64)> {
         let current: Vec<Box<dyn ManifoldVariable>> = block
             .variable_keys
             .iter()
@@ -94,9 +89,12 @@ impl Problem {
         let (rows, cols) = block.factor.jacobian_shape();
         let free: Vec<(usize, usize)> = current
             .iter()
+            .zip(&block.variable_keys)
             .enumerate()
-            .flat_map(|(index, variable)| {
-                let fixed = variable.get_fixed_indices().clone();
+            .flat_map(|(index, (variable, key))| {
+                // Held coordinates live on the problem until a solve copies
+                // them onto its working variables.
+                let fixed = self.fixed_indices(*key).cloned().unwrap_or_default();
                 (0..variable.dof())
                     .filter(move |d| !fixed.contains(d))
                     .map(move |d| (index, d))
@@ -200,7 +198,8 @@ impl Problem {
                 .zip(&whitened_jd)
                 .map(|(r, j)| r * j)
                 .sum::<f64>();
-        let gradient_error = (predicted - numeric).abs() / (predicted.abs() + numeric.abs()).max(1e-12);
+        let gradient_error =
+            (predicted - numeric).abs() / (predicted.abs() + numeric.abs()).max(1e-12);
         Some((jacobian_error, gradient_error))
     }
 }
@@ -283,6 +282,128 @@ impl Problem {
             }
         }
         by_type.into_values().collect()
+    }
+}
+
+/// One factor type's share of the gradient the solver forms.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FactorTypeGradient {
+    /// The factor's type name.
+    pub factor: &'static str,
+    /// Blocks of this type.
+    pub blocks: usize,
+    /// `‖Σ Jᵀ·ρ'·Sᵀ S r‖` of the type's blocks, over free tangent coordinates.
+    pub gradient_norm: f64,
+    /// The largest share of one variable in it.
+    pub max_variable_gradient: f64,
+    /// The tangent dimension of that variable.
+    pub max_variable_dof: usize,
+    /// Blocks whose whitened squared norm is above `1e6`: a penalty branch or
+    /// a gross outlier.
+    pub gross: usize,
+}
+
+/// A whitened squared norm above this is a penalty or a gross outlier.
+const GROSS_SQUARED_NORM: f64 = 1.0e6;
+
+impl Problem {
+    /// The gradient at the current values split by factor type, to find which
+    /// kind of measurement a stalled solve is pushed by.
+    #[must_use]
+    pub fn gradient_by_factor_type(&self) -> Vec<FactorTypeGradient> {
+        struct Accumulator {
+            blocks: usize,
+            gross: usize,
+            per_variable: std::collections::HashMap<super::VarKey, Vec<f64>>,
+        }
+        let mut by_type: BTreeMap<&'static str, Accumulator> = BTreeMap::new();
+        for block in self.residual_blocks().values() {
+            let current: Option<Vec<&Box<dyn ManifoldVariable>>> = block
+                .variable_keys
+                .iter()
+                .map(|key| self.variables().get(*key))
+                .collect();
+            let Some(current) = current else {
+                continue;
+            };
+            let (rows, cols) = block.factor.jacobian_shape();
+            let mut residual = vec![0.0; rows];
+            let mut jacobian = Mat::<f64>::zeros(rows, cols);
+            {
+                let slices: Vec<&[f64]> = current.iter().map(|v| v.as_param_slice()).collect();
+                block
+                    .factor
+                    .linearize(&slices, &mut residual, Some(jacobian.as_mut()));
+            }
+            if residual.iter().any(|r| !r.is_finite()) {
+                continue;
+            }
+            block.noise.whiten_residual(&mut residual);
+            let squared: f64 = residual.iter().map(|x| x * x).sum();
+            let rho1 = block
+                .loss_func
+                .as_ref()
+                .map_or(1.0, |loss| loss.evaluate(squared)[1]);
+            let entry = by_type
+                .entry(block.factor.type_name())
+                .or_insert_with(|| Accumulator {
+                    blocks: 0,
+                    gross: 0,
+                    per_variable: std::collections::HashMap::new(),
+                });
+            entry.blocks += 1;
+            if squared > GROSS_SQUARED_NORM {
+                entry.gross += 1;
+            }
+            let mut offset = 0;
+            for (variable, key) in current.iter().zip(&block.variable_keys) {
+                let dof = variable.dof();
+                let fixed = self.fixed_indices(*key).cloned().unwrap_or_default();
+                let share = entry
+                    .per_variable
+                    .entry(*key)
+                    .or_insert_with(|| vec![0.0; dof]);
+                for (d, value) in share.iter_mut().enumerate() {
+                    if fixed.contains(&d) {
+                        continue;
+                    }
+                    let mut column: Vec<f64> =
+                        (0..rows).map(|row| jacobian[(row, offset + d)]).collect();
+                    block.noise.whiten_residual(&mut column);
+                    *value += rho1
+                        * column
+                            .iter()
+                            .zip(&residual)
+                            .map(|(j, r)| j * r)
+                            .sum::<f64>();
+                }
+                offset += dof;
+            }
+        }
+        by_type
+            .into_iter()
+            .map(|(factor, entry)| {
+                let mut total = 0.0;
+                let mut max_variable_gradient = 0.0;
+                let mut max_variable_dof = 0;
+                for share in entry.per_variable.values() {
+                    let squared: f64 = share.iter().map(|g| g * g).sum();
+                    total += squared;
+                    if squared.sqrt() > max_variable_gradient {
+                        max_variable_gradient = squared.sqrt();
+                        max_variable_dof = share.len();
+                    }
+                }
+                FactorTypeGradient {
+                    factor,
+                    blocks: entry.blocks,
+                    gradient_norm: total.sqrt(),
+                    max_variable_gradient,
+                    max_variable_dof,
+                    gross: entry.gross,
+                }
+            })
+            .collect()
     }
 }
 
