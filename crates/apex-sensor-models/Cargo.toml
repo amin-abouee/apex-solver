@@ -18,6 +18,7 @@ exclude = ["tests/", "benches/", "assets/"]
 [dependencies]
 apex-manifolds.workspace = true
 nalgebra.workspace = true
+rayon.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 

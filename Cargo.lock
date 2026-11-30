@@ -345,6 +345,7 @@ version = "0.5.0"
 dependencies = [
  "apex-manifolds",
  "nalgebra 0.35.0",
+ "rayon",
  "thiserror 2.0.21",
  "tracing",
 ]
