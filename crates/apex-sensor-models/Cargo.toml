@@ -21,6 +21,12 @@ nalgebra.workspace = true
 rayon.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+
+[features]
+# `ImuRectification::parse` for the Aria `calib_json` factory IMU calibration.
+json = ["dep:serde", "dep:serde_json"]
 
 [lints]
 workspace = true
