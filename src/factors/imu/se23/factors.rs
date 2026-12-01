@@ -30,9 +30,9 @@ use crate::core::variable::ManifoldVariable;
 use crate::factors::Factor;
 use crate::factors::FactorResult;
 use crate::factors::common::validate::expect_block_sizes;
+use crate::factors::imu::SpeedAndBiasExt;
 use crate::factors::imu::common::{split_bias, write_jacobian};
-use crate::factors::imu::preintegration::{IMU_CALIBRATION_DIM, ImuPreintegration};
-use crate::factors::imu::types::SpeedAndBiasExt;
+use crate::factors::imu::{IMU_CALIBRATION_DIM, ImuPreintegration};
 
 /// One evaluation of the interval, in `SE23` tangent space.
 ///

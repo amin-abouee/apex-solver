@@ -49,9 +49,9 @@ use crate::factors::Factor;
 use crate::factors::FactorResult;
 use crate::factors::common::math::skew;
 use crate::factors::common::validate::expect_block_sizes;
+use crate::factors::imu::ImuPreintegration;
+use crate::factors::imu::SpeedAndBiasExt;
 use crate::factors::imu::common::{split_bias, write_jacobian};
-use crate::factors::imu::preintegration::ImuPreintegration;
-use crate::factors::imu::types::SpeedAndBiasExt;
 
 /// Default standard deviation on the inter-keyframe time constraint [s].
 ///

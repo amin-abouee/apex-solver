@@ -48,8 +48,8 @@ use crate::factors::FactorResult;
 use crate::factors::common::group_point::{act_point, expect_two_states};
 use crate::factors::common::math::skew;
 use crate::factors::common::validate::expect_block_sizes;
-use crate::factors::imu::preintegration::ImuPreintegration;
-use crate::factors::imu::types::{SpeedAndBias, SpeedAndBiasExt};
+use crate::factors::imu::ImuPreintegration;
+use crate::factors::imu::{SpeedAndBias, SpeedAndBiasExt};
 
 /// GPS synchronous factor: connects `T_WS` (robot pose) and `T_GW`
 /// (GPS-to-world) to a 3D GPS position measurement.
@@ -415,10 +415,8 @@ mod tests {
     use apex_manifolds::se3::{SE3, SE3Tangent};
     use nalgebra::{DMatrix, DVector, UnitQuaternion, Vector3};
 
-    use crate::factors::imu::preintegration::ImuPreintegration;
-    use crate::factors::imu::types::{
-        ImuMeasurement, ImuParameters, ImuSensorReadings, SpeedAndBias,
-    };
+    use crate::factors::imu::ImuPreintegration;
+    use crate::factors::imu::{ImuMeasurement, ImuParameters, ImuSensorReadings, SpeedAndBias};
 
     fn identity_pose() -> DVector<f64> {
         DVector::from_vec(vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0])

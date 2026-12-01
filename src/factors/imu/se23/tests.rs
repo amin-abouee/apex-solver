@@ -13,8 +13,8 @@ use nalgebra::{DMatrix, DVector, Vector3};
 use super::factors::{CalibratedCombinedImuFactor, CombinedImuFactor, ImuFactor};
 use crate::core::variable::{ManifoldVariable, Variable};
 use crate::factors::Factor;
-use crate::factors::imu::preintegration::ImuPreintegration;
-use crate::factors::imu::types::{
+use crate::factors::imu::ImuPreintegration;
+use crate::factors::imu::{
     ImuMeasurement, ImuParameters, ImuSensorReadings, SpeedAndBias, SpeedAndBiasExt,
 };
 
@@ -313,7 +313,7 @@ fn factors_validate_their_layouts() {
 
 #[test]
 fn calibrated_combined_imu_factor_jacobians_match_finite_differences() {
-    use crate::factors::imu::preintegration::ImuCalibrationRef;
+    use crate::factors::imu::ImuCalibrationRef;
     let params = euroc_params();
     let g = params.g;
     let dt_step = 0.005_f64;
@@ -419,7 +419,7 @@ fn calibrated_combined_imu_factor_jacobians_match_finite_differences() {
 
 #[test]
 fn preintegration_calibration_jacobians_match_repreintegration() {
-    use crate::factors::imu::preintegration::ImuCalibrationRef;
+    use crate::factors::imu::ImuCalibrationRef;
     use nalgebra::{Matrix3, Vector2};
     let params = euroc_params();
     let dt_step = 0.005_f64;

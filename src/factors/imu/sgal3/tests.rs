@@ -12,8 +12,8 @@ use nalgebra::{DMatrix, DVector, Vector3};
 use super::factors::{CombinedImuFactor, ImuFactor};
 use crate::core::variable::{ManifoldVariable, Variable};
 use crate::factors::Factor;
-use crate::factors::imu::preintegration::ImuPreintegration;
-use crate::factors::imu::types::{
+use crate::factors::imu::ImuPreintegration;
+use crate::factors::imu::{
     ImuMeasurement, ImuParameters, ImuSensorReadings, SpeedAndBias, SpeedAndBiasExt,
 };
 

@@ -45,7 +45,7 @@
 //! This information is used by the optimizer to compute parameter updates via Newton-type methods.
 
 use crate::core::variable::ManifoldVariable;
-use crate::factors::imu::PreintegrationError;
+use crate::factors::imu::{ImuError, PreintegrationError};
 use apex_manifolds::ManifoldError;
 use apex_sensor_models::camera::CameraModelError;
 use thiserror::Error;
@@ -233,6 +233,10 @@ pub enum FactorError {
     /// A preintegration that could not be built over its interval.
     #[error("IMU preintegration failed")]
     Preintegration(#[from] PreintegrationError),
+
+    /// An IMU sensor-model input outside its admissible range.
+    #[error("IMU sensor model rejected the factor input")]
+    Imu(#[from] ImuError),
 }
 
 /// Result type for factor operations

@@ -22,14 +22,15 @@
 use apex_manifolds::rn::Rn;
 use nalgebra::DVector;
 
+pub use apex_sensor_models::imu::BIAS_DIM;
+use apex_sensor_models::imu::bias_random_walk_sigmas;
+
 use crate::core::CoreResult;
 use crate::core::noise::NoiseModel;
+use crate::factors::FactorError;
 use crate::factors::pose::BetweenFactor;
 
-use super::types::ImuParameters;
-
-/// Number of degrees of freedom in an IMU bias block: `[b_g(3), b_a(3)]`.
-pub const BIAS_DIM: usize = 6;
+use super::ImuParameters;
 
 /// The zero-mean relative constraint `b_j ⊖ b_i = 0` over a 6D bias variable.
 ///
@@ -50,38 +51,8 @@ pub fn bias_random_walk() -> BetweenFactor<Rn> {
 /// random-walk density in `params` is non-positive — a zero sigma would make
 /// the information matrix singular.
 pub fn bias_random_walk_noise(params: &ImuParameters, dt: f64) -> CoreResult<NoiseModel> {
-    let sigmas = bias_random_walk_sigmas(params, dt)?;
+    let sigmas = bias_random_walk_sigmas(params, dt).map_err(FactorError::from)?;
     NoiseModel::from_sigmas(&sigmas)
-}
-
-/// The six standard deviations used by [`bias_random_walk_noise`].
-fn bias_random_walk_sigmas(params: &ImuParameters, dt: f64) -> CoreResult<[f64; BIAS_DIM]> {
-    use crate::core::CoreError;
-    use crate::error::ErrorLogging;
-
-    let invalid = |param, requirement, value| {
-        CoreError::InvalidParameter {
-            owner: "bias random walk",
-            param,
-            requirement,
-            value,
-        }
-        .log()
-    };
-    if !dt.is_finite() || dt <= 0.0 {
-        return Err(invalid("dt", "finite and positive", dt));
-    }
-    if params.sigma_gw_c <= 0.0 {
-        return Err(invalid("sigma_gw_c", "positive", params.sigma_gw_c));
-    }
-    if params.sigma_aw_c <= 0.0 {
-        return Err(invalid("sigma_aw_c", "positive", params.sigma_aw_c));
-    }
-
-    let scale = dt.sqrt();
-    let sg = params.sigma_gw_c * scale;
-    let sa = params.sigma_aw_c * scale;
-    Ok([sg, sg, sg, sa, sa, sa])
 }
 
 #[cfg(test)]
@@ -112,19 +83,6 @@ mod tests {
             assert!(
                 (r[k].abs() - expected.abs()).abs() < 1e-12,
                 "row {k}: {r:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn sigmas_scale_with_sqrt_dt() {
-        let params = ImuParameters::default();
-        let one = bias_random_walk_sigmas(&params, 1.0).unwrap_or_else(|e| panic!("{e}"));
-        let four = bias_random_walk_sigmas(&params, 4.0).unwrap_or_else(|e| panic!("{e}"));
-        for k in 0..BIAS_DIM {
-            assert!(
-                (four[k] - 2.0 * one[k]).abs() < 1e-15,
-                "sigma[{k}] should double when dt quadruples"
             );
         }
     }

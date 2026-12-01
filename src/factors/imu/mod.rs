@@ -27,7 +27,9 @@
 //! the pose/velocity coupling inertial integration produces is the group's job
 //! rather than bookkeeping across blocks. All four share one
 //! [`ImuPreintegration`] accumulator, and every derivative comes from the
-//! group's own operation Jacobians.
+//! group's own operation Jacobians. The sensor side — parameters,
+//! measurements and the preintegration itself — lives in
+//! [`apex_sensor_models::imu`] and is re-exported here.
 //!
 //! An initial bias prior (an `EuclideanPriorFactor` on R⁶) is required for
 //! observability in every configuration.
@@ -45,14 +47,11 @@
 
 pub mod bias;
 pub(crate) mod common;
-pub mod preintegration;
 pub mod se23;
 pub mod sgal3;
-pub mod types;
 
-pub use bias::{bias_random_walk, bias_random_walk_noise};
-pub use preintegration::{IMU_CALIBRATION_DIM, ImuCalibrationRef, ImuPreintegration};
-pub use types::{
-    ImuMeasurement, ImuParameters, ImuSensorReadings, PreintegrationError, SpeedAndBias,
-    SpeedAndBiasExt,
+pub use apex_sensor_models::imu::{
+    IMU_CALIBRATION_DIM, ImuCalibrationRef, ImuError, ImuMeasurement, ImuParameters,
+    ImuPreintegration, ImuSensorReadings, PreintegrationError, SpeedAndBias, SpeedAndBiasExt,
 };
+pub use bias::{bias_random_walk, bias_random_walk_noise};

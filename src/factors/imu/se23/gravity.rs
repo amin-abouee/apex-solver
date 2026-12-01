@@ -275,10 +275,8 @@ impl Factor for ScaleGravityImuFactor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::factors::imu::preintegration::ImuPreintegration;
-    use crate::factors::imu::types::{
-        ImuMeasurement, ImuParameters, ImuSensorReadings, SpeedAndBias,
-    };
+    use crate::factors::imu::ImuPreintegration;
+    use crate::factors::imu::{ImuMeasurement, ImuParameters, ImuSensorReadings, SpeedAndBias};
     use apex_manifolds::Tangent;
     use apex_manifolds::se23::SE23Tangent;
     use apex_manifolds::so3::SO3Tangent;
