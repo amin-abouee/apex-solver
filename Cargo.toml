@@ -2,7 +2,6 @@
 resolver = "2"
 members = [
     "crates/apex-manifolds",
-    "crates/apex-io",
     "crates/apex-sensor-models",
 ]
 
@@ -16,7 +15,6 @@ rust-version = "1.95"
 
 [workspace.dependencies]
 apex-manifolds = { path = "crates/apex-manifolds", version = "0.5.0" }
-apex-io = { path = "crates/apex-io", version = "0.5.0" }
 apex-sensor-models = { path = "crates/apex-sensor-models", version = "0.5.0" }
 
 # External dependencies (shared versions)
@@ -79,7 +77,7 @@ unsafe_code = "forbid"
 unwrap_used = "deny"
 expect_used = "deny"
 # Library code must log through `tracing`, never print directly. CLI binaries
-# in crates/apex-io/bin/ and a few test diagnostics opt out file-by-file, since
+# in apex-io's bin/ and a few test diagnostics opt out file-by-file, since
 # user-facing console output (and --nocapture test notes) are their job.
 print_stdout = "deny"
 print_stderr = "deny"
@@ -225,13 +223,14 @@ tracing-subscriber.workspace = true
 chrono.workspace = true
 smallvec.workspace = true
 
-# Path + version duplicated from [workspace.dependencies] on purpose: inheriting
-# via `workspace = true` forbids `default-features = false`, which is what makes
-# `--no-default-features` truly lean (no ureq/clap unless asked). Keep the two
-# version strings in sync on release.
+# apex-io lives in its own repository. `git` is used for local and CI builds;
+# `cargo publish` strips it and uses `version`. Drop `git`/`branch` once the next
+# apex-io is on crates.io. `default-features = false` keeps
+# `--no-default-features` lean (no ureq/clap unless asked).
 [dependencies.apex-io]
-path = "crates/apex-io"
 version = "0.5.0"
+git = "https://github.com/amin-abouee/apex-io"
+branch = "main"
 default-features = false
 
 [dependencies.rerun]
@@ -304,3 +303,10 @@ harness = false
 [[bench]]
 name = "window_kernels"
 harness = false
+
+# apex-io depends on these from crates.io; point them at this workspace so every
+# crate in the graph shares one set of manifold types (and the unpublished
+# apex-sensor-models resolves).
+[patch.crates-io]
+apex-manifolds = { path = "crates/apex-manifolds" }
+apex-sensor-models = { path = "crates/apex-sensor-models" }
