@@ -338,6 +338,7 @@ dependencies = [
 [[package]]
 name = "apex-sensor-models"
 version = "0.5.0"
+source = "git+https://github.com/amin-abouee/apex-sensor-models?branch=main#b5459ee5f29f89da43559a2bff7a03dc83e718f6"
 dependencies = [
  "apex-manifolds",
  "nalgebra 0.35.0",
