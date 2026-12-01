@@ -5,6 +5,17 @@ All notable changes to `apex-camera-models` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- `imu` module: IMU preintegration types, bias and calibration helpers, and factory-calibration
+  rectification (`ImuRectification::parse` behind the `json` feature).
+- `lidar` module: point `Moments`, plane fitting (`fit_plane`, `fit_plane_pca`, `fit_plane_irls`), edge features,
+  per-point noise, voxel maps and closed-form registration.
+
+### Changed
+- The camera models moved here from `apex-camera-models`.
+
 ## [0.5.0] - 2026-11-04
 
 ### Changed

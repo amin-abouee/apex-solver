@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- `vrs::imu_calibration`: `ImuRectification` and `ImuChannelCalibration` now live in
+  `apex_sensor_models::imu` and are re-exported here, so the `apex_io::vrs` paths still work. The `vrs` feature
+  now depends on `apex-sensor-models`. `VrsError` gains `Imu` for IMU errors other than a factory calibration
+  (which stays `VrsError::FactoryCalibration`), and `ImuRectification::parse` returns `ImuResult` instead of
+  `vrs::Result`.
+
 ### Added
 - `vrs::stereo`: the Aria SLAM cameras as a stream of stereo pairs and the IMU as valid samples.
   `AriaRecording::into_stereo_pairs(tolerance_ns)` yields `StereoPair { left, right }` in time order

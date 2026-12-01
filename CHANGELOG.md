@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+- `apex_solver::apex_camera_models` is now `apex_solver::apex_sensor_models` (the camera types are still
+  re-exported at the root as before).
+- Removed `factors::common::math::{sinc, symm_sqrt_inverse}`; they are now in `apex_sensor_models::imu::math`.
+- `factors::lidar::PointMoments` is now `apex_sensor_models::lidar::Moments` (also `factors::lidar::Moments`);
+  its `transformed(a, b)` is `transformed_affine(a, b)`, and `fit_plane_pca` comes from the same crate.
+
 ## [1.6.0] - 2026-11-04
 
 Workspace crates released together: apex-manifolds 0.5.0, apex-camera-models 0.5.0 and
