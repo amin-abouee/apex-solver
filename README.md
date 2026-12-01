@@ -376,7 +376,7 @@ mdbook build crates/apex-manifolds/doc/cookbook      # then open book/index.html
 apex-manifolds = "0.5.0"
 
 [dependencies]
-apex-sensor-models = "0.5.0"
+apex-sensor-models = "0.6.0"
 
 [dependencies]
 apex-io = "0.5.0"
