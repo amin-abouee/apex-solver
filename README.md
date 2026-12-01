@@ -146,9 +146,9 @@ every problem.
 - **Prior Factors & Fixed Variables**: Anchor poses with known values and constrain specific parameter indices
 - **Uncertainty Quantification**: Covariance estimation for both Cholesky and QR solvers
 - **Real-time Visualization**: Integrated [Rerun](https://rerun.io/) support for live debugging of optimization progress
-- **I/O**: Read and write G2O, Toro, BAL format files for seamless integration with SLAM ecosystems [apex-io](crates/apex-io/README.md)
+- **I/O**: Read and write G2O, Toro, BAL format files for seamless integration with SLAM ecosystems [apex-io](https://github.com/amin-abouee/apex-io)
 - **High Performance**: Sparse linear algebra with persistent symbolic factorization
-- **Mathematical Cookbooks**: Full derivations and explanations for [apex-manifolds](crates/apex-manifolds/doc/cookbook/src/introduction.md), [apex-sensor-models](crates/apex-sensor-models/doc/cookbook/src/introduction.md), and [apex-io](crates/apex-io/doc/cookbook/src/introduction.md)
+- **Mathematical Cookbooks**: Full derivations and explanations for [apex-manifolds](crates/apex-manifolds/doc/cookbook/src/introduction.md), [apex-sensor-models](crates/apex-sensor-models/doc/cookbook/src/introduction.md), and [apex-io](https://github.com/amin-abouee/apex-io/blob/main/doc/cookbook/src/introduction.md)
 - **Production-Grade**: Comprehensive error handling, structured tracing, integration test suite
 
 ## Factors
@@ -343,7 +343,7 @@ Apex Solver is organized as a Cargo workspace with specialized sub-crates that c
 |-------|-------------|------|----------|
 | **[apex-manifolds](crates/apex-manifolds)** | Lie group manifolds (SE2, SE3, SO2, SO3, SE_2(3), SGal(3), Sim(3), Rn) with analytic Jacobians | [README](crates/apex-manifolds/README.md) | [Cookbook](crates/apex-manifolds/doc/cookbook/src/introduction.md) |
 | **[apex-sensor-models](crates/apex-sensor-models)** | 12 camera projection models for bundle adjustment and SLAM | [README](crates/apex-sensor-models/README.md) | [Cookbook](crates/apex-sensor-models/doc/cookbook/src/introduction.md) |
-| **[apex-io](crates/apex-io)** | File I/O: pose graphs (G2O, TORO, BAL), ROS bags, VRS and trajectories | [README](crates/apex-io/README.md) | [Cookbook](crates/apex-io/doc/cookbook/src/introduction.md) |
+| **[apex-io](https://github.com/amin-abouee/apex-io)** | File I/O: pose graphs (G2O, TORO, BAL), ROS bags, VRS and trajectories (own repository) | [README](https://github.com/amin-abouee/apex-io#readme) | [Cookbook](https://github.com/amin-abouee/apex-io/blob/main/doc/cookbook/src/introduction.md) |
 
 ### Cookbooks
 
@@ -358,7 +358,7 @@ for its domain — derived from the implementation, not restated from papers:
   chapter per model on an eight-section template (Parameters → Projection → Inverse
   Projection → Point Jacobian → Intrinsic Jacobian → Linear Estimation → Example →
   References), with validity conditions merged into the projection sections.
-- **[apex-io](crates/apex-io/doc/cookbook/src/introduction.md)** — every public capability by
+- **[apex-io](https://github.com/amin-abouee/apex-io/blob/main/doc/cookbook/src/introduction.md)** — every public capability by
   domain: pose-graph formats, ASL/EuRoC, ROS1/ROS2 bags, DDS, CLI tools, and a feature-flag
   reference.
 

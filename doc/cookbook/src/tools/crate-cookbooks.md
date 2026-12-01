@@ -14,7 +14,7 @@ where the boundaries are.
 | `apex-solver` | the factor-graph engine: variables, factors, optimizers, linear solvers, marginalization | **this book** |
 | `apex-manifolds` | the Lie groups: `SE3`, `SE23`, `SGal3`, `SO3`, `SE2`, `Sim3`, and their Jacobians | `crates/apex-manifolds/doc/cookbook/` |
 | `apex-sensor-models` | projection and unprojection: pinhole, radtan, Brown-Conrady, double sphere, EUCM, Kannala–Brandt, FOV, UCM, f-theta | `crates/apex-sensor-models/doc/cookbook/` |
-| `apex-io` | the recording formats: ASL, EuRoC, TUM, rosbag, CDR, mcap, pose graphs | `crates/apex-io/doc/cookbook/` |
+| `apex-io` | the recording formats: ASL, EuRoC, TUM, rosbag, CDR, mcap, pose graphs | `doc/cookbook/` in [amin-abouee/apex-io](https://github.com/amin-abouee/apex-io) |
 
 </div>
 

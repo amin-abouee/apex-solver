@@ -60,7 +60,7 @@ need `required-features = ["cli"]`; bins touching `apex_io::rosbag` need
 `required-features = ["rosbag"]`; dataset-download bins need `"download"`.
 
 Before opening a PR that adds a dependency, check `cargo tree -e no-dev`
-impact and update the table in `crates/apex-io/doc/cookbook/src/appendix/features.md`.
+impact and update the table in `doc/cookbook/src/appendix/features.md` in the [apex-io repository](https://github.com/amin-abouee/apex-io).
 
 ## Collaboration workflow
 

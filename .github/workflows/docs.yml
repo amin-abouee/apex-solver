@@ -43,7 +43,6 @@ jobs:
         run: |
           mdbook build crates/apex-manifolds/doc/cookbook
           mdbook build crates/apex-sensor-models/doc/cookbook
-          mdbook build crates/apex-io/doc/cookbook
 
       - name: Aggregate site
         run: |
@@ -58,7 +57,6 @@ jobs:
           copy_book doc/cookbook/book site
           copy_book crates/apex-manifolds/doc/cookbook/book site/manifolds
           copy_book crates/apex-sensor-models/doc/cookbook/book site/camera-models
-          copy_book crates/apex-io/doc/cookbook/book site/io
           ls site | head
 
       - name: Configure Pages
