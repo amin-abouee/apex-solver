@@ -23,8 +23,9 @@
 
 use std::marker::PhantomData;
 
+use apex_sensor_models::lidar::fit_plane_pca;
 use faer::prelude::ReborrowMut;
-use nalgebra::{Matrix3, SymmetricEigen, Vector3};
+use nalgebra::Vector3;
 
 use apex_manifolds::capability::ActsOnPoints3;
 use apex_manifolds::se3::SE3;
@@ -36,32 +37,6 @@ use crate::factors::common::validate::{
 use crate::factors::{Factor, FactorResult};
 
 use super::map_plane::lidar_point_chain;
-
-/// Smallest gap between the two smallest scatter eigenvalues for a defined
-/// normal.
-const MIN_EIGEN_GAP: f64 = 1e-12;
-
-/// The best-fit plane `(n, q)` of `points`: unit normal of the least scatter
-/// and the centroid. `None` for fewer than three points or no unique normal.
-pub fn fit_plane_pca(points: &[Vector3<f64>]) -> Option<(Vector3<f64>, Vector3<f64>)> {
-    if points.len() < 3 {
-        return None;
-    }
-    let n = points.len() as f64;
-    let centroid = points.iter().sum::<Vector3<f64>>() / n;
-    let scatter = points
-        .iter()
-        .map(|p| (p - centroid) * (p - centroid).transpose())
-        .sum::<Matrix3<f64>>()
-        / n;
-    let eigen = SymmetricEigen::new(scatter);
-    let mut order = [0, 1, 2];
-    order.sort_by(|&a, &b| eigen.eigenvalues[a].total_cmp(&eigen.eigenvalues[b]));
-    if eigen.eigenvalues[order[1]] - eigen.eigenvalues[order[0]] < MIN_EIGEN_GAP {
-        return None;
-    }
-    Some((eigen.eigenvectors.column(order[0]).into_owned(), centroid))
-}
 
 /// One plane over several frames, the plane eliminated; see the module docs.
 ///

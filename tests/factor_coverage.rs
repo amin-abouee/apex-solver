@@ -32,8 +32,8 @@ use apex_solver::factors::imu::{
 };
 use apex_solver::factors::lidar::{
     DistanceField, IcpFactor, LidarEdgeFactor, LidarMapPlaneFactor, LidarMapPlanesFactor,
-    LidarPlaneBundleFactor, LidarPlaneMomentFactor, LidarSubmapFieldFactor, Plane, PlaneMatch,
-    PointMoments, PrecomputedPlane, SubmapAlignmentFactor, lidar_plane_factor_isotropic,
+    LidarPlaneBundleFactor, LidarPlaneMomentFactor, LidarSubmapFieldFactor, Moments, Plane,
+    PlaneMatch, PrecomputedPlane, SubmapAlignmentFactor, lidar_plane_factor_isotropic,
 };
 use apex_solver::factors::navigation::{GpsAsyncFactor, GpsFactor};
 use apex_solver::factors::ranging::bearing::BearingFactor;
@@ -1997,7 +1997,7 @@ fn lidar_plane_moment_factor_aligns_frames_through_shared_planes()
                 })
                 .collect()
         };
-        let frames: Vec<PointMoments> = truths
+        let frames: Vec<Moments> = truths
             .iter()
             .enumerate()
             .map(|(f, truth)| {
@@ -2005,7 +2005,7 @@ fn lidar_plane_moment_factor_aligns_frames_through_shared_planes()
                     .iter()
                     .map(|w| truth.rotation_matrix().transpose() * (w - truth.translation()))
                     .collect();
-                PointMoments::from_points(&body)
+                Moments::from_points(&body)
             })
             .collect();
         problem.add_residual_block(
@@ -2013,7 +2013,7 @@ fn lidar_plane_moment_factor_aligns_frames_through_shared_planes()
             Box::new(
                 LidarPlaneMomentFactor::<SE23>::new(
                     frames,
-                    PointMoments::from_points(&patch(-0.2)),
+                    Moments::from_points(&patch(-0.2)),
                     0.02,
                 )
                 .unwrap_or_else(|e| panic!("{e}")),
@@ -2104,7 +2104,7 @@ fn aggregated_plane_moment_factors_align_frames_like_the_parts()
                 })
                 .collect()
         };
-        let frames: Vec<PointMoments> = truths
+        let frames: Vec<Moments> = truths
             .iter()
             .enumerate()
             .map(|(f, truth)| {
@@ -2112,14 +2112,14 @@ fn aggregated_plane_moment_factors_align_frames_like_the_parts()
                     .iter()
                     .map(|w| truth.rotation_matrix().transpose() * (w - truth.translation()))
                     .collect();
-                PointMoments::from_points(&body)
+                Moments::from_points(&body)
             })
             .collect();
         parts.push(AggregatePart {
             factor: Box::new(
                 LidarPlaneMomentFactor::<SE23>::new(
                     frames,
-                    PointMoments::from_points(&patch(-0.2)),
+                    Moments::from_points(&patch(-0.2)),
                     0.02,
                 )
                 .unwrap_or_else(|e| panic!("{e}")),
