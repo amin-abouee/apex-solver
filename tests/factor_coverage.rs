@@ -149,6 +149,94 @@ fn gravity_frame_imu_factor_recovers_a_tilted_world() -> Result<(), Box<dyn std:
     Ok(())
 }
 
+/// The same tilted world through `se23::CalibratedCombinedImuFactor`: with the
+/// states, biases and the 26-DoF calibration held at the truth, the free world
+/// gravity block (`+up` specific force, nominally `(0, 0, g)`) comes back.
+#[test]
+fn calibrated_combined_imu_factor_recovers_world_gravity() -> Result<(), Box<dyn std::error::Error>>
+{
+    use apex_solver::factors::imu::{IMU_CALIBRATION_DIM, ImuMeasurement, ImuSensorReadings};
+    let tilt = UnitQuaternion::from_euler_angles(0.015, -0.01, 0.0);
+    let gravity_up = tilt * Vector3::new(0.0, 0.0, imu_params().g);
+    let accel = Vector3::new(0.3, -0.2, 0.05);
+    let rate = Vector3::new(0.0, 0.0, 0.4);
+    let attitude = |t: f64| UnitQuaternion::from_scaled_axis(rate * t);
+    let state_at = |t: f64| SE23::new(accel * (0.5 * t * t), accel * t, attitude(t));
+    let key_times: Vec<f64> = (0..=6).map(|k| k as f64 * 0.5).collect();
+
+    let mut problem = Problem::new(JacobianMode::Sparse);
+    let calib = problem.add_variable(ManifoldType::RN, DVector::zeros(IMU_CALIBRATION_DIM));
+    for i in 0..IMU_CALIBRATION_DIM {
+        problem.fix_variable(calib, i)?;
+    }
+    let gravity = problem.add_variable(
+        ManifoldType::RN,
+        DVector::from_column_slice(&[0.0, 0.0, imu_params().g]),
+    );
+    let keys: Vec<_> = key_times
+        .iter()
+        .map(|t| {
+            let state = problem.add_variable(
+                ManifoldType::SE23,
+                DVector::from_column_slice(state_at(*t).as_param_slice()),
+            );
+            let bias = problem.add_variable(ManifoldType::RN, DVector::zeros(6));
+            for i in 0..9 {
+                problem.fix_variable(state, i)?;
+            }
+            for i in 0..6 {
+                problem.fix_variable(bias, i)?;
+            }
+            Ok((state, bias))
+        })
+        .collect::<Result<Vec<_>, apex_solver::core::CoreError>>()?;
+    for k in 0..keys.len() - 1 {
+        let (t0, t1) = (key_times[k], key_times[k + 1]);
+        let samples: Vec<ImuMeasurement> = (0..=500)
+            .map(|i| {
+                let t = t0 + (t1 - t0) * f64::from(i) / 500.0;
+                ImuMeasurement::new(
+                    t,
+                    ImuSensorReadings {
+                        gyroscopes: rate,
+                        accelerometers: attitude(t).inverse() * (accel + gravity_up),
+                    },
+                )
+            })
+            .collect();
+        let preint =
+            ImuPreintegration::new(samples.into(), imu_params(), t0, t1, &SpeedAndBias::zeros());
+        problem.add_residual_block(
+            &[
+                keys[k].0,
+                keys[k].1,
+                keys[k + 1].0,
+                keys[k + 1].1,
+                calib,
+                gravity,
+            ],
+            Box::new(se23::CalibratedCombinedImuFactor::new(preint)),
+            None,
+        )?;
+    }
+    let mut solver = lm_solver(100);
+    let result = solver
+        .optimize(&mut problem)
+        .unwrap_or_else(|e| panic!("gravity estimation failed: {e}"));
+    let estimated = Vector3::from_column_slice(result.parameters[gravity].as_param_slice());
+    let direction_error = estimated.angle(&gravity_up);
+    let magnitude_error = (estimated.norm() - gravity_up.norm()).abs();
+    assert!(
+        direction_error < 2e-5,
+        "gravity direction error {direction_error:.2e} rad"
+    );
+    assert!(
+        magnitude_error < 1e-4,
+        "gravity magnitude error {magnitude_error:.2e} m/s²"
+    );
+    Ok(())
+}
+
 /// Two views of a textured wall through one camera extrinsic: from a nudged
 /// start, the current body pose comes back, the extrinsic held.
 #[test]
