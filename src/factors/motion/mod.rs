@@ -10,10 +10,12 @@
 //! confidently wrong, in the way only a zero-noise constraint can be.
 
 pub mod nonholonomic;
+pub mod nonholonomic_extrinsic;
 pub mod planar;
 pub mod zero_velocity;
 
 pub use nonholonomic::NonholonomicFactor;
+pub use nonholonomic_extrinsic::NonholonomicExtrinsicFactor;
 pub use planar::PlanarMotionFactor;
 pub use zero_velocity::{ZeroAngularRateFactor, ZeroVelocityFactor};
 

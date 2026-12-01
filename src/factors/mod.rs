@@ -25,17 +25,17 @@
 //!
 //! ## Camera Projection Factors
 //!
-//! Use [`ProjectionFactor`] with a specific
+//! Use [`ProjectionFactor`](visual::ProjectionFactor) with a specific
 //! [`CameraModel`](apex_sensor_models::camera::CameraModel).
 //!
 //! Supported camera models:
-//! - [`PinholeCamera`](camera::PinholeCamera)
-//! - [`DoubleSphereCamera`](camera::DoubleSphereCamera)
-//! - [`EucmCamera`](camera::EucmCamera)
-//! - [`FovCamera`](camera::FovCamera)
-//! - [`KannalaBrandtCamera`](camera::KannalaBrandtCamera)
-//! - [`RadTanCamera`](camera::RadTanCamera)
-//! - [`UcmCamera`](camera::UcmCamera)
+//! - [`PinholeCamera`](apex_sensor_models::camera::PinholeCamera)
+//! - [`DoubleSphereCamera`](apex_sensor_models::camera::DoubleSphereCamera)
+//! - [`EucmCamera`](apex_sensor_models::camera::EucmCamera)
+//! - [`FovCamera`](apex_sensor_models::camera::FovCamera)
+//! - [`KannalaBrandtCamera`](apex_sensor_models::camera::KannalaBrandtCamera)
+//! - [`RadTanCamera`](apex_sensor_models::camera::RadTanCamera)
+//! - [`UcmCamera`](apex_sensor_models::camera::UcmCamera)
 //!
 //! # Linearization
 //!
@@ -62,6 +62,7 @@ pub mod offset;
 pub mod pose;
 pub mod projected;
 pub mod ranging;
+pub mod spline;
 pub mod visual;
 
 // Optimization configuration types
@@ -237,6 +238,10 @@ pub enum FactorError {
     /// An IMU sensor-model input outside its admissible range.
     #[error("IMU sensor model rejected the factor input")]
     Imu(#[from] ImuError),
+
+    /// A gyroscope series that could not be built.
+    #[error("gyroscope series failed")]
+    Gyro(#[from] crate::factors::imu::GyroError),
 }
 
 /// Result type for factor operations

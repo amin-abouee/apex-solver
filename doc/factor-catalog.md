@@ -33,6 +33,8 @@ internally or expects a `NoiseModel` — never both; the ones that do report
 | `BetweenFactor<T>` | `BetweenFactor<T>` | relative constraints; loop closure = between + robust loss |
 | `PoseRotationPrior` | `PoseRotationPrior` | rotation-only anchor (moved here from `marginal/`) |
 | `PoseTranslationPrior` | `PoseTranslationPrior` | world-frame translation anchor |
+| `HandEyeClosureFactor` | — | `[X ∈ SE3]`; whitened `log(B⁻¹ · X⁻¹ · A · X)` hand-eye closure |
+| `RotationClosureFactor` | — | `[R_sg ∈ SO3, b_g ∈ R³, t_d ∈ R¹]`; `GyroSeries` vs sensor rotation alignment |
 
 ### IMU (`src/factors/imu/`) — shared `ImuPreintegration`
 
@@ -87,6 +89,8 @@ observability in every configuration.
 | `HomogeneousPointFactor` | `HomogeneousPointFactor` | unary prior on an R⁴ homogeneous landmark |
 | `ExtrinsicProjectionFactor<CAM>` | — | `[T_WB, T_BC, landmark]`; the camera-to-body transform is a **variable**, so many observations calibrate it |
 | `TimeOffsetProjectionFactor<CAM>` | — | `[SE23 state, T_BC, landmark, t_d]`; estimates the camera-to-IMU clock offset, observable only while moving |
+| `RigProjectionFactor<CAM>` | — | `[T_c0_w, T_ci_c0, intrinsics]`; fixed-target bundle adjustment for non-reference rig camera; NaN on invalid intrinsics |
+| `ReferenceProjectionFactor<CAM>` | — | `[T_c0_w, intrinsics]`; fixed-target bundle adjustment for rig reference camera; NaN on invalid intrinsics |
 | `SmartProjectionFactor<CAM>` | `SmartProjectionPose3Factor` | pose-only, DLT + Gauss-Newton re-triangulation, exact implicit-Schur Jacobian; registers with `NoiseModel::null()` (internal whitening); degeneracy → bounded penalty |
 
 ### LiDAR (`src/factors/lidar/`)
@@ -98,6 +102,10 @@ observability in every configuration.
 | `PoseToPointFactor` | `PoseToPointFactor` (unstable) | matched 3D correspondences |
 | `PointToPlaneFactor` | LIO-SAM `PoseToPlane` fork | target plane `(n, d)`; no distance field needed |
 | `GicpFactor` | Segal et al. GICP (external everywhere in GTSAM-land) | plane-to-plane via combined-covariance whitening, frozen at construction with a rotation hint |
+| `LidarExtrinsicFactor` | — | `[X ∈ SE3]`; target point mapped through `ref_pose · X` onto world plane |
+| `PlaneExtrinsicFactor` | — | `[X ∈ SE3]`; source point mapped through `X` onto destination `Plane` |
+| `LineExtrinsicFactor` | — | `[X ∈ SE3]`; source point mapped through `X` onto 3D line |
+| `PointToPlaneSplineFactor` | — | re-exported from `factors::spline`; continuous-time trajectory + extrinsic + time offset |
 
 ### GNSS / navigation (`src/factors/navigation/`)
 | Factor | GTSAM analogue | Notes |
@@ -120,12 +128,26 @@ condition holds, so it is added by whatever detects that condition.
 | `ZeroVelocityFactor` (ZUPT) | 3D | `SE23` | the platform is at rest |
 | `ZeroAngularRateFactor` (ZARU) | 3D | bias | a stationary gyro reads its own bias |
 | `NonholonomicFactor` | 2D | `SE23` | no lateral or vertical body velocity |
+| `NonholonomicExtrinsicFactor` | 4D | `SO3, R¹` | sensor-to-vehicle rotation + rear-axle lever under non-holonomic motion |
 | `PlanarMotionFactor` | 3D | `SE3` | fixed height, no roll or pitch |
 
 ZUPT bounds inertial drift through a stop; ZARU makes the stop *observe* the
 gyro bias, so the two complement rather than duplicate each other. The planar
 constraint uses the world-z components of the body axes rather than roll/pitch
 angles — same zero set, no gimbal singularity.
+
+### Continuous-time B-spline (`src/factors/spline/`)
+| Factor | Residual | Blocks | Notes |
+|---|---|---|---|
+| `GyroFactor` | 3D | `SE3×4, R³` | spline body angular rate vs gyro measurement − bias |
+| `AccelFactor` | 3D | `SE3×4, R³, R³` | spline specific force + gravity vs accel measurement − bias |
+| `GravityNormFactor` | 1D | `R³` | anchors `‖g‖` around `g0` |
+| `GyroIntrinsicsFactor` | 3D | `SE3×4, R³, R⁹[, R⁹]` | raw gyro residual with bias, 3×3 scale/misalignment, optional g-sensitivity |
+| `AccelIntrinsicsFactor` | 3D | `SE3×4, R³, R³, R⁶` | raw accel residual with bias, gravity, lower-triangular scale |
+| `IntrinsicsPriorFactor` | `n`-D | `Rⁿ` | weak zero-mean Gaussian prior on intrinsics blocks |
+| `SplineReprojectionFactor<CAM>` | 2N-D | `SE3×5, SE3, R¹` | global-shutter fixed-landmark reprojection over continuous trajectory |
+| `RollingShutterReprojectionFactor<CAM>` | 2N-D | `SE3×k, SE3, R¹, R¹` | rolling-shutter reprojection with per-row readout offset |
+| `PointToPlaneSplineFactor` | 1D | `SE3×5, SE3, R¹` | continuous-time LiDAR point-to-plane with `T_i_l` and `t_d` |
 
 ### Range / bearing (`src/factors/ranging/`)
 | Factor | GTSAM analogue | Notes |

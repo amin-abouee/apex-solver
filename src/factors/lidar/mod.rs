@@ -9,6 +9,7 @@
 mod action;
 pub mod distance_field;
 pub mod edge;
+pub mod extrinsic;
 pub mod gicp;
 pub mod map_plane;
 pub mod map_planes;
@@ -18,9 +19,11 @@ pub mod plane_moments;
 pub mod point_to_point;
 pub mod submap_field;
 
+pub use crate::factors::spline::{LIDAR_SPLINE_WINDOW_KNOTS, PointToPlaneSplineFactor};
 pub use apex_sensor_models::lidar::{Moments, fit_plane_pca};
 pub use distance_field::{DistanceField, IcpFactor};
 pub use edge::LidarEdgeFactor;
+pub use extrinsic::{LidarExtrinsicFactor, LineExtrinsicFactor, PlaneExtrinsicFactor};
 pub use gicp::GicpFactor;
 pub use map_plane::LidarMapPlaneFactor;
 pub use map_plane::{LidarPointChain, lidar_point_chain, point_to_plane_sigma};

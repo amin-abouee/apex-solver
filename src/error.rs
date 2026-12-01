@@ -115,6 +115,10 @@ pub enum ApexSolverError {
     /// IMU preintegration.
     #[error(transparent)]
     Preintegration(#[from] PreintegrationError),
+
+    /// Integrated gyroscope series.
+    #[error(transparent)]
+    Gyro(#[from] crate::factors::imu::GyroError),
 }
 
 pub use logging::{ErrorChainExt, ErrorLogging};

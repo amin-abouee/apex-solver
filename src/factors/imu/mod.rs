@@ -47,6 +47,7 @@
 
 pub mod bias;
 pub(crate) mod common;
+pub mod gyro_series;
 pub mod se23;
 pub mod sgal3;
 
@@ -55,3 +56,4 @@ pub use apex_sensor_models::imu::{
     ImuPreintegration, ImuSensorReadings, PreintegrationError, SpeedAndBias, SpeedAndBiasExt,
 };
 pub use bias::{bias_random_walk, bias_random_walk_noise};
+pub use gyro_series::{GyroDelta, GyroError, GyroOptions, GyroSeries, MIN_GYRO_SAMPLES};

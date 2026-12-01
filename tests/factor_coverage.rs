@@ -2731,6 +2731,7 @@ fn every_exported_factor_is_exercised_by_an_integration_test() {
         include_str!("../src/factors/ranging/mod.rs"),
         include_str!("../src/factors/marginal/mod.rs"),
         include_str!("../src/factors/motion/mod.rs"),
+        include_str!("../src/factors/spline/mod.rs"),
         include_str!("../src/factors/imu/se23/mod.rs"),
         include_str!("../src/factors/imu/sgal3/mod.rs"),
     ];
@@ -2877,5 +2878,432 @@ fn bearing_reprojection_factor_recovers_a_camera_pose() -> Result<(), Box<dyn st
         .norm();
     assert!(t_err < 1e-3, "translation error {t_err:.2e}");
     assert!(r_err < 1e-3, "rotation error {r_err:.2e}");
+    Ok(())
+}
+
+// ── Calibration & spline factors ─────────────────────────────────────────────
+
+#[test]
+fn hand_eye_closure_factor_recovers_extrinsic() -> Result<(), Box<dyn std::error::Error>> {
+    use apex_solver::factors::pose::HandEyeClosureFactor;
+    let x_true = SE3::from_translation_euler(0.25, -0.1, 0.15, 0.2, -0.3, 0.4);
+    let motions = [
+        SE3::from_translation_euler(0.4, 0.1, -0.2, 0.4, 0.1, -0.2),
+        SE3::from_translation_euler(-0.3, 0.5, 0.1, -0.2, 0.5, 0.3),
+        SE3::from_translation_euler(0.2, -0.3, 0.4, 0.1, -0.4, 0.6),
+    ];
+    let mut problem = Problem::new(JacobianMode::Sparse);
+    let key = problem.add_variable(
+        ManifoldType::SE3,
+        nudge_se3(&x_true, [0.05, -0.04, 0.03, 0.06, -0.05, 0.04]),
+    );
+    for a in &motions {
+        let b = x_true
+            .inverse(None)
+            .compose(a, None, None)
+            .compose(&x_true, None, None);
+        problem.add_residual_block(
+            &[key],
+            Box::new(HandEyeClosureFactor::new(a.clone(), b, 0.01, 0.01)?),
+            None,
+        )?;
+    }
+    let result = lm_solver(100).optimize(&mut problem)?;
+    let hat = se3_of(result.parameters[key].as_param_slice());
+    assert!((hat.translation() - x_true.translation()).norm() < 1e-4);
+    Ok(())
+}
+
+#[test]
+fn rotation_closure_factor_recovers_rotation_and_offset() -> Result<(), Box<dyn std::error::Error>>
+{
+    use apex_solver::apex_manifolds::so3::SO3;
+    use apex_solver::factors::imu::{GyroOptions, GyroSeries};
+    use apex_solver::factors::pose::RotationClosureFactor;
+    use std::sync::Arc;
+    let hz = 200.0;
+    let times: Vec<f64> = (0..1000).map(|k| k as f64 / hz).collect();
+    let rates: Vec<Vector3<f64>> = times
+        .iter()
+        .map(|&t| {
+            Vector3::new(
+                0.8 * (1.1 * t).sin(),
+                0.7 * (0.9 * t).cos(),
+                0.5 * (1.7 * t).sin(),
+            )
+        })
+        .collect();
+    let gyro = Arc::new(GyroSeries::from_rates(
+        &times,
+        &rates,
+        GyroOptions::default(),
+    )?);
+    let r_true = UnitQuaternion::from_euler_angles(0.3, -0.2, 0.5);
+    let t_d_true = 0.012;
+    let mut problem = Problem::new(JacobianMode::Sparse);
+    let r_init = r_true * UnitQuaternion::from_euler_angles(0.04, -0.03, 0.05);
+    let r_key = problem.add_variable(
+        ManifoldType::SO3,
+        DVector::from_column_slice(SO3::new(r_init).as_param_slice()),
+    );
+    let b_key = problem.add_variable(ManifoldType::RN, DVector::zeros(3));
+    let td_key = problem.add_variable(ManifoldType::RN, DVector::from_vec(vec![0.0]));
+    for i in 0..40 {
+        let t0 = 0.5 + i as f64 * 0.08;
+        let t1 = t0 + 0.05;
+        let delta = gyro
+            .delta(t0 + t_d_true, t1 + t_d_true)
+            .ok_or("delta inside gyro")?;
+        let meas = r_true * delta.rotation * r_true.inverse();
+        problem.add_residual_block(
+            &[r_key, b_key, td_key],
+            Box::new(RotationClosureFactor::new(
+                Arc::clone(&gyro),
+                t0,
+                t1,
+                meas,
+                0.002,
+            )?),
+            None,
+        )?;
+    }
+    let result = lm_solver(100).optimize(&mut problem)?;
+    let r_hat = SO3::from_param_slice(result.parameters[r_key].as_param_slice()).quaternion();
+    assert!((r_hat.inverse() * r_true).angle() < 1e-3);
+    assert!((result.parameters[td_key].as_param_slice()[0] - t_d_true).abs() < 1e-3);
+    Ok(())
+}
+
+#[test]
+fn nonholonomic_extrinsic_factor_recovers_rotation() -> Result<(), Box<dyn std::error::Error>> {
+    use apex_solver::apex_manifolds::so3::SO3;
+    use apex_solver::factors::motion::NonholonomicExtrinsicFactor;
+    let r_true = UnitQuaternion::from_euler_angles(0.15, -0.1, 0.4);
+    let r_mat = r_true.to_rotation_matrix().into_inner();
+    let lever = 0.8;
+    let mut problem = Problem::new(JacobianMode::Sparse);
+    let r_init = r_true * UnitQuaternion::from_euler_angles(0.05, -0.05, 0.08);
+    let r_key = problem.add_variable(
+        ManifoldType::SO3,
+        DVector::from_column_slice(SO3::new(r_init).as_param_slice()),
+    );
+    let l_key = problem.add_variable(ManifoldType::RN, DVector::from_vec(vec![0.5]));
+    for i in 0..20 {
+        let vx = 2.0 + 0.1 * i as f64;
+        let wz = 0.3 * (0.4 * i as f64).sin() + 0.1;
+        let v_s = r_mat.transpose() * Vector3::new(vx, wz * lever, 0.0);
+        let w_s = r_mat.transpose() * Vector3::new(0.0, 0.0, wz);
+        problem.add_residual_block(
+            &[r_key, l_key],
+            Box::new(NonholonomicExtrinsicFactor::new(v_s, w_s, 0.05, 0.01)?),
+            None,
+        )?;
+    }
+    let result = lm_solver(100).optimize(&mut problem)?;
+    let r_hat = SO3::from_param_slice(result.parameters[r_key].as_param_slice()).quaternion();
+    assert!((r_hat.inverse() * r_true).angle() < 1e-2);
+    Ok(())
+}
+
+#[test]
+fn extrinsic_lidar_plane_and_line_factors_recover_se3() -> Result<(), Box<dyn std::error::Error>> {
+    use apex_solver::factors::lidar::{
+        LidarExtrinsicFactor, LineExtrinsicFactor, PlaneExtrinsicFactor,
+    };
+    let x_true = SE3::from_translation_euler(0.12, -0.07, 0.21, 0.08, -0.11, 0.19);
+    let normals = [
+        Vector3::x(),
+        Vector3::y(),
+        Vector3::z(),
+        Vector3::new(1.0, 1.0, 0.5).normalize(),
+    ];
+    let mut problem = Problem::new(JacobianMode::Sparse);
+    let key = problem.add_variable(
+        ManifoldType::SE3,
+        nudge_se3(&x_true, [0.05, -0.04, 0.06, 0.03, -0.03, 0.04]),
+    );
+    let ref_pose = SE3::identity();
+    for (k, n) in normals.iter().enumerate() {
+        for j in 0..3 {
+            let p_tgt = Vector3::new(
+                1.0 + 0.4 * j as f64,
+                0.3 * k as f64 - 0.5,
+                2.0 + 0.2 * j as f64,
+            );
+            let p_w = x_true.act(&p_tgt, None, None);
+            let offset = -n.dot(&p_w);
+            problem.add_residual_block(
+                &[key],
+                Box::new(LidarExtrinsicFactor::new(
+                    ref_pose.clone(),
+                    p_tgt,
+                    *n,
+                    offset,
+                    0.02,
+                )?),
+                None,
+            )?;
+            problem.add_residual_block(
+                &[key],
+                Box::new(PlaneExtrinsicFactor::new(
+                    p_tgt,
+                    Plane::new(*n, offset)?,
+                    0.02,
+                )?),
+                None,
+            )?;
+        }
+    }
+    let dir = Vector3::new(1.0, 0.2, 0.0).normalize();
+    let p_line = x_true.act(&Vector3::new(0.5, 0.8, 1.5), None, None);
+    problem.add_residual_block(
+        &[key],
+        Box::new(LineExtrinsicFactor::new(
+            Vector3::new(0.5, 0.8, 1.5),
+            p_line,
+            dir,
+            0.02,
+        )?),
+        None,
+    )?;
+    let result = lm_solver(100).optimize(&mut problem)?;
+    let hat = se3_of(result.parameters[key].as_param_slice());
+    assert!((hat.translation() - x_true.translation()).norm() < 1e-4);
+    Ok(())
+}
+
+#[test]
+fn rig_and_reference_projection_factors_recover_pose() -> Result<(), Box<dyn std::error::Error>> {
+    use apex_solver::apex_sensor_models::camera::{CameraModel, PinholeCamera};
+    use apex_solver::factors::visual::{ReferenceProjectionFactor, RigProjectionFactor};
+    use nalgebra::{Matrix2xX, Matrix3xX};
+    let intr = [420.0, 418.0, 320.0, 240.0];
+    let cam = PinholeCamera::from(intr);
+    let pose_true = SE3::from_translation_euler(0.05, -0.03, 1.2, 0.04, -0.05, 0.02);
+    let extr_true = SE3::from_translation_euler(-0.12, 0.01, 0.02, 0.01, -0.02, 0.01);
+    let pts = [
+        Vector3::new(-0.2, -0.15, 0.0),
+        Vector3::new(0.2, -0.15, 0.1),
+        Vector3::new(0.2, 0.15, 0.0),
+        Vector3::new(-0.2, 0.15, -0.1),
+        Vector3::new(0.0, 0.0, 0.15),
+    ];
+    let mut lms = Matrix3xX::zeros(pts.len());
+    let mut obs_ref = Matrix2xX::zeros(pts.len());
+    let mut obs_rig = Matrix2xX::zeros(pts.len());
+    for (i, p) in pts.iter().enumerate() {
+        lms.set_column(i, p);
+        let q = pose_true.act(p, None, None);
+        let uv0 = cam.project(&q)?;
+        let uv1 = cam.project(&extr_true.act(&q, None, None))?;
+        obs_ref[(0, i)] = uv0.x;
+        obs_ref[(1, i)] = uv0.y;
+        obs_rig[(0, i)] = uv1.x;
+        obs_rig[(1, i)] = uv1.y;
+    }
+    let mut problem = Problem::new(JacobianMode::Sparse);
+    let p_key = problem.add_variable(
+        ManifoldType::SE3,
+        nudge_se3(&pose_true, [0.02, -0.02, 0.03, 0.02, -0.01, 0.02]),
+    );
+    let e_key = problem.add_variable(
+        ManifoldType::SE3,
+        nudge_se3(&extr_true, [0.01, -0.01, 0.01, 0.01, -0.01, 0.01]),
+    );
+    let i_key = problem.add_variable(ManifoldType::RN, DVector::from_column_slice(&intr));
+    anchor_rn(&mut problem, i_key, &intr)?;
+    anchor_se3(&mut problem, e_key, &extr_true)?;
+    problem.add_residual_block(
+        &[p_key, i_key],
+        Box::new(ReferenceProjectionFactor::<PinholeCamera>::new(
+            obs_ref,
+            lms.clone(),
+        )?),
+        None,
+    )?;
+    problem.add_residual_block(
+        &[p_key, e_key, i_key],
+        Box::new(RigProjectionFactor::<PinholeCamera>::new(obs_rig, lms)?),
+        None,
+    )?;
+    let result = lm_solver(100).optimize(&mut problem)?;
+    let hat = se3_of(result.parameters[p_key].as_param_slice());
+    assert!((hat.translation() - pose_true.translation()).norm() < 1e-3);
+    Ok(())
+}
+
+#[test]
+fn spline_factors_solve_in_a_graph() -> Result<(), Box<dyn std::error::Error>> {
+    use apex_solver::apex_manifolds::spline::Se3Spline;
+    use apex_solver::apex_sensor_models::camera::{CameraModel, DoubleSphereCamera};
+    use apex_solver::factors::spline::{
+        ACCEL_SCALE_DIM, AccelFactor, AccelIntrinsicsFactor, GYRO_GSENS_DIM, GYRO_SCALE_DIM,
+        GravityNormFactor, GyroFactor, GyroIntrinsicsFactor, IntrinsicsPriorFactor,
+        LIDAR_SPLINE_WINDOW_KNOTS, PointToPlaneSplineFactor, REPROJ_WINDOW_KNOTS,
+        RollingShutterReprojectionFactor, SplineReprojectionFactor, SplineTiming,
+    };
+    use nalgebra::{Matrix2xX, Matrix3xX};
+    let dt_ns = 100_000_000_i64;
+    let num_knots = 8usize;
+    let spline = Se3Spline::<4>::new(dt_ns, 0, num_knots)?;
+    let timing = SplineTiming {
+        start_t_ns: spline.start_t_ns(),
+        dt_ns: spline.dt_ns(),
+    };
+    let cam = DoubleSphereCamera::try_from([320.0, 318.0, 256.0, 256.0, -0.17, 0.59].as_slice())?;
+    let mut problem = Problem::new(JacobianMode::Sparse);
+    let mut knots = Vec::with_capacity(spline.num_knots());
+    for _ in 0..spline.num_knots() {
+        let p = SE3::from_translation_euler(0.0, 0.0, -2.0, 0.0, 0.0, 0.0);
+        let key = problem.add_variable(
+            ManifoldType::SE3,
+            DVector::from_column_slice(p.as_param_slice()),
+        );
+        anchor_se3(&mut problem, key, &p)?;
+        knots.push(key);
+    }
+    let tic = problem.add_variable(
+        ManifoldType::SE3,
+        DVector::from_column_slice(SE3::identity().as_param_slice()),
+    );
+    let til = problem.add_variable(
+        ManifoldType::SE3,
+        DVector::from_column_slice(SE3::identity().as_param_slice()),
+    );
+    let bg = problem.add_variable(ManifoldType::RN, DVector::zeros(3));
+    let ba = problem.add_variable(ManifoldType::RN, DVector::zeros(3));
+    let grav = problem.add_variable(ManifoldType::RN, DVector::from_vec(vec![0.0, 0.0, 9.81]));
+    let sg = problem.add_variable(ManifoldType::RN, DVector::zeros(GYRO_SCALE_DIM));
+    let ag = problem.add_variable(ManifoldType::RN, DVector::zeros(GYRO_GSENS_DIM));
+    let sa = problem.add_variable(ManifoldType::RN, DVector::zeros(ACCEL_SCALE_DIM));
+    let td = problem.add_variable(ManifoldType::RN, DVector::from_vec(vec![0.0]));
+    let ld = problem.add_variable(ManifoldType::RN, DVector::from_vec(vec![0.0]));
+
+    let t_imu = 2 * dt_ns + dt_ns / 2;
+    problem.add_residual_block(
+        &[knots[2], knots[3], knots[4], knots[5], bg],
+        Box::new(GyroFactor::new(
+            timing,
+            t_imu,
+            Vector3::zeros(),
+            Vector3::repeat(100.0),
+        )),
+        None,
+    )?;
+    problem.add_residual_block(
+        &[knots[2], knots[3], knots[4], knots[5], ba, grav],
+        Box::new(AccelFactor::new(
+            timing,
+            t_imu,
+            Vector3::new(0.0, 0.0, 9.81),
+            Vector3::repeat(50.0),
+        )),
+        None,
+    )?;
+    problem.add_residual_block(
+        &[grav],
+        Box::new(GravityNormFactor {
+            g0: 9.81,
+            sigma: 0.02,
+        }),
+        None,
+    )?;
+    problem.add_residual_block(
+        &[knots[2], knots[3], knots[4], knots[5], bg, sg, ag],
+        Box::new(GyroIntrinsicsFactor::new(
+            timing,
+            t_imu,
+            Vector3::zeros(),
+            Vector3::new(0.0, 0.0, 9.81),
+            Vector3::repeat(100.0),
+            true,
+        )),
+        None,
+    )?;
+    problem.add_residual_block(
+        &[knots[2], knots[3], knots[4], knots[5], ba, grav, sa],
+        Box::new(AccelIntrinsicsFactor::new(
+            timing,
+            t_imu,
+            Vector3::new(0.0, 0.0, 9.81),
+            Vector3::repeat(50.0),
+        )),
+        None,
+    )?;
+    problem.add_residual_block(
+        &[sg],
+        Box::new(IntrinsicsPriorFactor::new(GYRO_SCALE_DIM, 0.1)),
+        None,
+    )?;
+    problem.add_residual_block(
+        &[ag],
+        Box::new(IntrinsicsPriorFactor::new(GYRO_GSENS_DIM, 0.01)),
+        None,
+    )?;
+    problem.add_residual_block(
+        &[sa],
+        Box::new(IntrinsicsPriorFactor::new(ACCEL_SCALE_DIM, 0.1)),
+        None,
+    )?;
+
+    let pt = Vector3::new(0.0, 0.0, 0.0);
+    let uv = cam.project(&Vector3::new(0.0, 0.0, 2.0))?;
+    let obs = Matrix2xX::from_columns(&[nalgebra::Vector2::new(uv.x, uv.y)]);
+    let lms = Matrix3xX::from_columns(&[pt]);
+    let first = timing
+        .reprojection_window(t_imu, 0.0, num_knots)
+        .ok_or("valid window")?;
+    let mut rep_vars = knots[first..first + REPROJ_WINDOW_KNOTS].to_vec();
+    rep_vars.extend([tic, td]);
+    problem.add_residual_block(
+        &rep_vars,
+        Box::new(SplineReprojectionFactor::new(
+            timing,
+            t_imu,
+            first,
+            obs.clone(),
+            lms.clone(),
+            cam,
+        )?),
+        None,
+    )?;
+    let (rs_first, rs_cnt) = timing
+        .rolling_shutter_window(t_imu, 0.0, 0.0, (0.0, 512.0), num_knots)
+        .ok_or("valid rs window")?;
+    let mut rs_vars = knots[rs_first..rs_first + rs_cnt].to_vec();
+    rs_vars.extend([tic, td, ld]);
+    problem.add_residual_block(
+        &rs_vars,
+        Box::new(RollingShutterReprojectionFactor::new(
+            timing,
+            t_imu,
+            (rs_first, rs_cnt),
+            obs,
+            lms,
+            cam,
+        )?),
+        None,
+    )?;
+    let mut lidar_vars = knots[first..first + LIDAR_SPLINE_WINDOW_KNOTS].to_vec();
+    lidar_vars.extend([til, td]);
+    problem.add_residual_block(
+        &lidar_vars,
+        Box::new(PointToPlaneSplineFactor::new(
+            timing,
+            t_imu,
+            first,
+            Vector3::new(0.0, 0.0, 3.0),
+            Vector3::z(),
+            -1.0,
+            0.05,
+        )?),
+        None,
+    )?;
+    anchor_rn(&mut problem, td, &[0.0])?;
+    anchor_rn(&mut problem, ld, &[0.0])?;
+    anchor_se3(&mut problem, tic, &SE3::identity())?;
+    anchor_se3(&mut problem, til, &SE3::identity())?;
+    let result = lm_solver(20).optimize(&mut problem)?;
+    assert!(result.final_cost.is_finite());
     Ok(())
 }

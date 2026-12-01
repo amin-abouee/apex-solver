@@ -88,12 +88,14 @@ pub mod sgal3;
 pub mod sim3;
 pub mod so2;
 pub mod so3;
+pub mod spline;
 pub mod util;
 
 pub use error::{
     ElementError, ElementResult, ManifoldError, ManifoldResult, ManifoldTypeError,
-    ManifoldTypeResult, RnError, RnResult, TangentError, TangentResult,
+    ManifoldTypeResult, RnError, RnResult, SplineResult, TangentError, TangentResult,
 };
+pub use spline::{PoseJacobian, RdJacobian, Se3Spline, SegmentWindow, So3Jacobian, SplineError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ManifoldType {
