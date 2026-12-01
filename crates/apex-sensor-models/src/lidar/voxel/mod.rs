@@ -352,6 +352,16 @@ mod tests {
         for (key, _) in flat_q.iter() {
             assert!(brute.contains(key));
         }
+
+        // Negative or NaN radius returns nothing on both backends.
+        assert!(flat.query_sphere_pairs(center, -1.0, size).is_empty());
+        assert!(chunked.query_sphere_pairs(center, -1.0, size).is_empty());
+        assert!(flat.query_sphere_pairs(center, f64::NAN, size).is_empty());
+        assert!(
+            chunked
+                .query_sphere_pairs(center, f64::NAN, size)
+                .is_empty()
+        );
         Ok(())
     }
 

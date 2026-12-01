@@ -34,13 +34,8 @@ use crate::factors::imu::SpeedAndBiasExt;
 use crate::factors::imu::common::{split_bias, write_jacobian};
 use crate::factors::imu::{IMU_CALIBRATION_DIM, ImuPreintegration};
 
-/// One evaluation of the interval, in `SE23` tangent space.
-///
-/// Shared by both factors: they differ only in how they weight it and which
-/// columns they write it into.
-struct Interval {
-    /// Unweighted 9D residual `[ρ, θ, ν]`.
-    residual: SVector<f64, 9>,
+/// Tangent derivatives of one interval evaluation.
+struct IntervalJacobians {
     /// `∂r/∂state_i`.
     d_state_i: Matrix9<f64>,
     /// `∂r/∂state_j`.
@@ -49,7 +44,8 @@ struct Interval {
     d_bias: SMatrix<f64, 9, 6>,
 }
 
-/// Evaluate the interval residual and its `SE23`-tangent derivatives.
+/// Evaluate the interval residual and (when `compute_jacobian` is `true`) its
+/// `SE23`-tangent derivatives.
 ///
 /// ```text
 /// gc_i = SE23(t_i + v_i·Δt − ½g·Δt², v_i − g·Δt, R_i)   gravity-corrected
@@ -64,7 +60,8 @@ fn evaluate(
     state_j: &SE23,
     b_g: Vector3<f64>,
     b_a: Vector3<f64>,
-) -> Interval {
+    compute_jacobian: bool,
+) -> (SVector<f64, 9>, Option<IntervalJacobians>) {
     let dt = preint.delta_t();
     let gravity = Vector3::new(0.0, 0.0, preint.imu_params().g);
     let v_i = state_i.velocity();
@@ -88,11 +85,26 @@ fn evaluate(
     let db_g = b_g - reference.gyro_bias();
     let db_a = b_a - reference.accel_bias();
     let rt = preint.delta_q().inverse().to_rotation_matrix().into_inner();
+    let dtheta_dbg = preint.dtheta_db_g();
+
+    if !compute_jacobian {
+        let correction = SE23Tangent::new(
+            rt * (preint.dp_db_g() * db_g - preint.dp_db_a() * db_a),
+            dtheta_dbg * db_g,
+            rt * (preint.dv_db_g() * db_g - preint.dv_db_a() * db_a),
+        );
+        let delta = preint.delta_se23().right_plus(&correction, None, None);
+        let tangent = predicted.right_minus(&delta, None, None);
+        return (
+            SVector::<f64, 9>::from_column_slice(tangent.as_slice()),
+            None,
+        );
+    }
+
     let dp_dbg_local = rt * preint.dp_db_g();
     let dp_dba_local = -(rt * preint.dp_db_a());
     let dv_dbg_local = rt * preint.dv_db_g();
     let dv_dba_local = -(rt * preint.dv_db_a());
-    let dtheta_dbg = preint.dtheta_db_g();
 
     let correction = SE23Tangent::new(
         dp_dbg_local * db_g + dp_dba_local * db_a,
@@ -138,12 +150,14 @@ fn evaluate(
         .fixed_view_mut::<3, 3>(6, 3)
         .copy_from(&dv_dba_local);
 
-    Interval {
-        residual: SVector::<f64, 9>::from_column_slice(tangent.as_slice()),
-        d_state_i: d_r_d_predicted * d_predicted_d_gc * d_gc_d_state_i,
-        d_state_j: d_r_d_predicted,
-        d_bias: d_r_d_delta * d_delta_d_correction * d_correction_d_bias,
-    }
+    (
+        SVector::<f64, 9>::from_column_slice(tangent.as_slice()),
+        Some(IntervalJacobians {
+            d_state_i: d_r_d_predicted * d_predicted_d_gc * d_gc_d_state_i,
+            d_state_j: d_r_d_predicted,
+            d_bias: d_r_d_delta * d_delta_d_correction * d_correction_d_bias,
+        }),
+    )
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -213,20 +227,20 @@ impl Factor for ImuFactor {
         let state_j = SE23::from_param_slice(params[1]);
         let (b_g, b_a) = split_bias(params[2]);
 
-        let interval = evaluate(preint, &state_i, &state_j, b_g, b_a);
+        let (interval_residual, interval_jac) =
+            evaluate(preint, &state_i, &state_j, b_g, b_a, jacobian.is_some());
         let to_t0 = kinematic_to_t0(preint);
         let sqrt_info = preint.kinematic_square_root_information() * to_t0;
-        residual.copy_from_slice((sqrt_info * interval.residual).as_slice());
+        residual.copy_from_slice((sqrt_info * interval_residual).as_slice());
 
-        let Some(mut jac) = jacobian else { return };
+        let (Some(mut jac), Some(j)) = (jacobian, interval_jac) else {
+            return;
+        };
 
         let mut full = SMatrix::<f64, 9, 24>::zeros();
-        full.fixed_view_mut::<9, 9>(0, 0)
-            .copy_from(&interval.d_state_i);
-        full.fixed_view_mut::<9, 9>(0, 9)
-            .copy_from(&interval.d_state_j);
-        full.fixed_view_mut::<9, 6>(0, 18)
-            .copy_from(&interval.d_bias);
+        full.fixed_view_mut::<9, 9>(0, 0).copy_from(&j.d_state_i);
+        full.fixed_view_mut::<9, 9>(0, 9).copy_from(&j.d_state_j);
+        full.fixed_view_mut::<9, 6>(0, 18).copy_from(&j.d_bias);
 
         write_jacobian(&(sqrt_info * full), &mut jac);
     }
@@ -237,6 +251,10 @@ impl Factor for ImuFactor {
 
     fn jacobian_shape(&self) -> (usize, usize) {
         (9, 24)
+    }
+
+    fn whitens_internally(&self) -> bool {
+        true
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
@@ -303,7 +321,8 @@ impl Factor for CombinedImuFactor {
         let state_j = SE23::from_param_slice(params[2]);
         let (b_g_j, b_a_j) = split_bias(params[3]);
 
-        let interval = evaluate(preint, &state_i, &state_j, b_g_i, b_a_i);
+        let (interval_residual, interval_jac) =
+            evaluate(preint, &state_i, &state_j, b_g_i, b_a_i, jacobian.is_some());
         let to_t0 = kinematic_to_t0(preint);
 
         // Rotate frame-t1 kinematic residuals into frame t0 and use `b_j - b_i`
@@ -311,23 +330,25 @@ impl Factor for CombinedImuFactor {
         // of `ImuPreintegration::p_delta` (`e_t0 = [δp, δα, δv, δb_g, δb_a]`).
         let mut raw = SVector::<f64, 15>::zeros();
         raw.fixed_rows_mut::<9>(0)
-            .copy_from(&(to_t0 * interval.residual));
+            .copy_from(&(to_t0 * interval_residual));
         raw.fixed_rows_mut::<3>(9).copy_from(&(b_g_j - b_g_i));
         raw.fixed_rows_mut::<3>(12).copy_from(&(b_a_j - b_a_i));
 
         let sqrt_info = preint.square_root_information();
         residual.copy_from_slice((sqrt_info * raw).as_slice());
 
-        let Some(mut jac) = jacobian else { return };
+        let (Some(mut jac), Some(j)) = (jacobian, interval_jac) else {
+            return;
+        };
 
         let identity = Matrix3::identity();
         let mut full = SMatrix::<f64, 15, 30>::zeros();
         full.fixed_view_mut::<9, 9>(0, 0)
-            .copy_from(&(to_t0 * interval.d_state_i));
+            .copy_from(&(to_t0 * j.d_state_i));
         full.fixed_view_mut::<9, 6>(0, 9)
-            .copy_from(&(to_t0 * interval.d_bias));
+            .copy_from(&(to_t0 * j.d_bias));
         full.fixed_view_mut::<9, 9>(0, 15)
-            .copy_from(&(to_t0 * interval.d_state_j));
+            .copy_from(&(to_t0 * j.d_state_j));
         // The kinematic rows do not depend on bias_j.
         full.fixed_view_mut::<3, 3>(9, 9).copy_from(&(-identity));
         full.fixed_view_mut::<3, 3>(9, 24).copy_from(&identity);
@@ -343,6 +364,10 @@ impl Factor for CombinedImuFactor {
 
     fn jacobian_shape(&self) -> (usize, usize) {
         (15, 30)
+    }
+
+    fn whitens_internally(&self) -> bool {
+        true
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
@@ -365,8 +390,8 @@ impl Factor for CombinedImuFactor {
 /// - `calib[12..15]` 3D symmetric off-diagonal accel shear `[c_xy, c_xz, c_yz]`
 /// - `calib[15..18]` 3D skew-symmetric accel-to-gyro misalignment `ar` in `a_cal += ar × a_raw`
 /// - `calib[18..21]` 3D thermal gyro scale slope `gt` in `ω_cal += ΔT · (gt ⊙ ω_raw)`
-/// - `calib[21..24]` 3D thermal gyro bias RW slope `bt` in `r_bg = b_g_i − b_g_j + ΔT_ij · bt`
-/// - `calib[24..26]` 2D `[dt_cam_imu, dt_acc_gyro]` clock offsets [s]
+/// - `calib[21..24]` 3D thermal gyro bias RW slope `bt` in `r_bg = b_g_j − b_g_i − ΔT_ij · bt`
+/// - `calib[24..26]` 2D `[dt_cam_imu, dt_acc_gyro]` clock offsets \[s\]
 ///
 /// # Parameter layout (6 blocks, 59 minimal DOF)
 ///
@@ -439,14 +464,54 @@ impl Factor for CalibratedCombinedImuFactor {
         let db_g = b_g_i - reference.gyro_bias();
         let db_a = b_a_i - reference.accel_bias();
 
+        let rt = preint.delta_q().inverse().to_rotation_matrix().into_inner();
+        let dtheta_dbg = preint.dtheta_db_g();
+
+        let delta_temp = preint.delta_temp();
+        let to_t0 = kinematic_to_t0(preint);
+        let sqrt_info = preint.square_root_information();
+
+        if jacobian.is_none() {
+            let dp_t0 = preint.dp_db_g() * db_g - preint.dp_db_a() * db_a
+                + preint.dp_dgm() * dgm
+                + preint.dp_dsa() * dsa
+                + preint.dp_dacc_cross() * dcross
+                + preint.dp_dacc_align() * dalign
+                + preint.dp_dgt() * dgt
+                + preint.dp_dtm() * dtm;
+            let dv_t0 = preint.dv_db_g() * db_g - preint.dv_db_a() * db_a
+                + preint.dv_dgm() * dgm
+                + preint.dv_dsa() * dsa
+                + preint.dv_dacc_cross() * dcross
+                + preint.dv_dacc_align() * dalign
+                + preint.dv_dgt() * dgt
+                + preint.dv_dtm() * dtm;
+            let correction = SE23Tangent::new(
+                rt * dp_t0,
+                dtheta_dbg * db_g
+                    + preint.dtheta_dgm() * dgm
+                    + preint.dtheta_dgt() * dgt
+                    + preint.dtheta_dtm() * dtm,
+                rt * dv_t0,
+            );
+            let delta = preint.delta_se23().right_plus(&correction, None, None);
+            let tangent = predicted.right_minus(&delta, None, None);
+            let tangent_vec = SVector::<f64, 9>::from_column_slice(tangent.as_slice());
+            let mut raw = SVector::<f64, 15>::zeros();
+            raw.fixed_rows_mut::<9>(0).copy_from(&(to_t0 * tangent_vec));
+            raw.fixed_rows_mut::<3>(9)
+                .copy_from(&(b_g_j - b_g_i - delta_temp * bias_temp));
+            raw.fixed_rows_mut::<3>(12).copy_from(&(b_a_j - b_a_i));
+            residual.copy_from_slice((sqrt_info * raw).as_slice());
+            return;
+        }
+
         // Map frame-t0 position/velocity bias & calibration perturbations into
         // SE23 right-tangent coordinates at `delta_q` via `ΔRᵀ`.
-        let rt = preint.delta_q().inverse().to_rotation_matrix().into_inner();
         let dp_dbg_local = rt * preint.dp_db_g();
         let dp_dba_local = -(rt * preint.dp_db_a());
         let dv_dbg_local = rt * preint.dv_db_g();
         let dv_dba_local = -(rt * preint.dv_db_a());
-        let dtheta_dbg = preint.dtheta_db_g();
 
         let dp_dgm_local = rt * preint.dp_dgm();
         let dp_dsa_local = rt * preint.dp_dsa();
@@ -496,8 +561,6 @@ impl Factor for CalibratedCombinedImuFactor {
         let tangent =
             predicted.right_minus(&delta, Some(&mut d_r_d_predicted), Some(&mut d_r_d_delta));
 
-        let delta_temp = preint.delta_temp();
-        let to_t0 = kinematic_to_t0(preint);
         let tangent_vec = SVector::<f64, 9>::from_column_slice(tangent.as_slice());
         let mut raw = SVector::<f64, 15>::zeros();
         raw.fixed_rows_mut::<9>(0).copy_from(&(to_t0 * tangent_vec));
@@ -505,7 +568,6 @@ impl Factor for CalibratedCombinedImuFactor {
             .copy_from(&(b_g_j - b_g_i - delta_temp * bias_temp));
         raw.fixed_rows_mut::<3>(12).copy_from(&(b_a_j - b_a_i));
 
-        let sqrt_info = preint.square_root_information();
         residual.copy_from_slice((sqrt_info * raw).as_slice());
 
         let Some(mut jac) = jacobian else { return };
@@ -623,6 +685,10 @@ impl Factor for CalibratedCombinedImuFactor {
 
     fn jacobian_shape(&self) -> (usize, usize) {
         (15, 30 + IMU_CALIBRATION_DIM + 3)
+    }
+
+    fn whitens_internally(&self) -> bool {
+        true
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {

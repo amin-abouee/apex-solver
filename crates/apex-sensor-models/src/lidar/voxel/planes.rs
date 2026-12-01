@@ -10,6 +10,7 @@
 //! within a distance bound wins — VoxelMap's search, one octree level deep.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 use nalgebra::{Matrix3, Vector3};
 
@@ -19,7 +20,7 @@ use crate::lidar::error::LidarError;
 use crate::lidar::plane::{PlaneFit, fit_plane};
 
 /// Map parameters.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VoxelPlaneConfig {
     /// Voxel edge \[m\].
     pub voxel_size: f64,
@@ -186,34 +187,37 @@ impl VoxelPlaneMap {
         tag: u64,
     ) {
         let mut touched: Vec<VoxelKey> = Vec::new();
+        let cap = self.config.max_points;
         for (point, covariance) in points.iter().zip(covariances) {
-            if !point.iter().all(|v| v.is_finite()) {
+            if !point.iter().all(|v| v.is_finite()) || !covariance.iter().all(|v| v.is_finite()) {
                 continue;
             }
             let key = voxel_index(*point, self.config.voxel_size);
-            let cap = self.config.max_points;
-            let learning = self
-                .voxels
-                .get(key)
-                .is_none_or(|voxel| !voxel.frozen && voxel.points.len() < cap);
-            if !learning {
-                continue;
+            let inserted = match self.voxels.entry(key) {
+                Entry::Occupied(mut entry) => {
+                    let voxel = entry.get_mut();
+                    if !voxel.frozen && voxel.points.len() < cap {
+                        voxel.points.push(*point);
+                        voxel.covariances.push(*covariance);
+                        voxel.tags.push(tag);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                Entry::Vacant(entry) => {
+                    entry.insert(PlaneVoxel {
+                        points: vec![*point],
+                        covariances: vec![*covariance],
+                        tags: vec![tag],
+                        ..PlaneVoxel::default()
+                    });
+                    true
+                }
+            };
+            if inserted {
+                touched.push(key);
             }
-            self.voxels.update_or_insert(
-                key,
-                || PlaneVoxel {
-                    points: vec![*point],
-                    covariances: vec![*covariance],
-                    tags: vec![tag],
-                    ..PlaneVoxel::default()
-                },
-                |voxel| {
-                    voxel.points.push(*point);
-                    voxel.covariances.push(*covariance);
-                    voxel.tags.push(tag);
-                },
-            );
-            touched.push(key);
         }
         touched.sort_unstable();
         touched.dedup();
@@ -236,43 +240,45 @@ impl VoxelPlaneMap {
         };
         let mut removed = 0;
         for key in keys {
-            self.voxels
-                .update_or_insert(key, PlaneVoxel::default, |voxel| {
-                    let before = voxel.points.len();
-                    let keep: Vec<bool> = voxel.tags.iter().map(|t| *t != tag).collect();
-                    let mut flags = keep.iter();
-                    voxel
-                        .points
-                        .retain(|_| flags.next().copied().unwrap_or(true));
-                    let mut flags = keep.iter();
-                    voxel
-                        .covariances
-                        .retain(|_| flags.next().copied().unwrap_or(true));
-                    voxel.tags.retain(|t| *t != tag);
-                    removed += before - voxel.points.len();
-                    voxel.frozen = false;
-                });
+            if let Some(voxel) = self.voxels.get_mut(key) {
+                let before = voxel.points.len();
+                let mut write = 0usize;
+                for read in 0..before {
+                    if voxel.tags[read] != tag {
+                        if write != read {
+                            voxel.points[write] = voxel.points[read];
+                            voxel.covariances[write] = voxel.covariances[read];
+                            voxel.tags[write] = voxel.tags[read];
+                        }
+                        write += 1;
+                    }
+                }
+                voxel.points.truncate(write);
+                voxel.covariances.truncate(write);
+                voxel.tags.truncate(write);
+                removed += before - write;
+                voxel.frozen = false;
+            }
             self.refit(key);
         }
         removed
     }
 
     fn refit(&mut self, key: VoxelKey) {
-        let config = self.config.clone();
-        self.voxels
-            .update_or_insert(key, PlaneVoxel::default, |voxel| {
-                if voxel.points.len() < config.min_points {
-                    voxel.plane = None;
-                    voxel.frozen = false;
-                    return;
-                }
-                // A voxel whose points do not fit a plane (degenerate,
-                // non-finite) simply has none: an expected per-voxel outcome.
-                voxel.plane = fit_plane(&voxel.points, &voxel.covariances)
-                    .ok()
-                    .filter(|fit| fit.is_planar(config.max_thickness, config.planarity_ratio));
-                voxel.frozen = voxel.points.len() >= config.max_points;
-            });
+        let config = self.config;
+        if let Some(voxel) = self.voxels.get_mut(key) {
+            if voxel.points.len() < config.min_points {
+                voxel.plane = None;
+                voxel.frozen = false;
+                return;
+            }
+            // A voxel whose points do not fit a plane (degenerate,
+            // non-finite) simply has none: an expected per-voxel outcome.
+            voxel.plane = fit_plane(&voxel.points, &voxel.covariances)
+                .ok()
+                .filter(|fit| fit.is_planar(config.max_thickness, config.planarity_ratio));
+            voxel.frozen = voxel.points.len() >= config.max_points;
+        }
     }
 
     /// The closest plane to world point `point` among its voxel and the six
@@ -447,6 +453,11 @@ mod tests {
         map.insert(&[Vector3::new(f64::NAN, 0.0, 0.0)], &[Matrix3::identity()]);
         assert!(map.is_empty());
         assert_eq!(map.config().max_points, 50);
+
+        let mut bad_cov = Matrix3::identity();
+        bad_cov[(0, 0)] = f64::NAN;
+        map.insert(&[Vector3::new(0.1, 0.1, 0.1)], &[bad_cov]);
+        assert!(map.is_empty());
         Ok(())
     }
 }

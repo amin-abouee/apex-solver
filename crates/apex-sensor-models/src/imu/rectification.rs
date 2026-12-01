@@ -11,10 +11,28 @@
 //! The calibration also gives each sensor's time offset to the device clock.
 //! They are reported but not applied here.
 //!
-//! [`ImuRectification::parse`] reads the `calib_json` text and needs the `json`
+//! `ImuRectification::parse` reads the `calib_json` text and needs the `json`
 //! feature. Pulling that text out of a VRS recording stays in `apex-io`.
 
 use nalgebra::{Isometry3, Matrix3, Vector3};
+
+/// Precomputed `M⁻¹` and bias for rectifying many samples without inverting
+/// `M` on every reading.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ImuChannelRectifier {
+    inverse: Matrix3<f64>,
+    bias: Vector3<f64>,
+}
+
+impl ImuChannelRectifier {
+    /// Rectify one raw sample as `M⁻¹ · (raw − bias)`.
+    #[inline]
+    #[must_use]
+    pub fn rectify(&self, raw: [f32; 3]) -> Vector3<f64> {
+        let raw = Vector3::new(f64::from(raw[0]), f64::from(raw[1]), f64::from(raw[2]));
+        self.inverse * (raw - self.bias)
+    }
+}
 
 /// One sensor axis group (accelerometer or gyroscope): `raw = M · true + bias`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -28,12 +46,20 @@ pub struct ImuChannelCalibration {
 }
 
 impl ImuChannelCalibration {
+    /// Build a reusable rectifier with `M⁻¹` precomputed, or `None` if `M` is
+    /// singular.
+    #[must_use]
+    pub fn try_rectifier(&self) -> Option<ImuChannelRectifier> {
+        Some(ImuChannelRectifier {
+            inverse: self.rectification.try_inverse()?,
+            bias: self.bias,
+        })
+    }
+
     /// `M⁻¹ · (raw − bias)`, or `None` if `M` is singular.
     #[must_use]
     pub fn rectify(&self, raw: [f32; 3]) -> Option<Vector3<f64>> {
-        let raw = Vector3::new(f64::from(raw[0]), f64::from(raw[1]), f64::from(raw[2]));
-        let inverse = self.rectification.try_inverse()?;
-        Some(inverse * (raw - self.bias))
+        self.try_rectifier().map(|r| r.rectify(raw))
     }
 }
 
@@ -52,7 +78,7 @@ pub struct ImuRectification {
 impl ImuRectification {
     /// A raw accelerometer sample \[m/s²\] as the true specific force.
     ///
-    /// Zero if the rectification matrix is singular, which [`Self::parse`]
+    /// Zero if the rectification matrix is singular, which `Self::parse`
     /// rejects up front.
     #[must_use]
     pub fn accelerometer(&self, raw: [f32; 3]) -> Vector3<f64> {
@@ -63,7 +89,7 @@ impl ImuRectification {
 
     /// A raw gyroscope sample \[rad/s\] as the true angular rate.
     ///
-    /// Zero if the rectification matrix is singular, which [`Self::parse`]
+    /// Zero if the rectification matrix is singular, which `Self::parse`
     /// rejects up front.
     #[must_use]
     pub fn gyroscope(&self, raw: [f32; 3]) -> Vector3<f64> {
@@ -222,6 +248,7 @@ mod tests {
     #[test]
     fn a_singular_matrix_does_not_rectify_and_reads_as_zero() {
         let c = channel(Matrix3::zeros(), Vector3::zeros());
+        assert!(c.try_rectifier().is_none());
         assert!(c.rectify([1.0, 2.0, 3.0]).is_none());
         let imu = ImuRectification {
             accelerometer: c,
@@ -230,6 +257,18 @@ mod tests {
         };
         assert_eq!(imu.accelerometer([1.0, 2.0, 3.0]), Vector3::zeros());
         assert_eq!(imu.gyroscope([1.0, 2.0, 3.0]), Vector3::zeros());
+    }
+
+    #[test]
+    fn precomputed_rectifier_matches_channel_rectify() -> Result<(), &'static str> {
+        let m = Matrix3::new(
+            1.0015, 0.0008, -0.0013, -0.0011, 0.996, -0.0036, 0.0021, 0.0031, 1.0011,
+        );
+        let c = channel(m, Vector3::new(0.002, 0.0045, 0.0));
+        let rectifier = c.try_rectifier().ok_or("non-singular M")?;
+        let raw = [0.15_f32, -0.32, 0.48];
+        assert_eq!(Some(rectifier.rectify(raw)), c.rectify(raw));
+        Ok(())
     }
 
     #[cfg(feature = "json")]

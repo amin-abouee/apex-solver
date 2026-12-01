@@ -144,12 +144,16 @@ fn pca(points: &[Vector3<f64>]) -> Option<Pca> {
         .map(|p| (p - centroid) * (p - centroid).transpose())
         .sum::<Matrix3<f64>>()
         / n;
+    if !centroid.iter().all(|v| v.is_finite()) || !scatter.iter().all(|v| v.is_finite()) {
+        return None;
+    }
     let eigen = SymmetricEigen::new(scatter);
     let mut order = [0, 1, 2];
     order.sort_by(|&a, &b| eigen.eigenvalues[a].total_cmp(&eigen.eigenvalues[b]));
     let eigenvalues = order.map(|k| eigen.eigenvalues[k]);
     let axes: [Vector3<f64>; 3] = order.map(|k| eigen.eigenvectors.column(k).into_owned());
-    if eigenvalues[1] - eigenvalues[0] < MIN_EIGEN_GAP {
+    let gap = eigenvalues[1] - eigenvalues[0];
+    if !gap.is_finite() || gap < MIN_EIGEN_GAP {
         return None;
     }
     Some((centroid, eigenvalues, axes))
@@ -266,40 +270,35 @@ pub fn fit_plane_irls(
     if points.len() < 3 || !inlier_m.is_finite() || inlier_m <= 0.0 {
         return None;
     }
-    let mut active: Vec<Vector3<f64>> = points.to_vec();
+    let mut buf: Vec<Vector3<f64>> = Vec::new();
+    let mut next: Vec<Vector3<f64>> = Vec::with_capacity(points.len());
     let mut best_plane = None;
-    for _ in 0..3 {
+    for round in 0..3 {
+        let active = if round == 0 { points } else { &buf };
         if active.len() < 3 {
             break;
         }
-        let mean: Vector3<f64> = active.iter().copied().sum::<Vector3<f64>>() / active.len() as f64;
-        let mut cov = Matrix3::<f64>::zeros();
-        for p in &active {
-            let d = p - mean;
-            cov += d * d.transpose();
-        }
-        let eig = SymmetricEigen::new(cov);
-        let mut min_idx = 0usize;
-        for i in 1..3 {
-            if eig.eigenvalues[i] < eig.eigenvalues[min_idx] {
-                min_idx = i;
-            }
-        }
-        let normal = eig.eigenvectors.column(min_idx).into_owned();
-        let plane = OrientedPlane::from_point_and_normal(mean, normal)?;
-        best_plane = Some(plane);
-        let next: Vec<Vector3<f64>> = points
-            .iter()
-            .copied()
-            .filter(|p| plane.signed_distance(p).abs() <= inlier_m)
-            .collect();
-        if next.len() < 3 || next.len() == active.len() {
-            active = next;
+        let (mean, eigenvalues, axes) = pca(active)?;
+        let _ = eigenvalues;
+        let plane = OrientedPlane::from_point_and_normal(mean, axes[0])?;
+        next.clear();
+        next.extend(
+            points
+                .iter()
+                .copied()
+                .filter(|p| plane.signed_distance(p).abs() <= inlier_m),
+        );
+        if next.len() < 3 {
             break;
         }
-        active = next;
+        best_plane = Some(plane);
+        let unchanged = next.len() == active.len();
+        std::mem::swap(&mut buf, &mut next);
+        if unchanged {
+            break;
+        }
     }
-    best_plane.map(|p| (p, active))
+    best_plane.filter(|_| buf.len() >= 3).map(|p| (p, buf))
 }
 
 /// Minimum-area enclosing 2D axis-aligned rectangle after rotating by `angle_rad`.
@@ -356,6 +355,9 @@ pub fn fit_enclosing_rectangle_2d(
             best_angle = ang;
             best_bounds = (u_min, u_max, v_min, v_max);
         }
+    }
+    if !best_area.is_finite() {
+        return None;
     }
     Some(EnclosingRect2D {
         angle_rad: best_angle,
@@ -565,5 +567,30 @@ mod tests {
         assert_eq!(centroid, fit.centroid);
         assert!(fit_plane_pca(&points[..2]).is_none());
         Ok(())
+    }
+
+    #[test]
+    fn non_finite_and_degenerate_inputs_are_rejected_across_fitters() {
+        let nan_pts = vec![
+            Vector3::new(f64::NAN, 0.0, 0.0),
+            Vector3::new(1.0, 0.0, 0.0),
+            Vector3::new(0.0, 1.0, 0.0),
+        ];
+        assert!(fit_plane_pca(&nan_pts).is_none());
+        assert!(fit_plane_irls(&nan_pts, 0.05).is_none());
+
+        let line: Vec<Vector3<f64>> = (0..5).map(|k| Vector3::x() * f64::from(k)).collect();
+        assert!(fit_plane_irls(&line, 0.05).is_none());
+
+        // Scattered points with no 3-point inlier slab must yield None, not <3 inliers.
+        let scattered = vec![
+            Vector3::new(0.0, 0.0, 0.0),
+            Vector3::new(10.0, 0.0, 0.0),
+            Vector3::new(0.0, 10.0, 0.0),
+            Vector3::new(0.0, 0.0, 10.0),
+        ];
+        assert!(fit_plane_irls(&scattered, 0.01).is_none());
+
+        assert!(fit_enclosing_rectangle_2d(&[Vector2::new(f64::NAN, 0.0)], 0.5, 10).is_none());
     }
 }

@@ -66,14 +66,19 @@ impl Moments {
         }
     }
 
-    /// Mean and scatter (`Σ(p − μ)(p − μ)ᵀ / N`); `None` without points.
+    /// Mean and scatter (`Σ(p − μ)(p − μ)ᵀ / N`); `None` without points or
+    /// with non-finite moments.
     pub fn mean_and_scatter(&self) -> Option<(Vector3<f64>, Matrix3<f64>)> {
-        if self.count <= 0.0 {
+        if !self.count.is_finite() || self.count <= 0.0 {
             return None;
         }
         let mean = self.sum / self.count;
         let scatter = self.outer / self.count - mean * mean.transpose();
-        Some((mean, (scatter + scatter.transpose()) * 0.5))
+        let scatter = (scatter + scatter.transpose()) * 0.5;
+        if !mean.iter().all(|v| v.is_finite()) || !scatter.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        Some((mean, scatter))
     }
 
     /// Scatter eigenvalues in ascending order; `None` without points.
@@ -94,7 +99,7 @@ impl Moments {
     /// no unique normal (eigenvalue gap below `1e-14`, absolute; the
     /// point-based [`fit_plane`](super::plane::fit_plane) uses `1e-12`).
     pub fn plane(&self) -> Option<(Vector3<f64>, f64, [f64; 3])> {
-        if self.count < 3.0 {
+        if !self.count.is_finite() || self.count < 3.0 {
             return None;
         }
         let (mean, scatter) = self.mean_and_scatter()?;
@@ -102,7 +107,8 @@ impl Moments {
         let mut order = [0, 1, 2];
         order.sort_by(|&a, &b| eigen.eigenvalues[a].total_cmp(&eigen.eigenvalues[b]));
         let values = order.map(|k| eigen.eigenvalues[k]);
-        if values[1] - values[0] < MIN_EIGEN_GAP {
+        let gap = values[1] - values[0];
+        if !gap.is_finite() || gap < MIN_EIGEN_GAP {
             return None;
         }
         let normal = eigen.eigenvectors.column(order[0]).into_owned();
@@ -196,5 +202,24 @@ mod tests {
             .ok_or("no eigenvalues")?;
         assert_eq!(values, values2);
         Ok(())
+    }
+
+    #[test]
+    fn non_finite_moments_have_no_mean_eigenvalues_or_plane() {
+        let nan_sum = Moments {
+            count: 5.0,
+            sum: Vector3::new(f64::NAN, 0.0, 0.0),
+            outer: Matrix3::identity(),
+        };
+        assert!(nan_sum.mean_and_scatter().is_none());
+        assert!(nan_sum.eigenvalues().is_none());
+        assert!(nan_sum.plane().is_none());
+
+        let nan_count = Moments {
+            count: f64::NAN,
+            sum: Vector3::zeros(),
+            outer: Matrix3::identity(),
+        };
+        assert!(nan_count.plane().is_none());
     }
 }

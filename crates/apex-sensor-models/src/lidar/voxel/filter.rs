@@ -26,9 +26,8 @@ pub(super) fn validate_voxel_size(voxel_size: f64) -> LidarResult<()> {
 /// Centroid-downsample `points` onto a `voxel_size` grid: one output point
 /// per occupied voxel, at the mean of the points that fell inside.
 ///
-/// Built on the flat backend: downsampling is build-dominated (one pass of
-/// inserts + one iteration + a sort), and the flat hash wins that profile
-/// on both bench scenes. Deterministic: the output is sorted by voxel key
+/// Sorts `(voxel_key, index)` pairs and accumulates each voxel's points in
+/// input order (no hashing). Deterministic: the output is sorted by voxel key
 /// (x, then y, then z), so identical input yields bit-identical output.
 /// Points with non-finite coordinates land in saturating buckets (see
 /// [`voxel_index`]) — filter them upstream if

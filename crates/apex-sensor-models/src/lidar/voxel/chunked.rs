@@ -25,6 +25,7 @@
 //! `benches/mapping.rs`.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 use nalgebra::Vector3;
 
@@ -35,10 +36,9 @@ pub(crate) const CHUNK_BITS: u32 = 4;
 /// Voxels per chunk axis.
 pub(crate) const CHUNK_SIDE: i32 = 1 << CHUNK_BITS;
 const CHUNK_MASK: i32 = CHUNK_SIDE - 1;
-/// One dense chunk: occupancy bitmap + packed entries sorted by local index.
+/// One dense chunk: packed entries sorted by local index.
 ///
-/// Invariant (debug-asserted): `entries.len() == popcount(occupied)` and the
-/// entries are strictly ascending in local index.
+/// Invariant (debug-asserted): entries are strictly ascending in local index.
 #[derive(Debug, Clone)]
 pub(crate) struct Chunk<V> {
     /// Sorted by local index ascending — the invariant every operation
@@ -78,13 +78,18 @@ impl<V> Chunk<V> {
             .and_then(|(i, v)| (*i == target).then_some(v))
     }
 
-    fn get_mut(&mut self, index: usize) -> Option<&mut V> {
+    /// Insert `value` at `index` in one binary search, returning any previous
+    /// occupant.
+    fn insert(&mut self, index: usize, value: V) -> Option<V> {
         let target = index as u16;
         let position = self.entries.partition_point(|(i, _)| *i < target);
-        self.entries
-            .get_mut(position)
-            .filter(|(i, _)| *i == target)
-            .map(|(_, v)| v)
+        match self.entries.get_mut(position) {
+            Some((i, slot)) if *i == target => Some(std::mem::replace(slot, value)),
+            _ => {
+                self.entries.insert(position, (target, value));
+                None
+            }
+        }
     }
 
     /// Read-modify-write one local slot; returns whether it was occupied.
@@ -96,11 +101,9 @@ impl<V> Chunk<V> {
     ) -> bool {
         let target = index as u16;
         let position = self.entries.partition_point(|(i, _)| *i < target);
-        match self.entries.get(position) {
-            Some((i, _)) if *i == target => {
-                if let Some((_, v)) = self.entries.get_mut(position) {
-                    update(v);
-                }
+        match self.entries.get_mut(position) {
+            Some((i, v)) if *i == target => {
+                update(v);
                 true
             }
             _ => {
@@ -210,13 +213,15 @@ impl<V> VoxelMap<V> {
     pub fn insert(&mut self, key: VoxelKey, value: V) -> Option<V> {
         let (chunk_key, local) = split_key(key);
         let index = Chunk::<V>::local_index(local);
-        let chunk = self.chunks.entry(chunk_key).or_default();
-        if let Some(slot) = chunk.get_mut(index) {
-            return Some(std::mem::replace(slot, value));
+        let prev = self
+            .chunks
+            .entry(chunk_key)
+            .or_default()
+            .insert(index, value);
+        if prev.is_none() {
+            self.len += 1;
         }
-        chunk.update_or_insert(index, || value, |_| {});
-        self.len += 1;
-        None
+        prev
     }
 
     /// Remove the voxel at `key`, returning its value.
@@ -294,23 +299,23 @@ impl<V> VoxelMap<V> {
         })
     }
 
-    /// All occupied voxels whose **centre** lies within `radius` of `center`
-    /// (inclusive), as `(key, value)` pairs. Order unspecified.
-    ///
-    /// Walks only the chunks the covering box overlaps and filters by the
-    /// bitmap — no per-voxel hashing, in contrast to the flat backend.
-    pub fn query_sphere_pairs(
-        &self,
+    /// Visit every occupied voxel whose **centre** lies within `radius` of
+    /// `center` (inclusive). Order unspecified. Zero heap allocations.
+    pub fn query_sphere<'a>(
+        &'a self,
         center: Vector3<f64>,
         radius: f64,
         voxel_size: f64,
-    ) -> Vec<(VoxelKey, &V)> {
+        mut f: impl FnMut(VoxelKey, &'a V),
+    ) {
+        if !radius.is_finite() || radius < 0.0 || !voxel_size.is_finite() || voxel_size <= 0.0 {
+            return;
+        }
         let radius_sq = radius * radius;
         let bx = VoxelBox::covering_sphere(center, radius, voxel_size);
         let (x0, x1) = bx.axis_range(0);
         let (y0, y1) = bx.axis_range(1);
         let (z0, z1) = bx.axis_range(2);
-        let mut out = Vec::new();
         for cx in x0 >> CHUNK_BITS..=(x1 >> CHUNK_BITS) {
             for cy in y0 >> CHUNK_BITS..=(y1 >> CHUNK_BITS) {
                 for cz in z0 >> CHUNK_BITS..=(z1 >> CHUNK_BITS) {
@@ -321,12 +326,29 @@ impl<V> VoxelMap<V> {
                         let key = join_key([cx, cy, cz], local_array(local));
                         let d = super::voxel_center(key, voxel_size) - center;
                         if d.norm_squared() <= radius_sq {
-                            out.push((key, value));
+                            f(key, value);
                         }
                     }
                 }
             }
         }
+    }
+
+    /// All occupied voxels whose **centre** lies within `radius` of `center`
+    /// (inclusive), as `(key, value)` pairs. Order unspecified.
+    ///
+    /// Walks only the chunks the covering box overlaps and scans their packed
+    /// entries — no per-voxel hashing, in contrast to the flat backend.
+    pub fn query_sphere_pairs(
+        &self,
+        center: Vector3<f64>,
+        radius: f64,
+        voxel_size: f64,
+    ) -> Vec<(VoxelKey, &V)> {
+        let mut out = Vec::new();
+        self.query_sphere(center, radius, voxel_size, |key, value| {
+            out.push((key, value));
+        });
         out
     }
 
@@ -373,10 +395,13 @@ impl<V> VoxelMap<V> {
 impl VoxelMap<PointAccumulator> {
     pub(crate) fn merge_from(&mut self, other: Self) {
         for (chunk_key, other_chunk) in other.chunks {
-            let Some(chunk) = self.chunks.get_mut(&chunk_key) else {
-                self.len += other_chunk.entries.len();
-                self.chunks.insert(chunk_key, other_chunk);
-                continue;
+            let chunk = match self.chunks.entry(chunk_key) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    self.len += other_chunk.entries.len();
+                    entry.insert(other_chunk);
+                    continue;
+                }
             };
 
             let mut merged: Vec<(u16, PointAccumulator)> =
@@ -470,11 +495,9 @@ impl<V> VoxelStorage<V> for VoxelMap<V> {
         center: Vector3<f64>,
         radius: f64,
         voxel_size: f64,
-        mut f: impl FnMut(VoxelKey, &V),
+        f: impl FnMut(VoxelKey, &V),
     ) {
-        for (key, value) in self.query_sphere_pairs(center, radius, voxel_size) {
-            f(key, value);
-        }
+        VoxelMap::query_sphere(self, center, radius, voxel_size, f);
     }
 }
 

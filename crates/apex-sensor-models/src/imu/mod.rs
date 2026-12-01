@@ -16,7 +16,7 @@ pub use bias::{BIAS_DIM, bias_random_walk_sigmas};
 pub use calibration::{IMU_CALIBRATION_DIM, ImuCalibrationRef};
 pub use error::{ImuError, ImuResult};
 pub use preintegration::ImuPreintegration;
-pub use rectification::{ImuChannelCalibration, ImuRectification};
+pub use rectification::{ImuChannelCalibration, ImuChannelRectifier, ImuRectification};
 pub use types::{
     ImuMeasurement, ImuParameters, ImuSensorReadings, PreintegrationError, SpeedAndBias,
     SpeedAndBiasExt,

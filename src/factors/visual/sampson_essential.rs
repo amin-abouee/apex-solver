@@ -40,27 +40,25 @@
 //!
 //! # Jacobian
 //!
-//! Analytic, `N × 6`, in `SE3`'s own tangent. Every pose derivative comes from
-//! the group: with `g_b = E b₁ = t × q`, `q = T ⊙ b₁` and `t = T ⊙ 0`
-//! ([`act_point`]), and `g_a = Eᵀ b₂ = Rᵀ w`, `w = b₂ × t`, written as
-//! `T⁻¹ ⊙ w − T⁻¹ ⊙ 0` ([`into_anchor`]):
+//! Analytic, `N × 6`, in `SE3`'s right-perturbation tangent `[δρ, δθ]`
+//! (`R' = R Exp(δθ)`, `t' = t + R δρ`). With `q₁ = R b₁`, `g_b = E b₁`, and
+//! `g_a = Eᵀ b₂`:
 //!
 //! ```text
-//! ∂g_b = [t]ₓ ∂q − [q]ₓ ∂t
-//! ∂g_a = ∂(T⁻¹ ⊙ w)/∂T − ∂(T⁻¹ ⊙ 0)/∂T + Rᵀ [b₂]ₓ ∂t
-//! ∂num = b₂ᵀ ∂g_b
-//! ∂den = (g₁ᵀ ∂g_a + g₂ᵀ ∂g_b) / den        (P g = g for the projected g)
-//! ∂res = ∂num/den − num ∂den/den²
+//! ∂g_b/∂δρ = −[q₁]× R,       ∂g_b/∂δθ = −E [b₁]×
+//! ∂g_a/∂δρ = Rᵀ [b₂]× R,     ∂g_a/∂δθ = [g_a]×
+//! ∂num     = b₂ᵀ ∂g_b
+//! ∂den     = (g₁ᵀ ∂g_a + g₂ᵀ ∂g_b) / den     (P g = g for the projected g)
+//! ∂res     = ∂num/den − num ∂den/den²
 //! ```
 
 use apex_manifolds::LieGroup;
 use apex_manifolds::se3::SE3;
 use faer::prelude::ReborrowMut;
-use nalgebra::{Matrix3, SMatrix, Vector3};
+use nalgebra::{Matrix3, Vector3};
 
 use crate::core::variable::ManifoldVariable;
 use crate::error::ErrorLogging;
-use crate::factors::common::group_point::{AnchorChain, act_point, into_anchor};
 use crate::factors::common::math::skew;
 use crate::factors::{Factor, FactorError, FactorResult};
 
@@ -75,6 +73,8 @@ pub const DEGENERATE_RESIDUAL: f64 = 1.0;
 struct Terms {
     /// Algebraic residual `b₂ᵀ E b₁`.
     num: f64,
+    /// `Eᵀ b₂`.
+    g_a: Vector3<f64>,
     /// Gradient projected onto the tangent of view 1, `(I − b₁b₁ᵀ) Eᵀ b₂`.
     g1: Vector3<f64>,
     /// Gradient projected onto the tangent of view 2, `(I − b₂b₂ᵀ) E b₁`.
@@ -95,12 +95,13 @@ fn terms(e: &Matrix3<f64>, b1: &Vector3<f64>, b2: &Vector3<f64>) -> Terms {
     let g1 = reject(b1, &g_a);
     let g2 = reject(b2, &g_b);
     let denom = (g1.norm_squared() + g2.norm_squared()).sqrt();
-    Terms { num, g1, g2, denom }
-}
-
-/// `∂p/∂T` of an [`AnchorChain`] as a `3 × 6` matrix.
-fn anchor_jacobian(chain: &AnchorChain) -> SMatrix<f64, 3, 6> {
-    SMatrix::from_fn(|row, col| chain.d_anchor.get(col).map_or(0.0, |axis| axis[row]))
+    Terms {
+        num,
+        g_a,
+        g1,
+        g2,
+        denom,
+    }
 }
 
 /// Signed Sampson residual per bearing pair, over the relative pose `T_21`.
@@ -186,8 +187,7 @@ impl Factor for SampsonEssentialFactor {
 
         let pose = SE3::from_param_slice(params[0]);
         let r = pose.rotation_so3().rotation_matrix();
-        let origin = act_point(&pose, &Vector3::zeros());
-        let t = origin.world;
+        let t = pose.translation();
         let t_norm = t.norm();
         if t_norm < NEAR_ZERO {
             // Zero translation: `E = 0`, no epipolar geometry. A bounded
@@ -199,10 +199,7 @@ impl Factor for SampsonEssentialFactor {
             return;
         }
         let e = skew(&t) * r;
-        let t_skew = skew(&t);
-        // `∂t/∂T` and `∂(T⁻¹ ⊙ 0)/∂T`, shared by every pair.
-        let d_t = origin.d_state.fixed_columns::<6>(0).into_owned();
-        let d_inv_origin = anchor_jacobian(&into_anchor(&pose, &Vector3::zeros()));
+        let r_t = r.transpose();
 
         for (i, (b1, b2)) in self.bearings_1.iter().zip(&self.bearings_2).enumerate() {
             let tm = terms(&e, b1, b2);
@@ -212,23 +209,31 @@ impl Factor for SampsonEssentialFactor {
             let Some(jac) = jacobian.as_mut() else {
                 continue;
             };
-            let mut row = SMatrix::<f64, 1, 6>::zeros();
-            if !at_epipole {
-                let act = act_point(&pose, b1);
-                let d_q = act.d_state.fixed_columns::<6>(0);
-                // ∂g_b = [t]ₓ ∂q − [q]ₓ ∂t
-                let d_gb = t_skew * d_q - skew(&act.world) * d_t;
-                // g_a = Rᵀ w = T⁻¹ ⊙ w − T⁻¹ ⊙ 0, with w = b₂ × t.
-                let rotated = into_anchor(&pose, &b2.cross(&t));
-                let d_ga =
-                    anchor_jacobian(&rotated) - d_inv_origin + rotated.d_world * skew(b2) * d_t;
-
-                let d_num = b2.transpose() * d_gb;
-                let d_den = (tm.g1.transpose() * d_ga + tm.g2.transpose() * d_gb) / tm.denom;
-                row = d_num / tm.denom - d_den * (tm.num / (tm.denom * tm.denom));
+            if at_epipole {
+                for c in 0..6 {
+                    *jac.rb_mut().get_mut(i, c) = 0.0;
+                }
+                continue;
             }
-            for c in 0..6 {
-                *jac.rb_mut().get_mut(i, c) = row[(0, c)];
+
+            let q1 = r * b1;
+            let d_gb_rho = -skew(&q1) * r;
+            let d_gb_theta = -e * skew(b1);
+            let d_ga_rho = r_t * skew(b2) * r;
+            let d_ga_theta = skew(&tm.g_a);
+
+            let inv_den = 1.0 / tm.denom;
+            let scale = tm.num * inv_den * inv_den;
+            let d_num_rho = b2.transpose() * d_gb_rho;
+            let d_num_theta = b2.transpose() * d_gb_theta;
+            let d_den_rho = (tm.g1.transpose() * d_ga_rho + tm.g2.transpose() * d_gb_rho) * inv_den;
+            let d_den_theta =
+                (tm.g1.transpose() * d_ga_theta + tm.g2.transpose() * d_gb_theta) * inv_den;
+            let row_rho = d_num_rho * inv_den - d_den_rho * scale;
+            let row_theta = d_num_theta * inv_den - d_den_theta * scale;
+            for c in 0..3 {
+                *jac.rb_mut().get_mut(i, c) = row_rho[(0, c)];
+                *jac.rb_mut().get_mut(i, 3 + c) = row_theta[(0, c)];
             }
         }
     }

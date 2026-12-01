@@ -9,6 +9,7 @@
 //! measures the crossover.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 use nalgebra::Vector3;
 
@@ -58,6 +59,20 @@ impl<V> VoxelHash<V> {
         self.map.get(&key)
     }
 
+    /// Mutably read the value at `key`.
+    pub fn get_mut(&mut self, key: VoxelKey) -> Option<&mut V> {
+        self.map.get_mut(&key)
+    }
+
+    /// Remove the voxel at `key`, returning its value.
+    pub fn remove(&mut self, key: VoxelKey) -> Option<V> {
+        self.map.remove(&key)
+    }
+
+    pub(crate) fn entry(&mut self, key: VoxelKey) -> Entry<'_, VoxelKey, V> {
+        self.map.entry(key)
+    }
+
     /// Whether `key` is occupied.
     pub fn contains_key(&self, key: VoxelKey) -> bool {
         self.map.contains_key(&key)
@@ -72,13 +87,13 @@ impl<V> VoxelHash<V> {
         insert: impl FnOnce() -> V,
         update: impl FnOnce(&mut V),
     ) -> bool {
-        match self.map.get_mut(&key) {
-            Some(value) => {
-                update(value);
+        match self.map.entry(key) {
+            Entry::Occupied(mut entry) => {
+                update(entry.get_mut());
                 true
             }
-            None => {
-                self.map.insert(key, insert());
+            Entry::Vacant(entry) => {
+                entry.insert(insert());
                 false
             }
         }
@@ -94,28 +109,50 @@ impl<V> VoxelHash<V> {
         self.map.iter().map(|(key, value)| (*key, value))
     }
 
+    /// Visit every occupied voxel whose **centre** lies within `radius` of
+    /// `center` (inclusive). Order unspecified. Zero heap allocations.
+    pub fn query_sphere<'a>(
+        &'a self,
+        center: Vector3<f64>,
+        radius: f64,
+        voxel_size: f64,
+        mut f: impl FnMut(VoxelKey, &'a V),
+    ) {
+        if !radius.is_finite() || radius < 0.0 || !voxel_size.is_finite() || voxel_size <= 0.0 {
+            return;
+        }
+        let radius_sq = radius * radius;
+        let bx = VoxelBox::covering_sphere(center, radius, voxel_size);
+        let (x0, x1) = bx.axis_range(0);
+        let (y0, y1) = bx.axis_range(1);
+        let (z0, z1) = bx.axis_range(2);
+        for x in x0..=x1 {
+            for y in y0..=y1 {
+                for z in z0..=z1 {
+                    let key = [x, y, z];
+                    if let Some(value) = self.map.get(&key) {
+                        let d = super::voxel_center(key, voxel_size) - center;
+                        if d.norm_squared() <= radius_sq {
+                            f(key, value);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// All occupied voxels whose **centre** lies within `radius` of `center`
     /// (inclusive), as `(key, value)` pairs. Order unspecified.
-    ///
-    /// Walks the covering voxel box and looks each key up — O(r³) hash
-    /// lookups for radius r in voxels, no allocation beyond the result.
     pub fn query_sphere_pairs(
         &self,
         center: Vector3<f64>,
         radius: f64,
         voxel_size: f64,
     ) -> Vec<(VoxelKey, &V)> {
-        let radius_sq = radius * radius;
-        let box_keys = covering_box_keys(center, radius, voxel_size);
         let mut out = Vec::new();
-        for key in box_keys {
-            if let Some(value) = self.map.get(&key) {
-                let d = super::voxel_center(key, voxel_size) - center;
-                if d.norm_squared() <= radius_sq {
-                    out.push((key, value));
-                }
-            }
-        }
+        self.query_sphere(center, radius, voxel_size, |key, value| {
+            out.push((key, value));
+        });
         out
     }
 
@@ -137,27 +174,6 @@ impl<V> VoxelHash<V> {
         }
         out
     }
-}
-
-/// The (deduplicated) voxel-key box covering `center ± radius`.
-pub(crate) fn covering_box_keys(
-    center: Vector3<f64>,
-    radius: f64,
-    voxel_size: f64,
-) -> Vec<VoxelKey> {
-    let bx = VoxelBox::covering_sphere(center, radius, voxel_size);
-    let (x0, x1) = bx.axis_range(0);
-    let (y0, y1) = bx.axis_range(1);
-    let (z0, z1) = bx.axis_range(2);
-    let mut keys = Vec::new();
-    for x in x0..=x1 {
-        for y in y0..=y1 {
-            for z in z0..=z1 {
-                keys.push([x, y, z]);
-            }
-        }
-    }
-    keys
 }
 
 impl<V> VoxelStorage<V> for VoxelHash<V> {
@@ -201,10 +217,8 @@ impl<V> VoxelStorage<V> for VoxelHash<V> {
         center: Vector3<f64>,
         radius: f64,
         voxel_size: f64,
-        mut f: impl FnMut(VoxelKey, &V),
+        f: impl FnMut(VoxelKey, &V),
     ) {
-        for (key, value) in self.query_sphere_pairs(center, radius, voxel_size) {
-            f(key, value);
-        }
+        VoxelHash::query_sphere(self, center, radius, voxel_size, f);
     }
 }

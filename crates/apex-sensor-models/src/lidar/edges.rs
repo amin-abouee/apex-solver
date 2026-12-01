@@ -83,7 +83,7 @@ pub fn extract_lidar_edges(
         let ring_key = match p.ring {
             Some(r) => i32::from(r),
             None => {
-                let elev = (p.xyz.z / range).asin();
+                let elev = (p.xyz.z / range).clamp(-1.0, 1.0).asin();
                 (elev.to_degrees() * 2.0).round() as i32
             }
         };
@@ -102,7 +102,7 @@ pub fn extract_lidar_edges(
         if pts.len() < 3 {
             continue;
         }
-        pts.sort_by(|a, b| a.az.total_cmp(&b.az));
+        pts.sort_unstable_by(|a, b| a.az.total_cmp(&b.az));
         for i in 0..pts.len() {
             let cur = &pts[i];
             let mut is_edge = false;
@@ -116,7 +116,7 @@ pub fn extract_lidar_edges(
                 let thresh = options
                     .depth_jump_abs_m
                     .max(options.depth_jump_rel * cur.range);
-                if other.range - cur.range > thresh {
+                if thresh > 0.0 && other.range - cur.range > thresh {
                     is_edge = true;
                     is_depth_edge = true;
                     max_jump = max_jump.max((other.range - cur.range) / thresh);
@@ -183,5 +183,36 @@ mod tests {
         let edges = extract_lidar_edges(&pts, &LidarEdgeOptions::default());
         assert_eq!(edges.len(), 2);
         assert!(edges.iter().all(|e| !e.is_depth_edge));
+    }
+
+    #[test]
+    fn zenith_and_zero_threshold_do_not_produce_nan_weights() {
+        let pts = vec![
+            LidarRingReturn {
+                xyz: Vector3::new(0.0, 0.0, 5.0),
+                intensity: 10.0,
+                ring: None,
+                offset_s: 0.0,
+            },
+            LidarRingReturn {
+                xyz: Vector3::new(0.0, 0.0, 6.0),
+                intensity: 10.0,
+                ring: None,
+                offset_s: 0.0,
+            },
+            LidarRingReturn {
+                xyz: Vector3::new(0.0, 0.0, 7.0),
+                intensity: 10.0,
+                ring: None,
+                offset_s: 0.0,
+            },
+        ];
+        let opts = LidarEdgeOptions {
+            depth_jump_abs_m: 0.0,
+            depth_jump_rel: 0.0,
+            ..LidarEdgeOptions::default()
+        };
+        let edges = extract_lidar_edges(&pts, &opts);
+        assert!(edges.iter().all(|e| e.weight.is_finite()));
     }
 }

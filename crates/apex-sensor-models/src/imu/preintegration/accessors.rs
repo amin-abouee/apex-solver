@@ -51,7 +51,6 @@ impl ImuPreintegration {
         &self.c_doubleintegral
     }
 
-    /// d(Δα)/d(b_g).
     /// `R_bs · diag(1/s_a)` — the map from a sensor-frame accelerometer bias
     /// to its effect on the integrated, body-frame specific force.
     ///
@@ -76,6 +75,7 @@ impl ImuPreintegration {
         self.c_doubleintegral * self.bias_to_target()
     }
 
+    /// d(Δα)/d(b_g).
     pub fn dalpha_db_g(&self) -> &Matrix3<f64> {
         &self.dalpha_db_g
     }
@@ -178,21 +178,6 @@ impl ImuPreintegration {
     /// `∂Δp / ∂gyro_temp` (3×3).
     pub fn dp_dgt(&self) -> &Matrix3<f64> {
         &self.dp_dgt
-    }
-
-    /// Right-tangent `∂Δθ / ∂bias_temp` (3×3).
-    pub fn dtheta_dbt(&self) -> &Matrix3<f64> {
-        &self.cross_bt
-    }
-
-    /// `∂Δv / ∂bias_temp` (3×3).
-    pub fn dv_dbt(&self) -> &Matrix3<f64> {
-        &self.dv_dbt
-    }
-
-    /// `∂Δp / ∂bias_temp` (3×3).
-    pub fn dp_dbt(&self) -> &Matrix3<f64> {
-        &self.dp_dbt
     }
 
     /// Right-tangent `∂Δθ / ∂[dt_cam_imu, dt_acc_gyro]` (3×2).

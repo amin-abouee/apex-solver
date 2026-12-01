@@ -2,7 +2,7 @@
 //!
 //! Every model implements the [`CameraModel`] trait, which exposes projection,
 //! unprojection, and analytic point / pose / intrinsic Jacobians. The
-//! [cookbook](https://github.com/amin-abouee/apex-solver/tree/main/crates/apex-camera-models/doc/cookbook)
+//! [cookbook](https://github.com/amin-abouee/apex-solver/tree/main/crates/apex-sensor-models/doc/cookbook)
 //! has the full mathematical formulations.
 //!
 //! [`Fisheye62Camera`] and [`Fisheye624Camera`] are Project Aria's fisheye models

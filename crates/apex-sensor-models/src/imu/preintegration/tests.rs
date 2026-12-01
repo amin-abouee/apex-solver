@@ -491,3 +491,111 @@ fn add_covariance_floor_adds_diagonal_variance_and_updates_sqrt_information()
     );
     Ok(())
 }
+
+#[test]
+fn single_straddling_interval_interpolates_both_ends_from_raw_samples()
+-> Result<(), PreintegrationError> {
+    let params = ImuParameters {
+        g: 0.0,
+        ..euroc_params()
+    };
+    let a0 = Vector3::new(0.0, 0.0, 0.0);
+    let a1 = Vector3::new(10.0, -4.0, 2.0);
+    let w0 = Vector3::new(0.0, 0.0, 0.0);
+    let w1 = Vector3::new(0.0, 0.0, 1.0);
+    let measurements = vec![make_meas(0.0, w0, a0), make_meas(0.01, w1, a1)];
+
+    // [t0, t1] = [0.002, 0.007] sits strictly inside the single [0.0, 0.01] sample pair.
+    let (t0, t1) = (0.002, 0.007);
+    let dt = t1 - t0;
+    let w_mid = w0 + (w1 - w0) * (0.5 * (t0 + t1) / 0.01);
+    let a_mid = a0 + (a1 - a0) * (0.5 * (t0 + t1) / 0.01);
+
+    let preint = ImuPreintegration::try_new(
+        measurements.clone(),
+        params.clone(),
+        t0,
+        t1,
+        &SpeedAndBias::zeros(),
+    )?;
+    let expected_angle = w_mid.norm() * dt;
+    assert!((preint.delta_q().angle() - expected_angle).abs() < 1e-12);
+    let dq = UnitQuaternion::from_scaled_axis(w_mid * dt);
+    let c_mid = 0.5 * (Matrix3::identity() + dq.to_rotation_matrix().into_inner());
+    let expected_dv = c_mid * a_mid * dt;
+    let expected_dp = 0.5 * expected_dv * dt;
+    assert!((preint.acc_integral() - expected_dv).norm() < 1e-12);
+    assert!((preint.acc_doubleintegral() - expected_dp).norm() < 1e-12);
+
+    let mut pose = SE3::identity();
+    let mut sb = SpeedAndBias::zeros();
+    ImuPreintegration::propagation(&measurements, &params, &mut pose, &mut sb, t0, t1);
+    assert!((sb.velocity() - expected_dv).norm() < 1e-12);
+    assert!((pose.translation() - expected_dp).norm() < 1e-12);
+    Ok(())
+}
+
+#[test]
+fn append_across_non_sample_split_matches_one_shot() -> Result<(), PreintegrationError> {
+    let params = euroc_params();
+    let sb = SpeedAndBias::zeros();
+    let dt = 0.005_f64;
+    let n = 81_usize;
+    let t0 = 0.0023;
+    let t_mid = 0.1537;
+    let t1 = 0.3881;
+    let measurements: Vec<_> = (0..n)
+        .map(|i| {
+            let t = i as f64 * dt;
+            make_meas(
+                t,
+                Vector3::new(0.2, -0.1, 0.4),
+                Vector3::new(1.0 + 0.5 * t, -0.4, params.g + 0.3 * t),
+            )
+        })
+        .collect();
+
+    let one_shot = ImuPreintegration::try_new(measurements.clone(), params.clone(), t0, t1, &sb)?;
+
+    let split_idx = measurements.partition_point(|m| m.timestamp <= t_mid) + 1;
+    let mut split =
+        ImuPreintegration::try_new(measurements[..split_idx].to_vec(), params, t0, t_mid, &sb)?;
+    split.append(&measurements[split_idx - 2..], t1, &sb);
+
+    assert!(
+        (one_shot.delta_q().inverse() * split.delta_q()).angle() < 1e-12,
+        "dq diff: {}",
+        (one_shot.delta_q().inverse() * split.delta_q()).angle()
+    );
+    assert!(
+        (one_shot.acc_integral() - split.acc_integral()).norm() < 1e-8,
+        "dv diff: {}",
+        (one_shot.acc_integral() - split.acc_integral()).norm()
+    );
+    assert!(
+        (one_shot.acc_doubleintegral() - split.acc_doubleintegral()).norm() < 1e-7,
+        "dp diff: {}",
+        (one_shot.acc_doubleintegral() - split.acc_doubleintegral()).norm()
+    );
+    assert!(
+        (one_shot.p_delta() - split.p_delta()).norm() < 1e-9,
+        "p_delta diff: {}",
+        (one_shot.p_delta() - split.p_delta()).norm()
+    );
+    assert!(
+        (one_shot.dtheta_dtm() - split.dtheta_dtm()).norm() < 1e-12,
+        "dtheta_dtm diff: {}",
+        (one_shot.dtheta_dtm() - split.dtheta_dtm()).norm()
+    );
+    assert!(
+        (one_shot.dv_dtm() - split.dv_dtm()).norm() < 1e-8,
+        "dv_dtm diff: {}",
+        (one_shot.dv_dtm() - split.dv_dtm()).norm()
+    );
+    assert!(
+        (one_shot.dp_dtm() - split.dp_dtm()).norm() < 1e-8,
+        "dp_dtm diff: {}",
+        (one_shot.dp_dtm() - split.dp_dtm()).norm()
+    );
+    Ok(())
+}

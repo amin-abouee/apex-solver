@@ -62,38 +62,35 @@ use super::action::{Action, ActionJacobian, MAX_DOF, cached_action};
 /// defined normal in [`smallest_axis`].
 const MIN_EIGEN_GAP: f64 = 1e-14;
 
-/// The moments centred on their mean: `(N, μ, S)` with `S` the centred
-/// scatter `Σ(s−μ)(s−μ)ᵀ`. `None` without points.
+/// The moments centred on their mean: `(N, μ, S, Lᵀ)` with `S` the centred
+/// scatter `Σ(s−μ)(s−μ)ᵀ` and `L·Lᵀ = S`. `None` without points.
 fn centred(moments: &Moments) -> Option<Centred> {
     let (mean, scatter) = moments.mean_and_scatter()?;
+    let scatter = scatter * moments.count;
+    let eigen = SymmetricEigen::new(scatter);
+    let mut root = Matrix3::zeros();
+    for k in 0..3 {
+        let scale = eigen.eigenvalues[k].max(0.0).sqrt();
+        root.row_mut(k)
+            .copy_from(&(eigen.eigenvectors.column(k).transpose() * scale));
+    }
     Some(Centred {
         count: moments.count,
         mean,
-        scatter: scatter * moments.count,
+        scatter,
+        root,
     })
 }
 
-/// A point set centred on its mean, with its scatter.
+/// A point set centred on its mean, with its scatter and precomputed Cholesky/eigen root.
 #[derive(Clone, Copy, Debug)]
 struct Centred {
     count: f64,
     mean: Vector3<f64>,
     /// `S = Σ(s−μ)(s−μ)ᵀ`.
     scatter: Matrix3<f64>,
-}
-
-impl Centred {
     /// `Lᵀ` with `L·Lᵀ = S`: the residual rows of [`Factor::linearize`].
-    fn root(&self) -> Matrix3<f64> {
-        let eigen = SymmetricEigen::new(self.scatter);
-        let mut root = Matrix3::zeros();
-        for k in 0..3 {
-            let scale = eigen.eigenvalues[k].max(0.0).sqrt();
-            root.row_mut(k)
-                .copy_from(&(eigen.eigenvectors.column(k).transpose() * scale));
-        }
-        root
-    }
+    root: Matrix3<f64>,
 }
 
 /// One plane over several frames, from per-frame point moments; see the
@@ -266,11 +263,7 @@ impl<G: ActsOnPoints3 + Send + Sync + 'static> Factor for LidarPlaneMomentFactor
         let dof = G::DOF;
         let mut jac = jacobian;
         if let Some(jac) = jac.as_mut() {
-            for row in 0..jac.nrows() {
-                for col in 0..jac.ncols() {
-                    *jac.rb_mut().get_mut(row, col) = 0.0;
-                }
-            }
+            jac.rb_mut().fill(0.0);
         }
         let (actions, plane) = self.fit(params);
         let Some((normal, offset)) = plane else {
@@ -280,16 +273,15 @@ impl<G: ActsOnPoints3 + Send + Sync + 'static> Factor for LidarPlaneMomentFactor
         let information = 1.0 / self.sigma;
         for (block, (action, frame)) in actions.iter().zip(&self.frames).enumerate() {
             let (a, b, columns) = &**action;
-            let root = frame.root();
             let a_n = a.transpose() * normal;
-            let spread = root * a_n * information;
+            let spread = frame.root * a_n * information;
             let root_n = frame.count.sqrt();
             let along = normal.dot(&(a * frame.mean + b)) + offset;
             residual[4 * block..4 * block + 3].copy_from_slice(spread.as_slice());
             residual[4 * block + 3] = root_n * along * information;
             if let Some(jac) = jac.as_mut() {
                 let (d_an, d_along) = Self::derivatives(columns, &normal, &frame.mean);
-                let d_spread = root * d_an * information;
+                let d_spread = frame.root * d_an * information;
                 for col in 0..dof {
                     for k in 0..3 {
                         *jac.rb_mut().get_mut(4 * block + k, block * dof + col) =
@@ -306,7 +298,7 @@ impl<G: ActsOnPoints3 + Send + Sync + 'static> Factor for LidarPlaneMomentFactor
         let fixed_row = 4 * self.frames.len();
         match &self.fixed {
             Some(fixed) => {
-                let spread = fixed.root() * normal * information;
+                let spread = fixed.root * normal * information;
                 residual[fixed_row..fixed_row + 3].copy_from_slice(spread.as_slice());
                 residual[fixed_row + 3] =
                     fixed.count.sqrt() * (normal.dot(&fixed.mean) + offset) * information;

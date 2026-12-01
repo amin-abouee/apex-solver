@@ -26,13 +26,13 @@
 //!
 //! # Jacobian
 //!
-//! Analytic. `∂q/∂ξ` is the group's own derivative of `T⁻¹ ⊙ p`
-//! ([`into_anchor`]: `SE3::inverse` chained with `SE3::act`), so the
-//! perturbation convention is `SE3`'s. With `n = q/|q|`, each column `d` of
-//! `∂q/∂ξ` maps to
+//! Analytic, in `SE3`'s right-perturbation tangent `[δρ, δθ]` (`T' = T · Exp(δξ)`).
+//! With `q = R_wcᵀ(p − t_wc)`, `n = q/|q|`, under `T_wc' = T_wc · Exp(δρ, δθ)`
+//! we have `∂q/∂δρ = −I₃` and `∂q/∂δθ = [q]×`, so
 //!
 //! ```text
-//! ∂e = b × (d − n (n·d)) / |q|
+//! ∂e/∂q  = [b]× (I₃ − n nᵀ) / |q|
+//! ∂e/∂δρ = −∂e/∂q,     ∂e/∂δθ = (∂e/∂q) [q]×
 //! ```
 //!
 //! # Cheirality is not enforced
@@ -54,11 +54,11 @@
 use apex_manifolds::LieGroup;
 use apex_manifolds::se3::SE3;
 use faer::prelude::ReborrowMut;
-use nalgebra::Vector3;
+use nalgebra::{Matrix3, Vector3};
 
 use crate::core::variable::ManifoldVariable;
 use crate::error::ErrorLogging;
-use crate::factors::common::group_point::into_anchor;
+use crate::factors::common::math::skew;
 use crate::factors::common::validate::{
     expect_at_least, expect_block_sizes, expect_finite, expect_unit_bearings,
 };
@@ -74,28 +74,6 @@ pub const DEGENERATE_RESIDUAL: [f64; 3] = [
     std::f64::consts::FRAC_1_SQRT_2,
     0.0,
 ];
-
-/// Residual `b × normalize(T⁻¹ ⊙ p)` and its `3 × 6` Jacobian (columns in
-/// `SE3` tangent order); `None` for a point at the camera centre.
-fn point_residual(
-    pose: &SE3,
-    point: &Vector3<f64>,
-    bearing: &Vector3<f64>,
-) -> Option<(Vector3<f64>, [Vector3<f64>; 6])> {
-    let chain = into_anchor(pose, point);
-    let q = chain.point;
-    let norm = q.norm();
-    if norm < NEAR_ZERO {
-        return None;
-    }
-    let n = q / norm;
-    let mut columns = [Vector3::zeros(); 6];
-    for (column, axis) in columns.iter_mut().zip(&chain.d_anchor) {
-        let d = Vector3::from_column_slice(axis);
-        *column = bearing.cross(&((d - n * n.dot(&d)) / norm));
-    }
-    Some((bearing.cross(&n), columns))
-}
 
 /// Angular reprojection of fixed world points under one camera-in-world
 /// `SE3` pose `T_wc`; `3 · N` residual rows.
@@ -163,15 +141,40 @@ impl Factor for BearingReprojectionFactor {
         debug_assert_eq!(params[0].len(), 7, "params[0] must be SE3 (7D)");
 
         let pose = SE3::from_param_slice(params[0]);
+        let r_cw = pose.rotation_so3().rotation_matrix().transpose();
+        let t_wc = pose.translation();
+
         for (i, (point, bearing)) in self.points.iter().zip(&self.bearings).enumerate() {
-            let (e, columns) = point_residual(&pose, point, bearing)
-                .unwrap_or((Vector3::from(DEGENERATE_RESIDUAL), [Vector3::zeros(); 6]));
-            residual[3 * i..3 * i + 3].copy_from_slice(e.as_slice());
-            if let Some(jac) = jacobian.as_mut() {
-                for (col, column) in columns.iter().enumerate() {
-                    for row in 0..3 {
-                        *jac.rb_mut().get_mut(3 * i + row, col) = column[row];
+            let q = r_cw * (point - t_wc);
+            let norm = q.norm();
+            if norm < NEAR_ZERO {
+                residual[3 * i..3 * i + 3].copy_from_slice(&DEGENERATE_RESIDUAL);
+                if let Some(jac) = jacobian.as_mut() {
+                    for col in 0..6 {
+                        for row in 0..3 {
+                            *jac.rb_mut().get_mut(3 * i + row, col) = 0.0;
+                        }
                     }
+                }
+                continue;
+            }
+            let inv_norm = 1.0 / norm;
+            let n = q * inv_norm;
+            let e = bearing.cross(&n);
+            residual[3 * i..3 * i + 3].copy_from_slice(e.as_slice());
+
+            let Some(jac) = jacobian.as_mut() else {
+                continue;
+            };
+            // Under SE3 right perturbation T_wc' = T_wc · Exp(δρ, δθ):
+            // ∂q/∂δρ = -I₃, ∂q/∂δθ = [q]×; ∂e/∂q = [b]× · (I₃ - n nᵀ) / ‖q‖.
+            let de_dq = skew(bearing) * (Matrix3::identity() - n * n.transpose()) * inv_norm;
+            let d_rho = -de_dq;
+            let d_theta = de_dq * skew(&q);
+            for col in 0..3 {
+                for row in 0..3 {
+                    *jac.rb_mut().get_mut(3 * i + row, col) = d_rho[(row, col)];
+                    *jac.rb_mut().get_mut(3 * i + row, 3 + col) = d_theta[(row, col)];
                 }
             }
         }

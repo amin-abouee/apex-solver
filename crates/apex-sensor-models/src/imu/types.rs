@@ -132,7 +132,7 @@ impl Default for ImuParameters {
 // ── IMU measurements ──────────────────────────────────────────────────────────
 
 /// Raw accelerometer + gyroscope reading.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct ImuSensorReadings {
     /// Angular rate [rad/s].
     pub gyroscopes: Vector3<f64>,
@@ -141,7 +141,7 @@ pub struct ImuSensorReadings {
 }
 
 /// Timestamped sensor measurement.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct ImuMeasurement {
     /// Measurement timestamp \[s\].
     pub timestamp: f64,
@@ -195,7 +195,7 @@ mod tests {
             gyroscopes: Vector3::new(0.1, 0.2, 0.3),
             accelerometers: Vector3::new(0.4, 0.5, 0.6),
         };
-        let measurement = ImuMeasurement::new(1.5, readings.clone());
+        let measurement = ImuMeasurement::new(1.5, readings);
 
         assert_eq!(measurement.timestamp, 1.5);
         assert_eq!(measurement.measurement.gyroscopes, readings.gyroscopes);

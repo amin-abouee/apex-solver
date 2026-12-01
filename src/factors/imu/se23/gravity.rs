@@ -25,7 +25,6 @@
 use apex_manifolds::LieGroup;
 use apex_manifolds::se23::SE23;
 use apex_manifolds::so3::SO3;
-use faer::Mat;
 use faer::prelude::ReborrowMut;
 use nalgebra::{SMatrix, SVector, Vector3};
 
@@ -81,9 +80,10 @@ impl Factor for GravityFrameImuFactor {
             self.inner.linearize(&inner_params, residual, None);
             return;
         };
-        let mut inner = Mat::<f64>::zeros(15, 30);
+        let mut inner_buf = [0.0f64; 15 * 30];
+        let mut inner = faer::mat::MatMut::from_column_major_slice_mut(&mut inner_buf, 15, 30);
         self.inner
-            .linearize(&inner_params, residual, Some(inner.as_mut()));
+            .linearize(&inner_params, residual, Some(inner.rb_mut()));
         for row in 0..15 {
             for col in 0..30 {
                 *jac.rb_mut().get_mut(row, col) = inner[(row, col)];
@@ -116,6 +116,10 @@ impl Factor for GravityFrameImuFactor {
 
     fn jacobian_shape(&self) -> (usize, usize) {
         (15, 33)
+    }
+
+    fn whitens_internally(&self) -> bool {
+        true
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
@@ -201,9 +205,10 @@ impl Factor for ScaleGravityImuFactor {
             self.inner.linearize(&inner_params, residual, None);
             return;
         };
-        let mut inner = Mat::<f64>::zeros(15, 30);
+        let mut inner_buf = [0.0f64; 15 * 30];
+        let mut inner = faer::mat::MatMut::from_column_major_slice_mut(&mut inner_buf, 15, 30);
         self.inner
-            .linearize(&inner_params, residual, Some(inner.as_mut()));
+            .linearize(&inner_params, residual, Some(inner.rb_mut()));
         // Navigation-state columns: ρ and ν scaled by s.
         for row in 0..15 {
             for col in 0..30 {
@@ -263,6 +268,10 @@ impl Factor for ScaleGravityImuFactor {
         (15, 34)
     }
 
+    fn whitens_internally(&self) -> bool {
+        true
+    }
+
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
         expect_block_sizes(
             variables,
@@ -280,6 +289,7 @@ mod tests {
     use apex_manifolds::Tangent;
     use apex_manifolds::se23::SE23Tangent;
     use apex_manifolds::so3::SO3Tangent;
+    use faer::Mat;
     use nalgebra::UnitQuaternion;
 
     /// One second of a rig yawing and accelerating sideways in a frame whose

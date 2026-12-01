@@ -35,7 +35,7 @@ pub struct ScanPoint {
 }
 
 /// Map parameters (Voxel-SLAM's defaults).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WindowVoxelConfig {
     /// Root voxel edge \[m\].
     pub voxel_size: f64,
@@ -87,9 +87,9 @@ impl MapPlane {
 
 /// A match of a world point to a map plane.
 #[derive(Clone, Debug, PartialEq)]
-pub struct WindowPlaneMatch {
+pub struct WindowPlaneMatch<'a> {
     /// The plane.
-    pub plane: MapPlane,
+    pub plane: &'a MapPlane,
     /// Variance of the point-to-plane distance, point and plane \[m²\].
     pub variance: f64,
 }
@@ -236,9 +236,14 @@ impl Cell {
             }
             let leaf = std::mem::take(leaf.as_mut());
             let mut children: [Option<Cell>; 8] = Default::default();
-            let parent = Cell::new(self.center, self.half, self.layer);
             for fixed in &leaf.fixed {
-                if let Some(child) = child_leaf(&mut children, &parent, &fixed.point) {
+                if let Some(child) = child_leaf(
+                    &mut children,
+                    &self.center,
+                    self.half,
+                    self.layer,
+                    &fixed.point,
+                ) {
                     child.fixed_moments.push(&fixed.point);
                     child.fixed.push(*fixed);
                 }
@@ -249,7 +254,9 @@ impl Cell {
                 };
                 for p in &points.points {
                     let world = pose.transform_point(&p.point.into()).coords;
-                    if let Some(child) = child_leaf(&mut children, &parent, &world) {
+                    if let Some(child) =
+                        child_leaf(&mut children, &self.center, self.half, self.layer, &world)
+                    {
                         child.window.entry(*frame).or_default().push(*p);
                     }
                 }
@@ -355,20 +362,35 @@ impl Cell {
     }
 }
 
-/// The leaf child of `parent` (a cell being split into `children`) that
-/// contains `world`, created if missing.
+/// Octant index `[0, 8)` of `point` relative to `center`.
+#[inline]
+fn octant_of(center: &Vector3<f64>, point: &Vector3<f64>) -> usize {
+    usize::from(point.x > center.x) * 4
+        + usize::from(point.y > center.y) * 2
+        + usize::from(point.z > center.z)
+}
+
+/// Child cell centre of `octant` within a cell centred at `center` with
+/// half-edge `half`.
+#[inline]
+fn octant_center(center: &Vector3<f64>, half: f64, octant: usize) -> Vector3<f64> {
+    let q = half / 2.0;
+    let sign = |bit: usize| if octant & bit != 0 { q } else { -q };
+    center + Vector3::new(sign(4), sign(2), sign(1))
+}
+
+/// The leaf child of a cell at `(center, half, layer)` (being split into
+/// `children`) that contains `world`, created if missing.
 fn child_leaf<'a>(
     children: &'a mut [Option<Cell>; 8],
-    parent: &Cell,
+    center: &Vector3<f64>,
+    half: f64,
+    layer: usize,
     world: &Vector3<f64>,
 ) -> Option<&'a mut Leaf> {
-    let octant = parent.octant(world);
+    let octant = octant_of(center, world);
     let child = children.get_mut(octant)?.get_or_insert_with(|| {
-        Cell::new(
-            parent.child_center(octant),
-            parent.half / 2.0,
-            parent.layer + 1,
-        )
+        Cell::new(octant_center(center, half, octant), half / 2.0, layer + 1)
     });
     match &mut child.content {
         Content::Leaf(leaf) => Some(leaf),
@@ -376,16 +398,15 @@ fn child_leaf<'a>(
     }
 }
 
-/// The roots in `active`, mutable at once: each is independent of the
-/// others.
-fn active_roots<'a>(
-    roots: &'a mut BTreeMap<[i64; 3], Cell>,
+/// Extract only the active root cells from `roots` for parallel processing
+/// (`O(|active| log |roots|)` instead of scanning all historical roots).
+fn take_active_roots(
+    roots: &mut BTreeMap<[i64; 3], Cell>,
     active: &BTreeSet<[i64; 3]>,
-) -> Vec<([i64; 3], &'a mut Cell)> {
-    roots
-        .iter_mut()
-        .filter(|(key, _)| active.contains(*key))
-        .map(|(key, root)| (*key, root))
+) -> Vec<([i64; 3], Cell)> {
+    active
+        .iter()
+        .filter_map(|&key| roots.remove(&key).map(|cell| (key, cell)))
         .collect()
 }
 
@@ -433,10 +454,15 @@ impl WindowVoxelMap {
         [k(world.x), k(world.y), k(world.z)]
     }
 
-    /// Add frame `frame`'s points (body frame) at `pose`.
+    /// Add frame `frame`'s points (body frame) at `pose`. Non-finite points or
+    /// covariances are skipped.
     pub fn insert(&mut self, frame: u64, pose: &Isometry3<f64>, points: &[ScanPoint]) {
         let size = self.config.voxel_size;
         for p in points {
+            if !p.point.iter().all(|v| v.is_finite()) || !p.covariance.iter().all(|v| v.is_finite())
+            {
+                continue;
+            }
             let world = pose.transform_point(&p.point.into()).coords;
             let key = self.key(&world);
             let root = self.roots.entry(key).or_insert_with(|| {
@@ -455,10 +481,14 @@ impl WindowVoxelMap {
     /// Re-judge the planarity of every active leaf at `poses`, splitting
     /// those that are not planar.
     pub fn recut(&mut self, poses: &BTreeMap<u64, Isometry3<f64>>) {
-        let config = &self.config;
-        active_roots(&mut self.roots, &self.active)
-            .into_par_iter()
-            .for_each(|(_, root)| root.recut(config, poses));
+        let config = self.config;
+        let mut batch = take_active_roots(&mut self.roots, &self.active);
+        batch
+            .par_iter_mut()
+            .for_each(|(_, root)| root.recut(&config, poses));
+        for (key, root) in batch {
+            self.roots.insert(key, root);
+        }
     }
 
     /// The planes for the window adjustment, from the last [`Self::recut`].
@@ -475,11 +505,15 @@ impl WindowVoxelMap {
     /// Refit the active planes at `poses` and, with `oldest`, move that
     /// frame's points into the fixed sets.
     pub fn marginalize(&mut self, poses: &BTreeMap<u64, Isometry3<f64>>, oldest: Option<u64>) {
-        let config = &self.config;
-        let still: Vec<[i64; 3]> = active_roots(&mut self.roots, &self.active)
-            .into_par_iter()
-            .filter_map(|(key, root)| root.marginalize(config, poses, oldest).then_some(key))
+        let config = self.config;
+        let mut batch = take_active_roots(&mut self.roots, &self.active);
+        let still: Vec<[i64; 3]> = batch
+            .par_iter_mut()
+            .filter_map(|(key, root)| root.marginalize(&config, poses, oldest).then_some(*key))
             .collect();
+        for (key, root) in batch {
+            self.roots.insert(key, root);
+        }
         self.active = still.into_iter().collect();
     }
 
@@ -490,7 +524,7 @@ impl WindowVoxelMap {
         &self,
         world: &Vector3<f64>,
         covariance: &Matrix3<f64>,
-    ) -> Option<WindowPlaneMatch> {
+    ) -> Option<WindowPlaneMatch<'_>> {
         let leaf = self.roots.get(&self.key(world))?.leaf(world)?;
         if !leaf.is_plane {
             return None;
@@ -508,10 +542,8 @@ impl WindowVoxelMap {
             .copy_from(&(-plane.normal.transpose()));
         let variance = (j * plane.covariance * j.transpose())[(0, 0)]
             + (plane.normal.transpose() * covariance * plane.normal)[(0, 0)];
-        (variance.is_finite() && along.abs() < 3.0 * variance.sqrt()).then(|| WindowPlaneMatch {
-            plane: plane.clone(),
-            variance,
-        })
+        (variance.is_finite() && variance > 0.0 && along.abs() < 3.0 * variance.sqrt())
+            .then_some(WindowPlaneMatch { plane, variance })
     }
 }
 
@@ -690,6 +722,30 @@ mod tests {
             rejected,
             Some(LidarError::InvalidVoxelSize { .. })
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn non_finite_scan_points_are_skipped() -> Result<(), Box<dyn std::error::Error>> {
+        let mut map = WindowVoxelMap::new(WindowVoxelConfig::default())?;
+        let p = pose(0.0, 0.0);
+        let mut bad_cov = noise();
+        bad_cov[(0, 0)] = f64::NAN;
+        map.insert(
+            0,
+            &p,
+            &[
+                ScanPoint {
+                    point: Vector3::new(f64::NAN, 0.0, 0.0),
+                    covariance: noise(),
+                },
+                ScanPoint {
+                    point: Vector3::new(1.0, 0.0, 0.0),
+                    covariance: bad_cov,
+                },
+            ],
+        );
+        assert!(map.is_empty());
         Ok(())
     }
 }

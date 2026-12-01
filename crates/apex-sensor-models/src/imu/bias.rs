@@ -39,11 +39,19 @@ pub fn bias_random_walk_sigmas(params: &ImuParameters, dt: f64) -> ImuResult<[f6
     if !dt.is_finite() || dt <= 0.0 {
         return Err(invalid("dt", "finite and positive", dt));
     }
-    if params.sigma_gw_c <= 0.0 {
-        return Err(invalid("sigma_gw_c", "positive", params.sigma_gw_c));
+    if !params.sigma_gw_c.is_finite() || params.sigma_gw_c <= 0.0 {
+        return Err(invalid(
+            "sigma_gw_c",
+            "finite and positive",
+            params.sigma_gw_c,
+        ));
     }
-    if params.sigma_aw_c <= 0.0 {
-        return Err(invalid("sigma_aw_c", "positive", params.sigma_aw_c));
+    if !params.sigma_aw_c.is_finite() || params.sigma_aw_c <= 0.0 {
+        return Err(invalid(
+            "sigma_aw_c",
+            "finite and positive",
+            params.sigma_aw_c,
+        ));
     }
 
     let scale = dt.sqrt();
@@ -101,5 +109,21 @@ mod tests {
             ..ImuParameters::default()
         };
         assert!(bias_random_walk_sigmas(&params, 0.1).is_err());
+    }
+
+    #[test]
+    fn rejects_non_finite_random_walk_density() {
+        for bad in [f64::NAN, f64::INFINITY] {
+            let gw = ImuParameters {
+                sigma_gw_c: bad,
+                ..ImuParameters::default()
+            };
+            assert!(bias_random_walk_sigmas(&gw, 0.1).is_err());
+            let aw = ImuParameters {
+                sigma_aw_c: bad,
+                ..ImuParameters::default()
+            };
+            assert!(bias_random_walk_sigmas(&aw, 0.1).is_err());
+        }
     }
 }

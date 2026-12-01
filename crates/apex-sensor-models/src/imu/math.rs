@@ -1,8 +1,6 @@
 //! Small numerical helpers used by IMU preintegration.
 //!
-//! `sinc` and `symm_sqrt_inverse` are copied verbatim from
-//! `apex_solver::factors::common::math`; `skew` comes from
-//! [`apex_manifolds::util::skew`], exactly as the solver re-exports it.
+//! `skew` is re-exported from [`apex_manifolds::util::skew`].
 
 use nalgebra::{DMatrix, SMatrix};
 

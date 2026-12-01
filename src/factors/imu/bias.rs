@@ -1,7 +1,7 @@
 //! The IMU bias random-walk edge used with the non-combined factors.
 //!
 //! [`ImuFactor`](super::se23::ImuFactor) and
-//! [`Se23ImuFactor`](super::se23::Se23ImuFactor) produce a 9D kinematic
+//! [`sgal3::ImuFactor`](super::sgal3::ImuFactor) produce a 9D/10D kinematic
 //! residual and share one bias variable per edge, exactly as GTSAM's
 //! `ImuFactor` does. Bias *evolution* between keyframes is then a separate
 //! constraint, and this module builds it: a zero-mean Gauss–Markov random walk
@@ -15,7 +15,7 @@
 //! noise below — no new residual code needed.
 //!
 //! The combined factors ([`CombinedImuFactor`](super::se23::CombinedImuFactor),
-//! [`CombinedSe23ImuFactor`](super::se23::CombinedSe23ImuFactor)) embed this
+//! [`sgal3::CombinedImuFactor`](super::sgal3::CombinedImuFactor)) embed this
 //! walk in their trailing six residual rows. **Do not** add this edge alongside
 //! one of them: the random walk would then be counted twice.
 

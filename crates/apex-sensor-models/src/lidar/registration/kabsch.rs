@@ -76,11 +76,18 @@ fn align_kabsch_points(
     let mean_src = (0..n).map(&src).sum::<Vector3<f64>>() / nf;
     let mean_dst = (0..n).map(&dst).sum::<Vector3<f64>>() / nf;
 
-    let cov: Matrix3<f64> = (0..n)
-        .map(|index| (src(index) - mean_src) * (dst(index) - mean_dst).transpose())
-        .fold(Matrix3::zeros(), |acc, m| acc + m);
+    let mut cov = Matrix3::<f64>::zeros();
+    let mut var_src = 0.0_f64;
+    for index in 0..n {
+        let ds = src(index) - mean_src;
+        let dd = dst(index) - mean_dst;
+        cov += ds * dd.transpose();
+        if estimate_scale {
+            var_src += ds.norm_squared();
+        }
+    }
     let (r, singular_values) = rotation_and_singular_values_from_cross_covariance(&cov)?;
-    let rank_tolerance = nf * f64::EPSILON;
+    let rank_tolerance = singular_values[0].max(1.0) * nf * f64::EPSILON;
     let rank = singular_values
         .iter()
         .filter(|value| **value > rank_tolerance)
@@ -90,15 +97,11 @@ fn align_kabsch_points(
     }
 
     let scale = if estimate_scale {
-        let var_src: f64 = (0..n)
-            .map(|index| (src(index) - mean_src).norm_squared())
-            .sum();
         if var_src / nf <= f64::EPSILON {
             return Err(LidarError::Degenerate);
         }
-        let num: f64 = (0..n)
-            .map(|index| (r * (src(index) - mean_src)).dot(&(dst(index) - mean_dst)))
-            .sum();
+        // Σ (R·dsᵢ)·ddᵢ = tr(R · Σ dsᵢ·ddᵢᵀ) = tr(R · cov)
+        let num = (r * cov).trace();
         num / var_src
     } else {
         1.0

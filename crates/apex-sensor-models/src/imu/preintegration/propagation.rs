@@ -36,10 +36,14 @@ impl ImuPreintegration {
             return 0;
         }
 
+        let r_bs = imu_params.rotation_body_from_sensor();
+
         for i in 0..(n - 1) {
-            let mut omega_s_0 = measurements[i].measurement.gyroscopes;
+            let raw_omega_0 = measurements[i].measurement.gyroscopes;
+            let raw_acc_0 = measurements[i].measurement.accelerometers;
+            let mut omega_s_0 = raw_omega_0;
             let mut omega_s_1 = measurements[i + 1].measurement.gyroscopes;
-            let mut acc_s_0 = measurements[i].measurement.accelerometers;
+            let mut acc_s_0 = raw_acc_0;
             let mut acc_s_1 = measurements[i + 1].measurement.accelerometers;
 
             let t0_meas = measurements[i].timestamp;
@@ -55,11 +59,11 @@ impl ImuPreintegration {
                 if interval > 1e-12 {
                     let r = (t_start - t0_meas) / interval;
                     if r > 0.0 {
-                        omega_s_0 = (1.0 - r) * omega_s_0 + r * omega_s_1;
-                        acc_s_0 = (1.0 - r) * acc_s_0 + r * acc_s_1;
+                        omega_s_0 = (1.0 - r) * raw_omega_0 + r * omega_s_1;
+                        acc_s_0 = (1.0 - r) * raw_acc_0 + r * acc_s_1;
                     }
                 }
-                time = t_start;
+                time = if t0_meas > t_start { t0_meas } else { t_start };
             }
 
             let next_time = t1_meas;
@@ -67,8 +71,8 @@ impl ImuPreintegration {
                 let interval = next_time - t0_meas;
                 if interval > 1e-12 {
                     let r = (t_end - t0_meas) / interval;
-                    omega_s_1 = (1.0 - r) * omega_s_0 + r * omega_s_1;
-                    acc_s_1 = (1.0 - r) * acc_s_0 + r * acc_s_1;
+                    omega_s_1 = (1.0 - r) * raw_omega_0 + r * omega_s_1;
+                    acc_s_1 = (1.0 - r) * raw_acc_0 + r * acc_s_1;
                 }
                 t_end - time
             } else {
@@ -80,7 +84,6 @@ impl ImuPreintegration {
                 continue;
             }
 
-            let r_bs = imu_params.rotation_body_from_sensor();
             let omega_true = r_bs * (0.5 * (omega_s_0 + omega_s_1) - b_g);
             let acc_true = r_bs * (0.5 * (acc_s_0 + acc_s_1) - b_a).component_div(&imu_params.s_a);
 

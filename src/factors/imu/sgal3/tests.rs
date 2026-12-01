@@ -541,3 +541,10 @@ fn combined_imu_factor_whitened_residual_covariance_is_identity_under_large_rota
         "whitened sgal3::CombinedImuFactor covariance deviated from I_15 (max |Cov - I| = {max_err:.4})"
     );
 }
+
+#[test]
+fn sgal3_imu_factors_whiten_internally() {
+    let (preint, _, _, _) = scenario();
+    assert!(ImuFactor::new(preint.clone()).whitens_internally());
+    assert!(CombinedImuFactor::new(preint).whitens_internally());
+}

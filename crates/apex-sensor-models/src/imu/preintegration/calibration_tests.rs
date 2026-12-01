@@ -277,7 +277,7 @@ fn preintegration_calibration_jacobians_match_repreintegration() {
         measurements
             .iter()
             .map(|m| {
-                let mut m2 = m.clone();
+                let mut m2 = *m;
                 m2.measurement.accelerometers += Vector3::new(0.8 * d, -0.5 * d, 0.4 * d);
                 m2
             })

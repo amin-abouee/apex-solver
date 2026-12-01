@@ -138,13 +138,21 @@ pub fn relative_translation_rmse(
     rotation: &nalgebra::UnitQuaternion<f64>,
     delta: f64,
 ) -> Option<f64> {
-    if truth.len() != times.len() || estimate.len() != times.len() {
+    if truth.len() != times.len()
+        || estimate.len() != times.len()
+        || !delta.is_finite()
+        || delta <= 0.0
+    {
         return None;
     }
     let mut squared = 0.0;
     let mut pairs = 0usize;
+    let mut j = 0usize;
     for (i, &start) in times.iter().enumerate() {
-        let j = times.partition_point(|&t| t < start + delta);
+        let target = start + delta;
+        while j < times.len() && times[j] < target {
+            j += 1;
+        }
         let (Some(truth_j), Some(estimate_j)) = (truth.get(j), estimate.get(j)) else {
             break;
         };
@@ -260,5 +268,8 @@ mod tests {
         assert!(drift.is_some_and(|e| (e - 0.01).abs() < 1e-9), "{drift:?}");
         assert!(relative_translation_rmse(&times, &truth, &exact, &rotation, 100.0).is_none());
         assert!(relative_translation_rmse(&times[1..], &truth, &exact, &rotation, 1.0).is_none());
+        assert!(relative_translation_rmse(&times, &truth, &exact, &rotation, 0.0).is_none());
+        assert!(relative_translation_rmse(&times, &truth, &exact, &rotation, -1.0).is_none());
+        assert!(relative_translation_rmse(&times, &truth, &exact, &rotation, f64::NAN).is_none());
     }
 }

@@ -53,16 +53,15 @@ use crate::factors::imu::ImuPreintegration;
 use crate::factors::imu::SpeedAndBiasExt;
 use crate::factors::imu::common::{split_bias, write_jacobian};
 
-/// Default standard deviation on the inter-keyframe time constraint [s].
+/// Default standard deviation on the inter-keyframe time constraint \[s\].
 ///
 /// 100 µs is the scale of timestamp jitter on a synchronized IMU. Loosen it
 /// when the interval itself is being estimated.
 pub const DEFAULT_TIME_SIGMA: f64 = 1.0e-4;
 
-/// One evaluation of the interval, in `SGal3` tangent space `[ρ, ν, θ, s]`.
-struct Interval {
-    /// Unweighted 10D residual.
-    residual: SVector<f64, 10>,
+/// Tangent derivatives of one interval evaluation, in `SGal3` tangent space
+/// `[ρ, ν, θ, s]`.
+struct IntervalJacobians {
     /// `∂r/∂state_i`.
     d_state_i: Matrix10,
     /// `∂r/∂state_j`.
@@ -71,7 +70,8 @@ struct Interval {
     d_bias: SMatrix<f64, 10, 6>,
 }
 
-/// Evaluate the interval residual and its `SGal3`-tangent derivatives.
+/// Evaluate the interval residual and (when `compute_jacobian` is `true`) its
+/// `SGal3`-tangent derivatives.
 ///
 /// Identical in shape to the SE_2(3) case, with the gravity-corrected state
 /// keeping `state_i`'s own time coordinate so the time row stays informative.
@@ -81,54 +81,14 @@ fn evaluate(
     state_j: &SGal3,
     b_g: Vector3<f64>,
     b_a: Vector3<f64>,
-) -> Interval {
+    compute_jacobian: bool,
+) -> (SVector<f64, 10>, Option<IntervalJacobians>) {
     let dt = preint.delta_t();
     let gravity = Vector3::new(0.0, 0.0, preint.imu_params().g);
     let v_i = state_i.velocity();
     let v_gc = v_i - gravity * dt;
     let delta_s = state_j.time() - state_i.time();
 
-    // `gc_i_uncorrected` folds gravity into state_i's own translation/
-    // velocity so the comparison against the preintegrated delta is a plain
-    // right-minus (see the SE_2(3) sibling). On `SGal3`, `compose`'s `s·v`
-    // coupling is real: composing `gc_i.inverse()` (time = state_i.time(), so
-    // its own velocity `v_gc` is nonzero) against `state_j` (time =
-    // state_j.time(), generally ≠ state_i.time()) would pick up a spurious
-    // `v_gc·Δs` term on top of the standard kinematic prediction, where
-    // `Δs = state_j.time() - state_i.time()`.
-    //
-    // `correction` (translation `-v_gc·Δs`, everything else identity) cancels
-    // it exactly — composed on the *left*, unrotated, it shifts
-    // `gc_i_uncorrected`'s translation by `-v_gc·Δs` with no `R_i` factor,
-    // matching the sign of the artifact. Left composition also keeps
-    // `correction`'s own rotation at `I`, which is what makes its Jacobian
-    // w.r.t. `state_i`/`state_j` a plain (unrotated) vector derivative below,
-    // instead of needing a hand-derived raw-to-tangent conversion through
-    // `R_i` (an earlier version of this fix got exactly that conversion
-    // wrong: it forgot `gc_i`'s own time coordinate shifts at the same time
-    // as its translation under a `state_i` time-DOF perturbation, so `R_i^T`
-    // alone wasn't the right map — using `compose`'s own Jacobian convention
-    // here instead sidesteps re-deriving it by hand).
-    //
-    // The time row is untouched: composing `gc_i` (time = state_i.time())
-    // with `state_j` (time = state_j.time()) still gives
-    // `state_j.time() - state_i.time()`, compared against `delta_sgal3()`'s
-    // `Δt`.
-    //
-    // `gc_i_uncorrected` is itself built as `state_i.compose(&flow)` rather
-    // than a raw `SGal3::new` with a hand-added translation/velocity offset.
-    // The two give numerically identical results (verified), but only the
-    // composition form has a Jacobian obtainable from `compose`'s own
-    // machinery: `state_i`'s own `s`-tangent shifts its raw translation by
-    // `v_i·δs` (the same real `SGal3` time coupling this file works around
-    // above, now in the *variable's* own manifold structure) *while its own
-    // time also shifts by `δs`* — with `flow`'s velocity component (`-g·Δt`,
-    // large relative to the orbital scale here) nonzero, those two
-    // simultaneous shifts interact through `right_minus`'s nonlinear log map
-    // in a way a hand-derived "raw shift, converted by `R_i^T`" formula does
-    // not capture (an earlier version of this fix got exactly that wrong).
-    // `flow` has rotation `I` and time `0`, so its own dependence on
-    // `state_i` (through `R_i`, `v_i`) needs no such conversion.
     let r_i = state_i.rotation_matrix();
     let flow = SGal3::new(
         r_i.transpose() * (v_i * dt - 0.5 * gravity * dt * dt),
@@ -136,17 +96,45 @@ fn evaluate(
         UnitQuaternion::identity(),
         0.0,
     );
-    let mut jac_state_i_direct = Matrix10::zeros();
-    let mut jac_flow = Matrix10::zeros();
-    let gc_i_uncorrected =
-        state_i.compose(&flow, Some(&mut jac_state_i_direct), Some(&mut jac_flow));
-
     let correction_element = SGal3::new(
         -v_gc * delta_s,
         Vector3::zeros(),
         UnitQuaternion::identity(),
         0.0,
     );
+
+    let reference = preint.speed_and_biases_ref();
+    let db_g = b_g - reference.gyro_bias();
+    let db_a = b_a - reference.accel_bias();
+    // Map frame-t0 bias derivatives into `delta_q`'s right-tangent frame via
+    // `ΔRᵀ`, matching `SGal3::right_plus` (which multiplies translation and
+    // velocity tangent increments by `ΔR`).
+    let rt = preint.delta_q().inverse().to_rotation_matrix().into_inner();
+    let dtheta_dbg = preint.dtheta_db_g();
+
+    if !compute_jacobian {
+        let gc_i_uncorrected = state_i.compose(&flow, None, None);
+        let gc_i = correction_element.compose(&gc_i_uncorrected, None, None);
+        let predicted = gc_i.inverse(None).compose(state_j, None, None);
+        let correction = SGal3Tangent::new(
+            rt * (preint.dp_db_g() * db_g - preint.dp_db_a() * db_a),
+            rt * (preint.dv_db_g() * db_g - preint.dv_db_a() * db_a),
+            dtheta_dbg * db_g,
+            0.0,
+        );
+        let delta = preint.delta_sgal3().right_plus(&correction, None, None);
+        let tangent = predicted.right_minus(&delta, None, None);
+        return (
+            SVector::<f64, 10>::from_column_slice(tangent.as_slice()),
+            None,
+        );
+    }
+
+    let mut jac_state_i_direct = Matrix10::zeros();
+    let mut jac_flow = Matrix10::zeros();
+    let gc_i_uncorrected =
+        state_i.compose(&flow, Some(&mut jac_state_i_direct), Some(&mut jac_flow));
+
     let mut jac_correction = Matrix10::zeros();
     let mut jac_gc_uncorrected = Matrix10::zeros();
     let gc_i = correction_element.compose(
@@ -157,18 +145,10 @@ fn evaluate(
     let gc_i_inv = gc_i.inverse(None);
     let predicted = gc_i_inv.compose(state_j, None, None);
 
-    let reference = preint.speed_and_biases_ref();
-    let db_g = b_g - reference.gyro_bias();
-    let db_a = b_a - reference.accel_bias();
-    // Map frame-t0 bias derivatives into `delta_q`'s right-tangent frame via
-    // `ΔRᵀ`, matching `SGal3::right_plus` (which multiplies translation and
-    // velocity tangent increments by `ΔR`).
-    let rt = preint.delta_q().inverse().to_rotation_matrix().into_inner();
     let dp_dbg_local = rt * preint.dp_db_g();
     let dp_dba_local = -(rt * preint.dp_db_a());
     let dv_dbg_local = rt * preint.dv_db_g();
     let dv_dba_local = -(rt * preint.dv_db_a());
-    let dtheta_dbg = preint.dtheta_db_g();
 
     let correction = SGal3Tangent::new(
         dp_dbg_local * db_g + dp_dba_local * db_a,
@@ -190,13 +170,7 @@ fn evaluate(
 
     // `flow`'s translation/velocity are `R_i^T·(v_i·Δt − ½g·Δt²)` and
     // `-R_i^T·g·Δt` — plain vector formulas in `state_i`'s raw `R_i`, `v_i`,
-    // with `flow`'s own rotation fixed at `I` (no further rotation
-    // conversion needed for *its* tangent, same reasoning as
-    // `correction_element` below). `state_i`'s raw `v_i` shifts by `R_i·δν_i`
-    // under its own ν-tangent (the `R_i`/`R_i^T` cancel, leaving `Δt·I`); its
-    // raw `R_i` shifts by `R_i·Exp(δθ_i)` under its own θ-tangent, giving the
-    // standard `skew(R_i^T·X)` derivative of `R_i^T·X` for each of `flow`'s
-    // two vector fields.
+    // with `flow`'s own rotation fixed at `I`.
     let mut d_flow_d_state_i = Matrix10::zeros();
     d_flow_d_state_i
         .fixed_view_mut::<3, 3>(0, 3)
@@ -209,15 +183,6 @@ fn evaluate(
         .copy_from(&skew(&flow.velocity()));
     let d_gc_uncorrected_d_state_i = jac_state_i_direct + jac_flow * d_flow_d_state_i;
 
-    // `correction_element`'s translation is `-v_gc·(s_j - s_i)`, a plain
-    // vector formula in the *raw* (v_i, s_i, s_j), with `correction_element`'s
-    // own rotation fixed at `I` — so unlike `gc_i`/`flow`, no rotation
-    // conversion is needed between a raw-parameter shift and its own
-    // tangent-ρ. `state_i`'s raw `v_i` shifts by `R_i·δν_i` under its own
-    // ν-tangent, and its raw `s_i` shifts by `δs_i` directly under its own
-    // s-tangent (ordinary `SGal3` manifold coupling, independent of this
-    // fix); `state_j`'s raw `s_j` shifts by `δs_j` directly under its own
-    // s-tangent.
     let mut d_correction_d_state_i = Matrix10::zeros();
     d_correction_d_state_i
         .fixed_view_mut::<3, 3>(0, 3)
@@ -254,15 +219,17 @@ fn evaluate(
         .fixed_view_mut::<3, 3>(3, 3)
         .copy_from(&dv_dba_local);
 
-    Interval {
-        residual: SVector::<f64, 10>::from_column_slice(tangent.as_slice()),
-        d_state_i: d_r_d_predicted * d_predicted_d_gc * d_gc_d_state_i,
-        // `state_j` enters both directly (as `compose`'s right operand, the
-        // existing `d_r_d_predicted` term) and indirectly through `gc_i`'s
-        // new dependency on `state_j.time()`.
-        d_state_j: d_r_d_predicted + d_r_d_predicted * d_predicted_d_gc * d_gc_d_state_j,
-        d_bias: d_r_d_delta * d_delta_d_correction * d_correction_d_bias,
-    }
+    (
+        SVector::<f64, 10>::from_column_slice(tangent.as_slice()),
+        Some(IntervalJacobians {
+            d_state_i: d_r_d_predicted * d_predicted_d_gc * d_gc_d_state_i,
+            // `state_j` enters both directly (as `compose`'s right operand, the
+            // existing `d_r_d_predicted` term) and indirectly through `gc_i`'s
+            // new dependency on `state_j.time()`.
+            d_state_j: d_r_d_predicted + d_r_d_predicted * d_predicted_d_gc * d_gc_d_state_j,
+            d_bias: d_r_d_delta * d_delta_d_correction * d_correction_d_bias,
+        }),
+    )
 }
 
 /// Reorder an `SGal3` tangent `[ρ, ν, θ, s]` into the crate's kinematic row
@@ -345,32 +312,35 @@ impl Factor for ImuFactor {
         let state_j = SGal3::from_param_slice(params[1]);
         let (b_g, b_a) = split_bias(params[2]);
 
-        let interval = evaluate(preint, &state_i, &state_j, b_g, b_a);
+        let (interval_residual, interval_jac) =
+            evaluate(preint, &state_i, &state_j, b_g, b_a, jacobian.is_some());
         let rows = kinematic_to_t0(preint) * kinematic_rows();
         let sqrt_info = preint.kinematic_square_root_information();
         let w_time = 1.0 / self.time_sigma;
 
         let mut out = SVector::<f64, 10>::zeros();
         out.fixed_rows_mut::<9>(0)
-            .copy_from(&(sqrt_info * (rows * interval.residual)));
-        out[9] = w_time * interval.residual[9];
+            .copy_from(&(sqrt_info * (rows * interval_residual)));
+        out[9] = w_time * interval_residual[9];
         residual.copy_from_slice(out.as_slice());
 
-        let Some(mut jac) = jacobian else { return };
+        let (Some(mut jac), Some(j)) = (jacobian, interval_jac) else {
+            return;
+        };
 
         let mut full = SMatrix::<f64, 10, 26>::zeros();
         full.fixed_view_mut::<9, 10>(0, 0)
-            .copy_from(&(sqrt_info * (rows * interval.d_state_i)));
+            .copy_from(&(sqrt_info * (rows * j.d_state_i)));
         full.fixed_view_mut::<9, 10>(0, 10)
-            .copy_from(&(sqrt_info * (rows * interval.d_state_j)));
+            .copy_from(&(sqrt_info * (rows * j.d_state_j)));
         full.fixed_view_mut::<9, 6>(0, 20)
-            .copy_from(&(sqrt_info * (rows * interval.d_bias)));
+            .copy_from(&(sqrt_info * (rows * j.d_bias)));
         full.fixed_view_mut::<1, 10>(9, 0)
-            .copy_from(&(interval.d_state_i.row(9) * w_time));
+            .copy_from(&(j.d_state_i.row(9) * w_time));
         full.fixed_view_mut::<1, 10>(9, 10)
-            .copy_from(&(interval.d_state_j.row(9) * w_time));
+            .copy_from(&(j.d_state_j.row(9) * w_time));
         full.fixed_view_mut::<1, 6>(9, 20)
-            .copy_from(&(interval.d_bias.row(9) * w_time));
+            .copy_from(&(j.d_bias.row(9) * w_time));
 
         write_jacobian(&full, &mut jac);
     }
@@ -381,6 +351,10 @@ impl Factor for ImuFactor {
 
     fn jacobian_shape(&self) -> (usize, usize) {
         (10, 26)
+    }
+
+    fn whitens_internally(&self) -> bool {
+        true
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
@@ -453,35 +427,38 @@ impl Factor for CombinedImuFactor {
         let state_j = SGal3::from_param_slice(params[2]);
         let (b_g_j, b_a_j) = split_bias(params[3]);
 
-        let interval = evaluate(preint, &state_i, &state_j, b_g_i, b_a_i);
+        let (interval_residual, interval_jac) =
+            evaluate(preint, &state_i, &state_j, b_g_i, b_a_i, jacobian.is_some());
         let rows = kinematic_to_t0(preint) * kinematic_rows();
         let sqrt_info = preint.square_root_information();
         let w_time = 1.0 / self.time_sigma;
 
         let mut raw = SVector::<f64, 15>::zeros();
         raw.fixed_rows_mut::<9>(0)
-            .copy_from(&(rows * interval.residual));
+            .copy_from(&(rows * interval_residual));
         raw.fixed_rows_mut::<3>(9).copy_from(&(b_g_j - b_g_i));
         raw.fixed_rows_mut::<3>(12).copy_from(&(b_a_j - b_a_i));
 
         let mut out = SVector::<f64, 16>::zeros();
         out.fixed_rows_mut::<15>(0).copy_from(&(sqrt_info * raw));
-        out[15] = w_time * interval.residual[9];
+        out[15] = w_time * interval_residual[9];
         residual.copy_from_slice(out.as_slice());
 
-        let Some(mut jac) = jacobian else { return };
+        let (Some(mut jac), Some(j)) = (jacobian, interval_jac) else {
+            return;
+        };
 
         let identity = Matrix3::identity();
         let mut raw_jac = SMatrix::<f64, 15, 32>::zeros();
         raw_jac
             .fixed_view_mut::<9, 10>(0, 0)
-            .copy_from(&(rows * interval.d_state_i));
+            .copy_from(&(rows * j.d_state_i));
         raw_jac
             .fixed_view_mut::<9, 6>(0, 10)
-            .copy_from(&(rows * interval.d_bias));
+            .copy_from(&(rows * j.d_bias));
         raw_jac
             .fixed_view_mut::<9, 10>(0, 16)
-            .copy_from(&(rows * interval.d_state_j));
+            .copy_from(&(rows * j.d_state_j));
         raw_jac
             .fixed_view_mut::<3, 3>(9, 10)
             .copy_from(&(-identity));
@@ -495,11 +472,11 @@ impl Factor for CombinedImuFactor {
         full.fixed_view_mut::<15, 32>(0, 0)
             .copy_from(&(sqrt_info * raw_jac));
         full.fixed_view_mut::<1, 10>(15, 0)
-            .copy_from(&(interval.d_state_i.row(9) * w_time));
+            .copy_from(&(j.d_state_i.row(9) * w_time));
         full.fixed_view_mut::<1, 6>(15, 10)
-            .copy_from(&(interval.d_bias.row(9) * w_time));
+            .copy_from(&(j.d_bias.row(9) * w_time));
         full.fixed_view_mut::<1, 10>(15, 16)
-            .copy_from(&(interval.d_state_j.row(9) * w_time));
+            .copy_from(&(j.d_state_j.row(9) * w_time));
 
         write_jacobian(&full, &mut jac);
     }
@@ -510,6 +487,10 @@ impl Factor for CombinedImuFactor {
 
     fn jacobian_shape(&self) -> (usize, usize) {
         (16, 32)
+    }
+
+    fn whitens_internally(&self) -> bool {
+        true
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {

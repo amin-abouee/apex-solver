@@ -639,7 +639,7 @@ fn preintegration_calibration_jacobians_match_repreintegration() {
         measurements
             .iter()
             .map(|m| {
-                let mut m2 = m.clone();
+                let mut m2 = *m;
                 m2.measurement.accelerometers += Vector3::new(0.8 * d, -0.5 * d, 0.4 * d);
                 m2
             })
@@ -903,4 +903,47 @@ fn combined_imu_factor_whitened_residual_covariance_is_identity_under_large_rota
         max_err < 0.05,
         "whitened CombinedImuFactor covariance deviated from I_15 (max |Cov - I| = {max_err:.4})"
     );
+}
+
+#[test]
+fn se23_imu_factors_whiten_internally_and_reject_external_noise()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::core::noise::NoiseModel;
+    use crate::core::problem::Problem;
+    use crate::factors::imu::se23::{
+        CalibratedCombinedImuFactor, GravityFrameImuFactor, ScaleGravityImuFactor,
+    };
+    use crate::{JacobianMode, ManifoldType};
+
+    let (preint, _, _) = scenario();
+    let imu = ImuFactor::new(preint.clone());
+    let combined = CombinedImuFactor::new(preint.clone());
+    let calibrated = CalibratedCombinedImuFactor::new(preint.clone());
+    let gravity = GravityFrameImuFactor::new(CombinedImuFactor::new(preint.clone()));
+    let scale_gravity = ScaleGravityImuFactor::new(CombinedImuFactor::new(preint));
+
+    assert!(imu.whitens_internally());
+    assert!(combined.whitens_internally());
+    assert!(calibrated.whitens_internally());
+    assert!(gravity.whitens_internally());
+    assert!(scale_gravity.whitens_internally());
+
+    let mut problem = Problem::new(JacobianMode::Sparse);
+    let s0 = problem.add_variable(
+        ManifoldType::SE23,
+        DVector::from_column_slice(SE23::identity().as_param_slice()),
+    );
+    let b0 = problem.add_variable(ManifoldType::RN, DVector::zeros(6));
+    let s1 = problem.add_variable(
+        ManifoldType::SE23,
+        DVector::from_column_slice(SE23::identity().as_param_slice()),
+    );
+    let b1 = problem.add_variable(ManifoldType::RN, DVector::zeros(6));
+    let noise = NoiseModel::from_sigmas(&[1.0; 15])?;
+    assert!(
+        problem
+            .add_residual_block_with_noise(&[s0, b0, s1, b1], Box::new(combined), None, noise)
+            .is_err()
+    );
+    Ok(())
 }

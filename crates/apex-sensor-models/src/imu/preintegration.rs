@@ -108,12 +108,11 @@ pub struct ImuPreintegration {
     cross_gt: Matrix3<f64>,
     dv_dgt: Matrix3<f64>,
     dp_dgt: Matrix3<f64>,
-    cross_bt: Matrix3<f64>,
-    dv_dbt: Matrix3<f64>,
-    dp_dbt: Matrix3<f64>,
     dtheta_dtm: SMatrix<f64, 3, 2>,
     dv_dtm: SMatrix<f64, 3, 2>,
     dp_dtm: SMatrix<f64, 3, 2>,
+    /// `(w_start, a_start, temp_start)` at `t0`, preserved across `append`.
+    start_boundary: Option<(Vector3<f64>, Vector3<f64>, f64)>,
 
     // 4-component covariance decomposition (OKVIS dPdsigma_)
     dp_dsigma: [SMatrix<f64, 15, 15>; 4],
@@ -314,12 +313,10 @@ impl ImuPreintegration {
             cross_gt: Matrix3::zeros(),
             dv_dgt: Matrix3::zeros(),
             dp_dgt: Matrix3::zeros(),
-            cross_bt: Matrix3::zeros(),
-            dv_dbt: Matrix3::zeros(),
-            dp_dbt: Matrix3::zeros(),
             dtheta_dtm: SMatrix::zeros(),
             dv_dtm: SMatrix::zeros(),
             dp_dtm: SMatrix::zeros(),
+            start_boundary: None,
             dp_dsigma: [SMatrix::zeros(); 4],
             p_delta: SMatrix::zeros(),
             square_root_information: SMatrix::zeros(),
@@ -354,15 +351,13 @@ impl ImuPreintegration {
         self.cross_gt = Matrix3::zeros();
         self.dv_dgt = Matrix3::zeros();
         self.dp_dgt = Matrix3::zeros();
-        self.cross_bt = Matrix3::zeros();
-        self.dv_dbt = Matrix3::zeros();
-        self.dp_dbt = Matrix3::zeros();
         self.dtheta_dtm = SMatrix::zeros();
         self.dv_dtm = SMatrix::zeros();
         self.dp_dtm = SMatrix::zeros();
+        self.start_boundary = None;
         self.dp_dsigma = [SMatrix::zeros(); 4];
         self.speed_and_biases_ref = *speed_and_biases;
-        self.integrate_from(0, speed_and_biases)
+        self.integrate_from(0, self.t0, speed_and_biases)
     }
 
     /// Append new measurements and extend to `t1_new` without resetting.
@@ -372,29 +367,46 @@ impl ImuPreintegration {
         t1_new: f64,
         speed_and_biases: &SpeedAndBias,
     ) -> usize {
-        let start_idx = self.measurements.len();
-        let appended: Vec<ImuMeasurement> = new_measurements
+        let prev_t1 = self.t1;
+        let last_ts = self
+            .measurements
+            .last()
+            .map_or(f64::NEG_INFINITY, |m| m.timestamp);
+        if new_measurements
             .iter()
-            .filter(|m| m.timestamp > self.t1 + 1e-12)
-            .cloned()
-            .collect();
-        if !appended.is_empty() {
-            let mut updated = self.measurements.to_vec();
-            updated.extend(appended);
+            .any(|m| m.timestamp > last_ts + 1e-12)
+        {
+            let mut updated = Vec::with_capacity(self.measurements.len() + new_measurements.len());
+            updated.extend_from_slice(&self.measurements);
+            updated.extend(
+                new_measurements
+                    .iter()
+                    .copied()
+                    .filter(|m| m.timestamp > last_ts + 1e-12),
+            );
             self.measurements = updated.into();
         }
         self.t1 = t1_new;
-        if start_idx > 0 {
-            self.integrate_from(start_idx - 1, speed_and_biases)
-        } else {
-            0
+        if t1_new <= prev_t1 || self.measurements.len() < 2 {
+            return 0;
         }
+        let start_idx = self
+            .measurements
+            .partition_point(|m| m.timestamp <= prev_t1)
+            .saturating_sub(1);
+        self.integrate_from(start_idx, prev_t1, speed_and_biases)
     }
 
-    /// Core integration loop starting from measurement-pair index `start_idx`.
+    /// Core integration loop starting from measurement-pair index `start_idx`
+    /// at interval start `window_start`.
     ///
     /// Formulas match `ImuError::redoPreintegration` in OKVIS2-X.
-    fn integrate_from(&mut self, start_idx: usize, speed_and_biases: &SpeedAndBias) -> usize {
+    fn integrate_from(
+        &mut self,
+        start_idx: usize,
+        window_start: f64,
+        speed_and_biases: &SpeedAndBias,
+    ) -> usize {
         let b_g = speed_and_biases.gyro_bias();
         let b_a = speed_and_biases.accel_bias();
 
@@ -402,6 +414,10 @@ impl ImuPreintegration {
         let sigma_a_c = self.imu_params.sigma_a_c;
         let g_max = self.imu_params.g_max;
         let a_max = self.imu_params.a_max;
+        let r_bs = self.imu_params.rotation_body_from_sensor();
+        let s_a = self.imu_params.s_a;
+        let acc_to_body =
+            r_bs * Matrix3::from_diagonal(&Vector3::new(1.0 / s_a.x, 1.0 / s_a.y, 1.0 / s_a.z));
 
         let n = self.measurements.len();
         if n < 2 {
@@ -410,33 +426,32 @@ impl ImuPreintegration {
 
         let mut num_steps = 0;
         let mut has_started = false;
-        let mut time = self.t0;
-        let mut w_start = Vector3::zeros();
-        let mut a_start = Vector3::zeros();
+        let mut time = window_start;
         let mut w_end = Vector3::zeros();
         let mut a_end = Vector3::zeros();
-        let mut temp_start = 0.0_f64;
         let mut temp_end = 0.0_f64;
 
         for i in start_idx..(n - 1) {
-            let orig_acc_0 = self.measurements[i].measurement.accelerometers;
+            let raw_omega_0 = self.measurements[i].measurement.gyroscopes;
+            let raw_acc_0 = self.measurements[i].measurement.accelerometers;
             let orig_acc_1 = self.measurements[i + 1].measurement.accelerometers;
-            let mut omega_s_0 = self.measurements[i].measurement.gyroscopes;
+            let mut omega_s_0 = raw_omega_0;
             let mut omega_s_1 = self.measurements[i + 1].measurement.gyroscopes;
-            let mut acc_s_0 = orig_acc_0;
+            let mut acc_s_0 = raw_acc_0;
             let mut acc_s_1 = orig_acc_1;
-            let (mut temp_0, mut temp_1) = match &self.temperatures {
+            let (raw_temp_0, mut temp_1) = match &self.temperatures {
                 Some(temps) => (
                     temps.get(i).copied().unwrap_or(0.0),
                     temps.get(i + 1).copied().unwrap_or(0.0),
                 ),
                 None => (0.0, 0.0),
             };
+            let mut temp_0 = raw_temp_0;
 
             let t0_meas = self.measurements[i].timestamp;
             let t1_meas = self.measurements[i + 1].timestamp;
 
-            if t1_meas <= self.t0 {
+            if t1_meas <= window_start {
                 continue;
             }
 
@@ -444,26 +459,30 @@ impl ImuPreintegration {
             if !has_started {
                 let interval = t1_meas - t0_meas;
                 if interval > 1e-12 {
-                    let r = (self.t0 - t0_meas) / interval;
+                    let r = (window_start - t0_meas) / interval;
                     if r > 0.0 {
-                        omega_s_0 = (1.0 - r) * omega_s_0 + r * omega_s_1;
-                        acc_s_0 = (1.0 - r) * acc_s_0 + r * acc_s_1;
-                        temp_0 = (1.0 - r) * temp_0 + r * temp_1;
+                        omega_s_0 = (1.0 - r) * raw_omega_0 + r * omega_s_1;
+                        acc_s_0 = (1.0 - r) * raw_acc_0 + r * acc_s_1;
+                        temp_0 = (1.0 - r) * raw_temp_0 + r * temp_1;
                     }
                 }
-                time = if t0_meas > self.t0 { t0_meas } else { self.t0 };
+                time = if t0_meas > window_start {
+                    t0_meas
+                } else {
+                    window_start
+                };
             }
 
-            // Interpolate at end boundary
+            // Interpolate at end boundary using the raw sample at `t0_meas`.
             let next_time = t1_meas;
             let end = self.t1;
             let dt = if next_time > end {
                 let interval = next_time - t0_meas;
                 if interval > 1e-12 {
                     let r = (end - t0_meas) / interval;
-                    omega_s_1 = (1.0 - r) * omega_s_0 + r * omega_s_1;
-                    acc_s_1 = (1.0 - r) * acc_s_0 + r * acc_s_1;
-                    temp_1 = (1.0 - r) * temp_0 + r * temp_1;
+                    omega_s_1 = (1.0 - r) * raw_omega_0 + r * omega_s_1;
+                    acc_s_1 = (1.0 - r) * raw_acc_0 + r * acc_s_1;
+                    temp_1 = (1.0 - r) * raw_temp_0 + r * temp_1;
                 }
                 end - time
             } else {
@@ -494,7 +513,6 @@ impl ImuPreintegration {
                 1.0_f64
             };
 
-            let r_bs = self.imu_params.rotation_body_from_sensor();
             let calib = self.calib_ref;
             let eval_omega = |w_raw: &Vector3<f64>, t_rel: f64| -> Vector3<f64> {
                 r_bs * ((Matrix3::identity() + calib.gyro_matrix) * w_raw
@@ -505,13 +523,15 @@ impl ImuPreintegration {
                 let delta = calib.accel_scale.component_mul(a_raw)
                     + sym_cross(&calib.accel_cross, a_raw)
                     + calib.accel_align.cross(a_raw);
-                r_bs * (a_raw + delta - b_a).component_div(&self.imu_params.s_a)
+                r_bs * (a_raw + delta - b_a).component_div(&s_a)
             };
 
             if !has_started {
-                w_start = eval_omega(&omega_s_0, temp_0);
-                a_start = eval_acc(&acc_s_0);
-                temp_start = temp_0;
+                let w0 = eval_omega(&omega_s_0, temp_0);
+                let a0 = eval_acc(&acc_s_0);
+                if self.start_boundary.is_none() {
+                    self.start_boundary = Some((w0, a0, temp_0));
+                }
                 has_started = true;
             }
             w_end = eval_omega(&omega_s_1, temp_1);
@@ -619,13 +639,6 @@ impl ImuPreintegration {
                     *cross_state = new_c;
                 };
 
-            let acc_to_body = r_bs
-                * Matrix3::from_diagonal(&Vector3::new(
-                    1.0 / self.imu_params.s_a.x,
-                    1.0 / self.imu_params.s_a.y,
-                    1.0 / self.imu_params.s_a.z,
-                ));
-
             let da_dsa = acc_to_body * Matrix3::from_diagonal(&acc_meas);
             let dv_dsa_old = self.dv_dsa;
             self.dp_dsa += dv_dsa_old * dt + 0.5 * c_mid * da_dsa * dt * dt;
@@ -652,7 +665,7 @@ impl ImuPreintegration {
             // Time offset column 1 (`dt_acc_gyro`): sample derivative of raw accel.
             let sample_span = t1_meas - t0_meas;
             if sample_span > 1e-12 {
-                let raw_adot = (orig_acc_1 - orig_acc_0) / sample_span;
+                let raw_adot = (orig_acc_1 - raw_acc_0) / sample_span;
                 let delta_adot = calib.accel_scale.component_mul(&raw_adot)
                     + sym_cross(&calib.accel_cross, &raw_adot)
                     + calib.accel_align.cross(&raw_adot);
@@ -733,8 +746,10 @@ impl ImuPreintegration {
         // Camera-to-IMU clock shift (`dt_cam_imu`, col 0 of `d*_dtm`) shifts
         // both integration boundaries by `d_tm0`: `w_start, a_start` leave the
         // front and `w_end, a_end` enter the back (`preintegration.hpp:94-96`).
-        if num_steps > 0 {
-            self.delta_temp += temp_end - temp_start;
+        if num_steps > 0
+            && let Some((w_start, a_start, temp_start)) = self.start_boundary
+        {
+            self.delta_temp = temp_end - temp_start;
             let dt_total = self.t1 - self.t0;
             let r_t = self.delta_q.inverse().to_rotation_matrix().into_inner();
             let rot = self.delta_q.to_rotation_matrix().into_inner();

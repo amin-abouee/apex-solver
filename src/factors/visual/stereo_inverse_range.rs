@@ -53,7 +53,7 @@ use apex_manifolds::capability::RigidPose;
 use apex_manifolds::se3::SE3;
 use apex_sensor_models::camera::CameraModel;
 use faer::prelude::ReborrowMut;
-use nalgebra::{DMatrix, Matrix3, Vector2, Vector3};
+use nalgebra::{Matrix3, SMatrix, Vector2, Vector3};
 
 use crate::core::variable::ManifoldVariable;
 use crate::error::ErrorLogging;
@@ -68,6 +68,10 @@ use crate::factors::{Factor, FactorError, FactorResult};
 const fn moving_columns<G: RigidPose>() -> usize {
     2 * G::DOF + 13
 }
+
+/// Upper bound on [`moving_columns`] across all [`RigidPose`] implementations
+/// (`SE23::DOF == 9`).
+const MAX_MOVING_COLUMNS: usize = 31;
 
 /// Geometric columns of [`StereoInverseRangeFactor`]: two extrinsics and `ρ`.
 const STEREO_COLUMNS: usize = 13;
@@ -106,17 +110,18 @@ impl Observation {
     }
 
     /// Project `point` (camera 1) through `camera` and write the whitened
-    /// residual and the full Jacobian: `d_point` holds `∂P/∂(geometry)` in its
-    /// first `geometry` columns; the intrinsic columns follow.
-    fn write<CAM: CameraModel>(
+    /// residual and (when `jacobian` is `Some`) the full Jacobian.
+    /// `build_d_point` is invoked lazily only when `jacobian` is `Some`,
+    /// returning `∂P/∂(geometry)` in its first `geometry` columns.
+    fn write<CAM: CameraModel, const C: usize>(
         &self,
         camera: &CAM,
         point: &Vector3<f64>,
-        d_point: &DMatrix<f64>,
+        geometry: usize,
+        build_d_point: impl FnOnce() -> SMatrix<f64, 3, C>,
         residual: &mut [f64],
         jacobian: Option<faer::mat::MatMut<'_, f64>>,
     ) {
-        let geometry = d_point.ncols();
         let columns = geometry + CAM::INTRINSIC_DIM;
         let (deficit, gradient) = camera.projection_deficit(point);
         let projected = camera.project(point);
@@ -131,9 +136,13 @@ impl Observation {
             let penalty = CHEIRALITY_BASE_PENALTY + CHEIRALITY_DEPTH_SCALE * deficit.max(0.0);
             residual[0] = penalty;
             residual[1] = penalty;
-            if let Some(mut jac) = jacobian {
+            let Some(mut jac) = jacobian else {
+                return;
+            };
+            if deficit > 0.0 {
+                let d_point = build_d_point();
                 for col in 0..columns {
-                    let value = if col < geometry && deficit > 0.0 {
+                    let value = if col < geometry {
                         CHEIRALITY_DEPTH_SCALE * (gradient.transpose() * d_point.column(col))[0]
                     } else {
                         0.0
@@ -141,6 +150,8 @@ impl Observation {
                     *jac.rb_mut().get_mut(0, col) = value;
                     *jac.rb_mut().get_mut(1, col) = value;
                 }
+            } else {
+                jac.rb_mut().fill(0.0);
             }
             return;
         };
@@ -152,6 +163,7 @@ impl Observation {
         let Some(mut jac) = jacobian else {
             return;
         };
+        let d_point = build_d_point();
         let d_projection = camera.jacobian_point(point);
         for row in 0..2 {
             for col in 0..geometry {
@@ -273,34 +285,44 @@ where
         // divides by it (see the module documentation).
         let m = self.observation.host_bearing;
         let baseline = host.position() - observer.position();
-        let p_bk = r_b0 * m + p_b0 * rho;
+        let p_bk = r_b0 * m + p_bc_offset(p_b0, rho);
         let p_bi = r_i.transpose() * (r_k * p_bk + baseline * rho);
         let point = r_b1.transpose() * (p_bi - p_b1 * rho);
 
-        // Body of the host to camera 1 of the observer.
-        let a = r_b1.transpose() * r_i.transpose() * r_k;
-        let (observer_at, b0_at, b1_at) = (G::DOF, 2 * G::DOF, 2 * G::DOF + 6);
-        let mut d = DMatrix::<f64>::zeros(3, moving_columns::<G>());
-        d.fixed_view_mut::<3, 3>(0, 0).copy_from(&(a * rho));
-        d.fixed_view_mut::<3, 3>(0, 3)
-            .copy_from(&(-a * skew(&p_bk)));
-        d.fixed_view_mut::<3, 3>(0, observer_at)
-            .copy_from(&(-r_b1.transpose() * rho));
-        d.fixed_view_mut::<3, 3>(0, observer_at + 3)
-            .copy_from(&(r_b1.transpose() * skew(&p_bi)));
-        d.fixed_view_mut::<3, 3>(0, b0_at)
-            .copy_from(&(a * r_b0 * rho));
-        d.fixed_view_mut::<3, 3>(0, b0_at + 3)
-            .copy_from(&(-a * r_b0 * skew(&m)));
-        d.fixed_view_mut::<3, 3>(0, b1_at)
-            .copy_from(&(-Matrix3::identity() * rho));
-        d.fixed_view_mut::<3, 3>(0, b1_at + 3)
-            .copy_from(&skew(&point));
-        d.fixed_view_mut::<3, 1>(0, b1_at + 6)
-            .copy_from(&(r_b1.transpose() * (r_i.transpose() * (r_k * p_b0 + baseline) - p_b1)));
-
-        self.observation
-            .write(&camera, &point, &d, residual, jacobian);
+        const { assert!(2 * G::DOF + 13 <= MAX_MOVING_COLUMNS) };
+        let geometry = moving_columns::<G>();
+        self.observation.write(
+            &camera,
+            &point,
+            geometry,
+            || {
+                // Body of the host to camera 1 of the observer.
+                let a = r_b1.transpose() * r_i.transpose() * r_k;
+                let (observer_at, b0_at, b1_at) = (G::DOF, 2 * G::DOF, 2 * G::DOF + 6);
+                let mut d = SMatrix::<f64, 3, MAX_MOVING_COLUMNS>::zeros();
+                d.fixed_view_mut::<3, 3>(0, 0).copy_from(&(a * rho));
+                d.fixed_view_mut::<3, 3>(0, 3)
+                    .copy_from(&(-a * skew(&p_bk)));
+                d.fixed_view_mut::<3, 3>(0, observer_at)
+                    .copy_from(&(-r_b1.transpose() * rho));
+                d.fixed_view_mut::<3, 3>(0, observer_at + 3)
+                    .copy_from(&(r_b1.transpose() * skew(&p_bi)));
+                d.fixed_view_mut::<3, 3>(0, b0_at)
+                    .copy_from(&(a * r_b0 * rho));
+                d.fixed_view_mut::<3, 3>(0, b0_at + 3)
+                    .copy_from(&(-a * r_b0 * skew(&m)));
+                d.fixed_view_mut::<3, 3>(0, b1_at)
+                    .copy_from(&(-Matrix3::identity() * rho));
+                d.fixed_view_mut::<3, 3>(0, b1_at + 3)
+                    .copy_from(&skew(&point));
+                d.fixed_view_mut::<3, 1>(0, b1_at + 6).copy_from(
+                    &(r_b1.transpose() * (r_i.transpose() * (r_k * p_b0 + baseline) - p_b1)),
+                );
+                d
+            },
+            residual,
+            jacobian,
+        );
     }
 
     fn residual_dim(&self) -> usize {
@@ -309,6 +331,10 @@ where
 
     fn jacobian_shape(&self) -> (usize, usize) {
         (2, moving_columns::<G>() + CAM::INTRINSIC_DIM)
+    }
+
+    fn whitens_internally(&self) -> bool {
+        true
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
@@ -322,9 +348,14 @@ where
                 1,
                 CAM::INTRINSIC_DIM,
             ],
-            "InverseRangeProjectionFactor expects [SE23 host, SE23 observer, SE3 T_b0, SE3 T_b1, Rn(1) rho, Rn(N) intrinsics]",
+            "InverseRangeProjectionFactor expects [host pose, observer pose, SE3 T_b0, SE3 T_b1, Rn(1) rho, Rn(N) intrinsics]",
         )
     }
+}
+
+#[inline]
+fn p_bc_offset(p: Vector3<f64>, rho: f64) -> Vector3<f64> {
+    p * rho
 }
 
 /// Camera 1 observes a camera-0-anchored landmark at the **same** instant.
@@ -401,18 +432,25 @@ where
         let m = self.observation.host_bearing;
         let point = r_b1.transpose() * (r_b0 * m + (p_b0 - p_b1) * rho);
 
-        let a = r_b1.transpose() * r_b0;
-        let mut d = DMatrix::<f64>::zeros(3, STEREO_COLUMNS);
-        d.fixed_view_mut::<3, 3>(0, 0).copy_from(&(a * rho));
-        d.fixed_view_mut::<3, 3>(0, 3).copy_from(&(-a * skew(&m)));
-        d.fixed_view_mut::<3, 3>(0, 6)
-            .copy_from(&(-Matrix3::identity() * rho));
-        d.fixed_view_mut::<3, 3>(0, 9).copy_from(&skew(&point));
-        d.fixed_view_mut::<3, 1>(0, 12)
-            .copy_from(&(r_b1.transpose() * (p_b0 - p_b1)));
-
-        self.observation
-            .write(&camera, &point, &d, residual, jacobian);
+        self.observation.write(
+            &camera,
+            &point,
+            STEREO_COLUMNS,
+            || {
+                let a = r_b1.transpose() * r_b0;
+                let mut d = SMatrix::<f64, 3, STEREO_COLUMNS>::zeros();
+                d.fixed_view_mut::<3, 3>(0, 0).copy_from(&(a * rho));
+                d.fixed_view_mut::<3, 3>(0, 3).copy_from(&(-a * skew(&m)));
+                d.fixed_view_mut::<3, 3>(0, 6)
+                    .copy_from(&(-Matrix3::identity() * rho));
+                d.fixed_view_mut::<3, 3>(0, 9).copy_from(&skew(&point));
+                d.fixed_view_mut::<3, 1>(0, 12)
+                    .copy_from(&(r_b1.transpose() * (p_b0 - p_b1)));
+                d
+            },
+            residual,
+            jacobian,
+        );
     }
 
     fn residual_dim(&self) -> usize {
@@ -421,6 +459,10 @@ where
 
     fn jacobian_shape(&self) -> (usize, usize) {
         (2, STEREO_COLUMNS + CAM::INTRINSIC_DIM)
+    }
+
+    fn whitens_internally(&self) -> bool {
+        true
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
@@ -476,9 +518,18 @@ impl Factor for InverseRangeBarrierFactor {
         residual: &mut [f64],
         jacobian: Option<faer::mat::MatMut<'_, f64>>,
     ) {
-        let rho = params.first().and_then(|block| block.first()).copied();
-        let active = rho.filter(|rho| *rho < 0.0);
-        residual[0] = active.map_or(0.0, |rho| rho * self.sqrt_information);
+        let Some(rho) = params.first().and_then(|block| block.first()).copied() else {
+            return;
+        };
+        if !rho.is_finite() {
+            residual[0] = CHEIRALITY_BASE_PENALTY;
+            if let Some(mut jac) = jacobian {
+                *jac.rb_mut().get_mut(0, 0) = 0.0;
+            }
+            return;
+        }
+        let active = (rho < 0.0).then_some(rho);
+        residual[0] = active.map_or(0.0, |r| r * self.sqrt_information);
         if let Some(mut jac) = jacobian {
             *jac.rb_mut().get_mut(0, 0) = if active.is_some() {
                 self.sqrt_information
@@ -494,6 +545,10 @@ impl Factor for InverseRangeBarrierFactor {
 
     fn jacobian_shape(&self) -> (usize, usize) {
         (1, 1)
+    }
+
+    fn whitens_internally(&self) -> bool {
+        true
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
@@ -514,7 +569,7 @@ mod tests {
     use apex_sensor_models::camera::{
         DistortionModel, KannalaBrandtCamera, PinholeParams, RadTanCamera,
     };
-    use nalgebra::{DVector, UnitQuaternion};
+    use nalgebra::{DMatrix, DVector, UnitQuaternion};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
     type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
@@ -870,6 +925,24 @@ mod tests {
         }
         assert!(InverseRangeBarrierFactor::new(0.0).is_err());
         assert!(InverseRangeBarrierFactor::new(f64::NAN).is_err());
+
+        let (nan_res, nan_jac) = evaluate(&barrier, &[vec![f64::NAN]]);
+        assert_eq!(nan_res[0], CHEIRALITY_BASE_PENALTY);
+        assert_eq!(nan_jac[(0, 0)], 0.0);
+        Ok(())
+    }
+
+    #[test]
+    fn inverse_range_factors_whiten_internally() -> TestResult {
+        let ok = Vector3::new(0.0, 0.0, 1.0);
+        let pixel = Vector2::new(1.0, 2.0);
+        let moving =
+            InverseRangeProjectionFactor::<SE23, KannalaBrandtCamera>::new(ok, pixel, 1.0)?;
+        let stereo = StereoInverseRangeFactor::<KannalaBrandtCamera>::new(ok, pixel, 1.0)?;
+        let barrier = InverseRangeBarrierFactor::new(1e-3)?;
+        assert!(moving.whitens_internally());
+        assert!(stereo.whitens_internally());
+        assert!(barrier.whitens_internally());
         Ok(())
     }
 }
