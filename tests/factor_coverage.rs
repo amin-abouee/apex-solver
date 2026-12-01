@@ -44,7 +44,9 @@ use apex_solver::factors::visual::{
 };
 use apex_solver::factors::visual::{IntensityImage, PhotometricPatchFactor};
 use apex_solver::factors::visual::{InverseDepthBearingFactor, InverseDepthPlaneFactor};
-use apex_solver::factors::visual::{InverseRangeProjectionFactor, StereoInverseRangeFactor};
+use apex_solver::factors::visual::{
+    InverseRangeBarrierFactor, InverseRangeProjectionFactor, StereoInverseRangeFactor,
+};
 use apex_solver::factors::visual::{PhotometricTwoViewFactor, PlanePoint, ReferenceView};
 use nalgebra::{DVector, UnitQuaternion, Vector2, Vector3, Vector4};
 
@@ -2497,6 +2499,12 @@ fn stereo_inverse_range_factors_recover_ranges_and_a_pose() -> Result<(), Box<dy
             DVector::from_vec(vec![rho * (1.0 + 0.3 * (f * 0.9).cos())]),
         );
         range_keys.push(key);
+        // Every range is in front, so the barrier must leave the solve alone.
+        problem.add_residual_block(
+            &[key],
+            Box::new(InverseRangeBarrierFactor::new(1e-3)?),
+            None,
+        )?;
 
         let stereo = StereoInverseRangeFactor::<KannalaBrandtCamera>::new(
             bearing,

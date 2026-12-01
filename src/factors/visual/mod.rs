@@ -35,6 +35,7 @@ pub use photometric_two_view::{PhotometricTwoViewFactor, PlanePoint, ReferenceVi
 pub use projection::{OptimizationConfig, ProjectionFactor};
 pub use smart_projection::{SmartProjectionFactor, TriangulationStatus};
 pub use stereo::{StereoCalibration, StereoFactor, StereoPoint2};
+pub use stereo_inverse_range::InverseRangeBarrierFactor;
 pub use stereo_inverse_range::{InverseRangeProjectionFactor, StereoInverseRangeFactor};
 pub use time_offset_projection::TimeOffsetProjectionFactor;
 

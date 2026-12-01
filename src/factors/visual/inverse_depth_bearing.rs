@@ -31,6 +31,15 @@
 //! where `E` is [`crate::factors::common::math::tangent_basis`], an orthonormal
 //! `3×2` basis of `T_{m_obs}(S²)`.
 //!
+//! The factor normalizes the homogeneous point `ρ·P` rather than `P`: for
+//! `ρ > 0` the bearing is the same, and `ρ·P` stays finite and smooth through
+//! `ρ = 0`, the point at infinity, where `P` is not. A far landmark whose step
+//! takes `ρ` across zero then costs what the linearization predicts. A flat
+//! penalty there was a cliff right next to every far point, and its damped
+//! step did not shrink with the damping, so Levenberg–Marquardt rejected step
+//! after step until it stalled. A landmark left at `ρ ≤ 0` is the caller's to
+//! cull.
+//!
 //! # `ρ` is an inverse *range*, not an inverse depth
 //!
 //! `m_host` is a **unit** bearing here, where the planar factor rescales it to
@@ -71,7 +80,8 @@ use crate::factors::common::math::tangent_basis;
 use crate::factors::common::validate::{expect_block_sizes, expect_positive};
 use crate::factors::{Factor, FactorError, FactorResult};
 
-use super::inverse_depth_plane::{Chain, MAX_COLUMNS, columns, point_jacobians, write_jacobian};
+use super::inverse_depth_plane::{MAX_COLUMNS, columns, write_jacobian};
+use crate::factors::common::math::skew;
 
 /// Residual assigned to a landmark whose inverse range is not positive, in
 /// tangent units **before** whitening.
@@ -185,10 +195,9 @@ impl<G: RigidPose + Send + Sync + 'static> Factor for InverseDepthBearingFactor<
         let extrinsic = SE3::from_param_slice(extrinsic_params);
         let rho = rho_params[0];
 
-        // An inverse range at or behind the anchor is not a point at all, so it
-        // gets a flat penalty and a **zero** Jacobian: leaving a gradient here
-        // would make an invalid anchor a cheap direction to escape along.
-        if !rho.is_finite() || rho <= 0.0 {
+        // A non-finite inverse range is not a landmark at all: a flat penalty
+        // and a **zero** Jacobian, so it is never a direction to move along.
+        if !rho.is_finite() {
             let penalty =
                 self.sqrt_information * SVector::<f64, 2>::repeat(INFEASIBLE_RANGE_PENALTY);
             residual[0] = penalty[0];
@@ -208,11 +217,13 @@ impl<G: RigidPose + Send + Sync + 'static> Factor for InverseDepthBearingFactor<
         let r_k = host.rotation();
         let r_i = observer.rotation();
 
-        let f = self.host_bearing / rho;
-        let p_bk = r_bc * f + p_bc;
-        let p_w = r_k * p_bk + host.position();
-        let p_bi = r_i.transpose() * (p_w - observer.position());
-        let point = r_bc.transpose() * (p_bi - p_bc);
+        // The homogeneous point `ρ·P`: every intermediate times `ρ`, so it is
+        // finite and smooth through `ρ = 0` (see the module documentation).
+        let m = self.host_bearing;
+        let baseline = host.position() - observer.position();
+        let p_bk = r_bc * m + p_bc * rho;
+        let p_bi = r_i.transpose() * (r_k * p_bk + baseline * rho);
+        let point = r_bc.transpose() * (p_bi - p_bc * rho);
 
         let norm = point.norm();
         if !norm.is_finite() || norm < MIN_POINT_NORM {
@@ -247,21 +258,23 @@ impl<G: RigidPose + Send + Sync + 'static> Factor for InverseDepthBearingFactor<
         let dn_dp = (Matrix3::identity() - n_est * n_est.transpose()) / norm;
         let prefix = self.sqrt_information * self.tangent_basis.transpose() * dn_dp;
 
-        let chain = Chain {
-            a: r_bc.transpose() * r_i.transpose() * r_k,
-            r_bc,
-            p_bk,
-            p_bi,
-            point,
-            f,
-            host_bearing: self.host_bearing,
-            rho,
-        };
-        write_jacobian(
-            &(prefix * point_jacobians(&chain, G::DOF)),
-            columns::<G>(),
-            &mut jac,
-        );
+        let a = r_bc.transpose() * r_i.transpose() * r_k;
+        let mut d = SMatrix::<f64, 3, MAX_COLUMNS>::zeros();
+        let (observer_at, extrinsic_at) = (G::DOF, 2 * G::DOF);
+        d.fixed_view_mut::<3, 3>(0, 0).copy_from(&(a * rho));
+        d.fixed_view_mut::<3, 3>(0, 3)
+            .copy_from(&(-a * skew(&p_bk)));
+        d.fixed_view_mut::<3, 3>(0, observer_at)
+            .copy_from(&(-r_bc.transpose() * rho));
+        d.fixed_view_mut::<3, 3>(0, observer_at + 3)
+            .copy_from(&(r_bc.transpose() * skew(&p_bi)));
+        d.fixed_view_mut::<3, 3>(0, extrinsic_at)
+            .copy_from(&((a * r_bc - Matrix3::identity()) * rho));
+        d.fixed_view_mut::<3, 3>(0, extrinsic_at + 3)
+            .copy_from(&(-a * r_bc * skew(&m) + skew(&point)));
+        d.fixed_view_mut::<3, 1>(0, extrinsic_at + 6)
+            .copy_from(&(r_bc.transpose() * (r_i.transpose() * (r_k * p_bc + baseline) - p_bc)));
+        write_jacobian(&(prefix * d), columns::<G>(), &mut jac);
     }
 
     fn residual_dim(&self) -> usize {
@@ -488,8 +501,6 @@ mod tests {
     /// and the tangent-space prefix are unverifiable by inspection.
     #[test]
     fn jacobian_matches_finite_differences() {
-        const EPS: f64 = 1e-7;
-
         // The upper bound is 1.0 rather than 5.0: at a 0.2 m range the
         // landmark sits inside the 0.8 m baseline, and `past_the_equator`
         // stops being past the equator in the observer frame.
@@ -497,96 +508,103 @@ mod tests {
             for rho in [0.2, 0.5, 1.0] {
                 let s = setup(rho);
                 let factor = factor_at(&s, &bearing, 0.03);
-                let analytic = jacobian_of(&factor, &s);
+                assert_jacobian_matches(&factor, &s);
+            }
+        }
+    }
 
-                // Host and observer: 9 DOF each, in their own SE23 chart.
-                for (block, base) in [(0usize, 0usize), (1, 9)] {
-                    for axis in 0..9 {
-                        let mut tangent = [0.0f64; 9];
-                        let source = if block == 0 { &s.host } else { &s.observer };
+    /// Every column of the factor's Jacobian at `s` against central differences.
+    fn assert_jacobian_matches(factor: &InverseDepthBearingFactor<SE23>, s: &Setup) {
+        const EPS: f64 = 1e-7;
+        let rho = s.rho[0];
+        let analytic = jacobian_of(factor, s);
 
-                        tangent[axis] = EPS;
-                        let plus = SE23::from_param_slice(source)
-                            .right_plus(&SE23Tangent::from_slice(&tangent), None, None)
-                            .as_param_slice()
-                            .to_vec();
-                        tangent[axis] = -EPS;
-                        let minus = SE23::from_param_slice(source)
-                            .right_plus(&SE23Tangent::from_slice(&tangent), None, None)
-                            .as_param_slice()
-                            .to_vec();
+        // Host and observer: 9 DOF each, in their own SE23 chart.
+        for (block, base) in [(0usize, 0usize), (1, 9)] {
+            for axis in 0..9 {
+                let mut tangent = [0.0f64; 9];
+                let source = if block == 0 { &s.host } else { &s.observer };
 
-                        let mut perturbed = s.clone();
-                        if block == 0 {
-                            perturbed.host = plus;
-                        } else {
-                            perturbed.observer = plus;
-                        }
-                        let rp = residual_of(&factor, &perturbed);
-                        if block == 0 {
-                            perturbed.host = minus;
-                        } else {
-                            perturbed.observer = minus;
-                        }
-                        let rm = residual_of(&factor, &perturbed);
+                tangent[axis] = EPS;
+                let plus = SE23::from_param_slice(source)
+                    .right_plus(&SE23Tangent::from_slice(&tangent), None, None)
+                    .as_param_slice()
+                    .to_vec();
+                tangent[axis] = -EPS;
+                let minus = SE23::from_param_slice(source)
+                    .right_plus(&SE23Tangent::from_slice(&tangent), None, None)
+                    .as_param_slice()
+                    .to_vec();
 
-                        for row in 0..2 {
-                            let fd = (rp[row] - rm[row]) / (2.0 * EPS);
-                            let col = base + axis;
-                            assert!(
-                                (fd - analytic[(row, col)]).abs() < 1e-4,
-                                "rho {rho}, column {col}, row {row}: fd {fd} vs analytic {}",
-                                analytic[(row, col)]
-                            );
-                        }
-                    }
-                }
-
-                // T_bc: 6 DOF in the SE3 chart, columns 18..24.
-                for axis in 0..6 {
-                    let mut tangent = [0.0f64; 6];
-                    let mut perturbed = s.clone();
-
-                    tangent[axis] = EPS;
-                    perturbed.extrinsic = SE3::from_param_slice(&s.extrinsic)
-                        .right_plus(&SE3Tangent::from_slice(&tangent), None, None)
-                        .as_param_slice()
-                        .to_vec();
-                    let rp = residual_of(&factor, &perturbed);
-
-                    tangent[axis] = -EPS;
-                    perturbed.extrinsic = SE3::from_param_slice(&s.extrinsic)
-                        .right_plus(&SE3Tangent::from_slice(&tangent), None, None)
-                        .as_param_slice()
-                        .to_vec();
-                    let rm = residual_of(&factor, &perturbed);
-
-                    for row in 0..2 {
-                        let fd = (rp[row] - rm[row]) / (2.0 * EPS);
-                        let col = 18 + axis;
-                        assert!(
-                            (fd - analytic[(row, col)]).abs() < 1e-4,
-                            "rho {rho}, T_bc column {col}, row {row}: fd {fd} vs analytic {}",
-                            analytic[(row, col)]
-                        );
-                    }
-                }
-
-                // rho: column 24.
                 let mut perturbed = s.clone();
-                perturbed.rho = vec![rho + EPS];
-                let rp = residual_of(&factor, &perturbed);
-                perturbed.rho = vec![rho - EPS];
-                let rm = residual_of(&factor, &perturbed);
+                if block == 0 {
+                    perturbed.host = plus;
+                } else {
+                    perturbed.observer = plus;
+                }
+                let rp = residual_of(factor, &perturbed);
+                if block == 0 {
+                    perturbed.host = minus;
+                } else {
+                    perturbed.observer = minus;
+                }
+                let rm = residual_of(factor, &perturbed);
+
                 for row in 0..2 {
                     let fd = (rp[row] - rm[row]) / (2.0 * EPS);
+                    let col = base + axis;
                     assert!(
-                        (fd - analytic[(row, 24)]).abs() < 1e-4,
-                        "rho {rho}, rho column, row {row}: fd {fd} vs analytic {}",
-                        analytic[(row, 24)]
+                        (fd - analytic[(row, col)]).abs() < 1e-4,
+                        "rho {rho}, column {col}, row {row}: fd {fd} vs analytic {}",
+                        analytic[(row, col)]
                     );
                 }
             }
+        }
+
+        // T_bc: 6 DOF in the SE3 chart, columns 18..24.
+        for axis in 0..6 {
+            let mut tangent = [0.0f64; 6];
+            let mut perturbed = s.clone();
+
+            tangent[axis] = EPS;
+            perturbed.extrinsic = SE3::from_param_slice(&s.extrinsic)
+                .right_plus(&SE3Tangent::from_slice(&tangent), None, None)
+                .as_param_slice()
+                .to_vec();
+            let rp = residual_of(factor, &perturbed);
+
+            tangent[axis] = -EPS;
+            perturbed.extrinsic = SE3::from_param_slice(&s.extrinsic)
+                .right_plus(&SE3Tangent::from_slice(&tangent), None, None)
+                .as_param_slice()
+                .to_vec();
+            let rm = residual_of(factor, &perturbed);
+
+            for row in 0..2 {
+                let fd = (rp[row] - rm[row]) / (2.0 * EPS);
+                let col = 18 + axis;
+                assert!(
+                    (fd - analytic[(row, col)]).abs() < 1e-4,
+                    "rho {rho}, T_bc column {col}, row {row}: fd {fd} vs analytic {}",
+                    analytic[(row, col)]
+                );
+            }
+        }
+
+        // rho: column 24.
+        let mut perturbed = s.clone();
+        perturbed.rho = vec![rho + EPS];
+        let rp = residual_of(factor, &perturbed);
+        perturbed.rho = vec![rho - EPS];
+        let rm = residual_of(factor, &perturbed);
+        for row in 0..2 {
+            let fd = (rp[row] - rm[row]) / (2.0 * EPS);
+            assert!(
+                (fd - analytic[(row, 24)]).abs() < 1e-4,
+                "rho {rho}, rho column, row {row}: fd {fd} vs analytic {}",
+                analytic[(row, 24)]
+            );
         }
     }
 
@@ -620,11 +638,33 @@ mod tests {
         assert!(analytic.view((0, 15), (2, 3)).norm() < 1e-14);
     }
 
+    /// The residual is continuous through `ρ = 0`, the point at infinity, so a
+    /// far landmark that a step pushes across it costs what the linearization
+    /// predicts instead of a penalty. A cliff there is one a damped step never
+    /// gets under: the landmark's step does not shrink with the damping.
     #[test]
-    fn a_non_positive_rho_gets_a_flat_penalty_and_no_gradient() {
+    fn the_range_crosses_infinity_smoothly() {
+        let mut s = setup(0.5);
+        let factor = factor_at(&s, &near_axis(), 0.01);
+        s.rho = vec![1e-9];
+        let above = residual_of(&factor, &s);
+        s.rho = vec![-1e-9];
+        let below = residual_of(&factor, &s);
+        for (a, b) in above.iter().zip(&below) {
+            assert!(a.is_finite() && (a - b).abs() < 1e-5, "{above:?} {below:?}");
+            assert!(a.abs() < INFEASIBLE_RANGE_PENALTY / 0.005, "{above:?}");
+        }
+        for rho in [0.0, -0.05] {
+            s.rho = vec![rho];
+            assert_jacobian_matches(&factor, &s);
+        }
+    }
+
+    #[test]
+    fn a_non_finite_rho_gets_a_flat_penalty_and_no_gradient() {
         let mut s = setup(0.5);
         let factor = factor_at(&s, &near_axis(), 0.0);
-        s.rho = vec![-0.2];
+        s.rho = vec![f64::NAN];
 
         let r = residual_of(&factor, &s);
         // sqrt_information is I/0.005, so the whitened penalty is 4/0.005.

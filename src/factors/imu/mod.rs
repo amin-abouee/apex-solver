@@ -51,7 +51,7 @@ pub mod sgal3;
 pub mod types;
 
 pub use bias::{bias_random_walk, bias_random_walk_noise};
-pub use preintegration::ImuPreintegration;
+pub use preintegration::{IMU_CALIBRATION_DIM, ImuCalibrationRef, ImuPreintegration};
 pub use types::{
     ImuMeasurement, ImuParameters, ImuSensorReadings, PreintegrationError, SpeedAndBias,
     SpeedAndBiasExt,

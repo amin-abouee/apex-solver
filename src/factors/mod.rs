@@ -299,6 +299,11 @@ pub trait Factor: Send + Sync {
     /// `(rows, cols)` of the Jacobian — `rows == residual_dim()`, `cols == sum of variable DOFs`.
     fn jacobian_shape(&self) -> (usize, usize);
 
+    /// The concrete factor's type name, to group diagnostics by factor kind.
+    fn type_name(&self) -> &'static str {
+        std::any::type_name::<Self>()
+    }
+
     /// Whether this factor already applies its own square-root information to
     /// the residual and Jacobian it writes.
     ///

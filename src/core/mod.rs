@@ -8,6 +8,7 @@
 //! - Correctors for applying loss functions
 
 pub mod corrector;
+pub mod jacobian_check;
 pub mod loss_functions;
 pub mod marginalization;
 pub mod noise;

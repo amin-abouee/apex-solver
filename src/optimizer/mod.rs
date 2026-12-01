@@ -693,10 +693,14 @@ pub fn check_convergence(params: &ConvergenceParams) -> Option<OptimizationStatu
 
     // Parameter and cost criteria (only after first iteration)
     if params.iteration > 0 {
-        // Parameter Change Tolerance (xtol)
+        // Parameter Change Tolerance (xtol). Setting `parameter_tolerance == 0.0`
+        // disables this check cleanly, matching `cost_tolerance == 0.0` (where a
+        // strict `<` with non-negative `relative_cost_change` never triggers).
         let relative_step_tolerance =
             params.parameter_tolerance * (params.parameter_norm + params.parameter_tolerance);
-        if params.parameter_update_norm <= relative_step_tolerance {
+        if params.parameter_tolerance > 0.0
+            && params.parameter_update_norm <= relative_step_tolerance
+        {
             return Some(OptimizationStatus::ParameterToleranceReached);
         }
 
@@ -1903,6 +1907,29 @@ mod tests {
         let state = initialize_optimization_state(&mut problem)?;
         assert_eq!(state.total_dof, 1);
         Ok(())
+    }
+
+    #[test]
+    fn zero_parameter_tolerance_disables_xtol_termination() {
+        let params = ConvergenceParams {
+            iteration: 2,
+            current_cost: 10.0,
+            new_cost: 9.0,
+            parameter_norm: 100.0,
+            parameter_update_norm: 0.0,
+            gradient_norm: 1.0,
+            elapsed: Duration::from_millis(1),
+            step_accepted: true,
+            max_iterations: 100,
+            gradient_tolerance: 1e-12,
+            parameter_tolerance: 0.0,
+            cost_tolerance: 0.0,
+            min_cost_threshold: None,
+            timeout: None,
+            trust_region_radius: None,
+            min_trust_region_radius: None,
+        };
+        assert_eq!(check_convergence(&params), None);
     }
 }
 
