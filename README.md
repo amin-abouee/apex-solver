@@ -379,7 +379,7 @@ apex-manifolds = "0.5.0"
 apex-sensor-models = "0.6.0"
 
 [dependencies]
-apex-io = "0.5.0"
+apex-io = "0.6.0"
 ```
 
 ---

@@ -15,8 +15,7 @@ rust-version = "1.95"
 [workspace.dependencies]
 apex-manifolds = { path = "crates/apex-manifolds", version = "0.5.0" }
 # apex-sensor-models lives in its own repository (sibling ../apex-sensor-models for local work).
-# `git` is used for local and CI builds; `cargo publish` strips it and uses `version`.
-apex-sensor-models = { version = "0.6.0", git = "https://github.com/amin-abouee/apex-sensor-models", branch = "main" }
+apex-sensor-models = "0.6.0"
 
 # External dependencies (shared versions)
 slotmap = "1.1"
@@ -229,7 +228,7 @@ smallvec.workspace = true
 # apex-io is on crates.io. `default-features = false` keeps
 # `--no-default-features` lean (no ureq/clap unless asked).
 [dependencies.apex-io]
-version = "0.5.0"
+version = "0.6.0"
 git = "https://github.com/amin-abouee/apex-io"
 branch = "main"
 default-features = false
@@ -306,8 +305,6 @@ name = "window_kernels"
 harness = false
 
 # apex-io and apex-sensor-models depend on apex-manifolds from crates.io; point it at this
-# workspace so every crate in the graph shares one set of manifold types. apex-io also needs
-# apex-sensor-models, which is not on crates.io yet, so it resolves to its repository.
+# workspace so every crate in the graph shares one set of manifold types.
 [patch.crates-io]
 apex-manifolds = { path = "crates/apex-manifolds" }
-apex-sensor-models = { git = "https://github.com/amin-abouee/apex-sensor-models", branch = "main" }
