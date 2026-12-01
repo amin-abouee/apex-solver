@@ -2782,8 +2782,8 @@ fn every_exported_factor_is_exercised_by_an_integration_test() {
 }
 
 /// The Sampson-weighted epipolar factor recovers rotation and translation
-/// direction from unit bearings; scale is the factor's null direction, which
-/// Levenberg-Marquardt damping handles.
+/// direction from noise-free unit bearings, to solver precision; scale is the
+/// factor's null direction, which Levenberg-Marquardt damping handles.
 #[test]
 fn sampson_essential_factor_recovers_rotation_and_direction()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -2823,9 +2823,11 @@ fn sampson_essential_factor_recovers_rotation_and_direction()
         .log(None)
         .axis_angle()
         .norm();
-    assert!(rot_err < 1e-2, "relative rotation error {rot_err:.5} rad");
     let dir_err = (hat.translation().normalize() - trans.normalize()).norm();
-    assert!(dir_err < 5e-2, "translation direction error {dir_err:.5}");
+    let cost = result.final_cost;
+    assert!(rot_err < 1e-6, "relative rotation error {rot_err:.3e} rad");
+    assert!(dir_err < 1e-6, "translation direction error {dir_err:.3e}");
+    assert!(cost < 1e-12, "final cost {cost:.3e}");
     Ok(())
 }
 
