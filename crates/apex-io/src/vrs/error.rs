@@ -16,6 +16,20 @@ pub type Result<T> = std::result::Result<T, VrsError>;
 /// Result alias for VRS operations, named like the other module aliases.
 pub type VrsResult<T> = Result<T>;
 
+/// A factory-calibration failure keeps its [`VrsError::FactoryCalibration`]
+/// form; any other IMU error is wrapped in [`VrsError::Imu`]. Not logged again:
+/// `apex-sensor-models` logs where it builds the error.
+impl From<apex_sensor_models::imu::ImuError> for VrsError {
+    fn from(error: apex_sensor_models::imu::ImuError) -> Self {
+        match error {
+            apex_sensor_models::imu::ImuError::FactoryCalibration { sensor, reason } => {
+                Self::FactoryCalibration { sensor, reason }
+            }
+            other => Self::Imu(other),
+        }
+    }
+}
+
 /// Failure while reading or writing a VRS file.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -194,6 +208,11 @@ pub enum VrsError {
         /// What is wrong.
         reason: String,
     },
+
+    /// An IMU calibration or preintegration error other than a factory
+    /// calibration, from `apex-sensor-models`.
+    #[error(transparent)]
+    Imu(apex_sensor_models::imu::ImuError),
 
     /// A sensor stream decoded to a different kind of sample than asked for.
     #[error("{sensor} is not a {expected} stream")]
