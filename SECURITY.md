@@ -3,7 +3,8 @@
 ## Supported versions
 
 Security fixes go to the latest released version of each crate in this
-workspace (`apex-solver`, `apex-manifolds`, `apex-io`, `apex-sensor-models`).
+workspace (`apex-solver`, `apex-manifolds`). `apex-io` and `apex-sensor-models` have
+their own repositories and security policies.
 
 ## Reporting a vulnerability
 

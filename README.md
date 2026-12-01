@@ -138,7 +138,7 @@ every problem.
   hashing or per-key allocation on the hot path, and keeps manifold parameters in contiguous
   `nalgebra` storage that `faer` views **without copying** — minimizing data movement between
   the two linear-algebra backends. See [Performance](#performance--data-structure).
-- **Bundle Adjustment with Camera Intrinsic Optimization**: Simultaneous optimization of camera poses, 3D landmarks, and camera intrinsics (12 camera models via apex-sensor-models crate, including Project Aria fisheye) [apex-sensor-models](crates/apex-sensor-models/README.md)
+- **Bundle Adjustment with Camera Intrinsic Optimization**: Simultaneous optimization of camera poses, 3D landmarks, and camera intrinsics (12 camera models via apex-sensor-models crate, including Project Aria fisheye) [apex-sensor-models](https://github.com/amin-abouee/apex-sensor-models)
 - **Explicit & Implicit Schur Complement Solvers**: Memory-efficient matrix-free PCG for large-scale problems (10,000+ cameras) alongside traditional explicit formulation
 - **15 Robust Loss Functions**: Comprehensive outlier rejection (Huber, Cauchy, Tukey, Welsch, Barron, and more)
 - **Manifold-Aware**: Full Lie group support (SE2, SE3, SO2, SO3, SE_2(3), SGal(3), Sim(3), Rn) with analytic Jacobians [apex-manifolds](crates/apex-manifolds/README.md)
@@ -148,7 +148,7 @@ every problem.
 - **Real-time Visualization**: Integrated [Rerun](https://rerun.io/) support for live debugging of optimization progress
 - **I/O**: Read and write G2O, Toro, BAL format files for seamless integration with SLAM ecosystems [apex-io](https://github.com/amin-abouee/apex-io)
 - **High Performance**: Sparse linear algebra with persistent symbolic factorization
-- **Mathematical Cookbooks**: Full derivations and explanations for [apex-manifolds](crates/apex-manifolds/doc/cookbook/src/introduction.md), [apex-sensor-models](crates/apex-sensor-models/doc/cookbook/src/introduction.md), and [apex-io](https://github.com/amin-abouee/apex-io/blob/main/doc/cookbook/src/introduction.md)
+- **Mathematical Cookbooks**: Full derivations and explanations for [apex-manifolds](crates/apex-manifolds/doc/cookbook/src/introduction.md), [apex-sensor-models](https://github.com/amin-abouee/apex-sensor-models/blob/main/doc/cookbook/src/introduction.md), and [apex-io](https://github.com/amin-abouee/apex-io/blob/main/doc/cookbook/src/introduction.md)
 - **Production-Grade**: Comprehensive error handling, structured tracing, integration test suite
 
 ## Factors
@@ -342,7 +342,7 @@ Apex Solver is organized as a Cargo workspace with specialized sub-crates that c
 | Crate | Description | Docs | Cookbook |
 |-------|-------------|------|----------|
 | **[apex-manifolds](crates/apex-manifolds)** | Lie group manifolds (SE2, SE3, SO2, SO3, SE_2(3), SGal(3), Sim(3), Rn) with analytic Jacobians | [README](crates/apex-manifolds/README.md) | [Cookbook](crates/apex-manifolds/doc/cookbook/src/introduction.md) |
-| **[apex-sensor-models](crates/apex-sensor-models)** | 12 camera projection models for bundle adjustment and SLAM | [README](crates/apex-sensor-models/README.md) | [Cookbook](crates/apex-sensor-models/doc/cookbook/src/introduction.md) |
+| **[apex-sensor-models](https://github.com/amin-abouee/apex-sensor-models)** | Camera projection models, IMU preintegration and LiDAR point-cloud math (own repository) | [README](https://github.com/amin-abouee/apex-sensor-models#readme) | [Cookbook](https://github.com/amin-abouee/apex-sensor-models/blob/main/doc/cookbook/src/introduction.md) |
 | **[apex-io](https://github.com/amin-abouee/apex-io)** | File I/O: pose graphs (G2O, TORO, BAL), ROS bags, VRS and trajectories (own repository) | [README](https://github.com/amin-abouee/apex-io#readme) | [Cookbook](https://github.com/amin-abouee/apex-io/blob/main/doc/cookbook/src/introduction.md) |
 
 ### Cookbooks
@@ -354,7 +354,7 @@ for its domain — derived from the implementation, not restated from papers:
   and operation: exp/log, adjoints, left/right Jacobians and inverses, ⊞/⊟, plus a shared
   [Conventions](crates/apex-manifolds/doc/cookbook/src/manifolds/conventions.md) page
   documenting w-first quaternions and `[ρ, θ]` twist order.
-- **[apex-sensor-models](crates/apex-sensor-models/doc/cookbook/src/introduction.md)** — one
+- **[apex-sensor-models](https://github.com/amin-abouee/apex-sensor-models/blob/main/doc/cookbook/src/introduction.md)** — one
   chapter per model on an eight-section template (Parameters → Projection → Inverse
   Projection → Point Jacobian → Intrinsic Jacobian → Linear Estimation → Example →
   References), with validity conditions merged into the projection sections.
