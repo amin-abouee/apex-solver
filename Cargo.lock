@@ -294,7 +294,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 [[package]]
 name = "apex-io"
 version = "0.5.0"
-source = "git+https://github.com/amin-abouee/apex-io?branch=main#2847d5197f4798e25b89fbfeadca1b1a7089ff55"
+source = "git+https://github.com/amin-abouee/apex-io?branch=main#09b1cfb27d6c54e929f9af013b6d0f7cf7a836e8"
 dependencies = [
  "apex-manifolds",
  "apex-sensor-models",
