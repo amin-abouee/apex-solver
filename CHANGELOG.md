@@ -13,6 +13,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Removed `factors::common::math::{sinc, symm_sqrt_inverse}`; they are now in `apex_sensor_models::imu::math`.
 - `factors::lidar::PointMoments` is now `apex_sensor_models::lidar::Moments` (also `factors::lidar::Moments`);
   its `transformed(a, b)` is `transformed_affine(a, b)`, and `fit_plane_pca` comes from the same crate.
+- `BearingReprojectionFactor` (moved from apex-cv) now takes the camera-in-world pose `T_wc`, the
+  repository's pose convention, instead of apex-cv's camera-from-world pose: pass the inverse of what
+  apex-cv took. Its constructor now rejects non-finite points and bearings that are not finite unit
+  vectors (zero, non-unit or NaN).
+
+### Added
+
+- `factors::visual::SampsonEssentialFactor`: signed Sampson epipolar residual per unit-bearing pair over
+  the relative pose, scale-invariant, analytic Jacobian from `SE3`'s own derivatives. Zero translation
+  gives a constant penalty with a zero Jacobian; the translation scale is a null direction, so use
+  Levenberg-Marquardt or a scale prior.
+- `factors::visual::BearingReprojectionFactor`: pose-only cross-product residual
+  `b × normalize(T_wc⁻¹ ⊙ p)` for fixed world points; a point at the camera centre gets a constant
+  unit-norm penalty with a zero Jacobian.
+- The SE(2) optical-flow patch factor (`Se2PatchFactor`, `patch_sampling`) is not shipped by the
+  solver; it stays in apex-cv.
 
 ## [1.6.0] - 2026-11-04
 
