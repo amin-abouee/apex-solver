@@ -1,16 +1,18 @@
 //! Angular (bearing-vector) reprojection of fixed world points, over a single
-//! camera-from-world pose.
+//! camera-in-world pose.
 //!
 //! Every `(point, bearing)` correspondence contributes the 3-D cross-product
 //! residual
 //!
 //! ```text
-//! e_i(T) = b_i × normalize(R p_i + t)          ∈ R³
+//! q_i     = T_wc⁻¹ ⊙ p_i                        (the point in the camera frame)
+//! e_i(T)  = b_i × normalize(q_i)                ∈ R³
 //! ```
 //!
-//! with `T = (R, t)` the **camera-from-world** pose and `b_i` the measured unit
-//! bearing in the camera frame. All `N` residuals form one `3N`-row block over
-//! one `SE3` variable.
+//! with `T_wc` the **camera-in-world** pose (the repository convention for
+//! poses, `p_world = T_wc ⊙ p_camera`) and `b_i` the measured unit bearing in
+//! the camera frame. All `N` residuals form one `3N`-row block over one `SE3`
+//! variable.
 //!
 //! This is a new type rather than a configuration of existing ones:
 //! [`BearingFactor`](crate::factors::ranging::BearingFactor) and
@@ -24,11 +26,13 @@
 //!
 //! # Jacobian
 //!
-//! Analytic. With `q = R p + t`, `n = q/|q|` and the right perturbation
-//! `T' = T ∘ Exp(ρ, θ)` (first order `q' = q + Rρ − R[p]ₓθ`):
+//! Analytic. `∂q/∂ξ` is the group's own derivative of `T⁻¹ ⊙ p`
+//! ([`into_anchor`]: `SE3::inverse` chained with `SE3::act`), so the
+//! perturbation convention is `SE3`'s. With `n = q/|q|`, each column `d` of
+//! `∂q/∂ξ` maps to
 //!
 //! ```text
-//! ∂e/∂ξ = [b]ₓ · (I − n nᵀ)/|q| · [ R , −R [p]ₓ ]        (3 × 6)
+//! ∂e = b × (d − n (n·d)) / |q|
 //! ```
 //!
 //! # Cheirality is not enforced
@@ -39,46 +43,62 @@
 //! penalises a negative depth, so keep the initial pose close enough that the
 //! points start in front of the camera, or check depths afterwards.
 //!
-//! A point at the camera centre (`|q|` below `1e-12`) has no ray to compare:
-//! its residual and Jacobian are both zero.
+//! # Degenerate point
+//!
+//! A point at the camera centre (`|q|` below `1e-12`) has no ray to compare.
+//! Its residual is the constant [`DEGENERATE_RESIDUAL`], a unit-norm vector
+//! (the largest value `|b × n|` can take), with a zero Jacobian: the optimiser
+//! gains nothing by moving the camera onto a point, unlike a zero residual
+//! that would make the camera centre a free minimum.
 
 use apex_manifolds::LieGroup;
 use apex_manifolds::se3::SE3;
 use faer::prelude::ReborrowMut;
-use nalgebra::{Matrix3, SMatrix, Vector3};
+use nalgebra::Vector3;
 
 use crate::core::variable::ManifoldVariable;
 use crate::error::ErrorLogging;
-use crate::factors::common::math::skew;
+use crate::factors::common::group_point::into_anchor;
+use crate::factors::common::validate::{
+    expect_at_least, expect_block_sizes, expect_finite, expect_unit_bearings,
+};
 use crate::factors::{Factor, FactorError, FactorResult};
 
 /// A point closer to the camera centre than this has no defined ray.
 const NEAR_ZERO: f64 = 1e-12;
 
-/// Residual `b × normalize(R·p + t)` and its `3 × 6` Jacobian; `None` for a
-/// point at the camera centre.
+/// Constant residual of a point at the camera centre: unit norm, the bound of
+/// `|b × n|`, so a degenerate point never costs less than a valid one.
+pub const DEGENERATE_RESIDUAL: [f64; 3] = [
+    std::f64::consts::FRAC_1_SQRT_2,
+    std::f64::consts::FRAC_1_SQRT_2,
+    0.0,
+];
+
+/// Residual `b × normalize(T⁻¹ ⊙ p)` and its `3 × 6` Jacobian (columns in
+/// `SE3` tangent order); `None` for a point at the camera centre.
 fn point_residual(
-    r: &Matrix3<f64>,
-    t: &Vector3<f64>,
+    pose: &SE3,
     point: &Vector3<f64>,
     bearing: &Vector3<f64>,
-) -> Option<(Vector3<f64>, SMatrix<f64, 3, 6>)> {
-    let q = r * point + t;
+) -> Option<(Vector3<f64>, [Vector3<f64>; 6])> {
+    let chain = into_anchor(pose, point);
+    let q = chain.point;
     let norm = q.norm();
     if norm < NEAR_ZERO {
         return None;
     }
     let n = q / norm;
-    let de_dq = skew(bearing) * ((Matrix3::identity() - n * n.transpose()) / norm);
-    let mut jac = SMatrix::<f64, 3, 6>::zeros();
-    jac.fixed_view_mut::<3, 3>(0, 0).copy_from(&(de_dq * r));
-    jac.fixed_view_mut::<3, 3>(0, 3)
-        .copy_from(&(-(de_dq * r * skew(point))));
-    Some((bearing.cross(&n), jac))
+    let mut columns = [Vector3::zeros(); 6];
+    for (column, axis) in columns.iter_mut().zip(&chain.d_anchor) {
+        let d = Vector3::from_column_slice(axis);
+        *column = bearing.cross(&((d - n * n.dot(&d)) / norm));
+    }
+    Some((bearing.cross(&n), columns))
 }
 
-/// Angular reprojection of fixed world points under one camera-from-world
-/// `SE3` pose; `3 · N` residual rows.
+/// Angular reprojection of fixed world points under one camera-in-world
+/// `SE3` pose `T_wc`; `3 · N` residual rows.
 ///
 /// The residual is zero when a point is parallel **or antiparallel** to its
 /// bearing; cheirality is not enforced (see the module docs). Read the data
@@ -90,14 +110,18 @@ pub struct BearingReprojectionFactor {
 }
 
 impl BearingReprojectionFactor {
-    /// Create the factor from `(point, bearing)` correspondences.
+    /// Create the factor from `(world point, camera-frame unit bearing)`
+    /// correspondences. The variable it is registered with is the
+    /// camera-in-world pose `T_wc` (`SE3`).
     ///
     /// # Errors
     ///
-    /// The lists are empty or differ in length.
+    /// The lists are empty or differ in length, a point has a non-finite
+    /// coordinate, or a bearing is non-finite or not of unit norm within
+    /// `1e-9` (a zero bearing included).
     pub fn new(points: Vec<Vector3<f64>>, bearings: Vec<Vector3<f64>>) -> FactorResult<Self> {
         const FACTOR: &str = "BearingReprojectionFactor";
-        crate::factors::common::validate::expect_at_least(FACTOR, "point list", points.len(), 1)?;
+        expect_at_least(FACTOR, "point list", points.len(), 1)?;
         if points.len() != bearings.len() {
             return Err(FactorError::DimensionMismatch {
                 factor: FACTOR,
@@ -107,6 +131,8 @@ impl BearingReprojectionFactor {
             }
             .log());
         }
+        expect_finite(FACTOR, "point", points.iter().flat_map(|p| p.iter()))?;
+        expect_unit_bearings(FACTOR, &bearings)?;
         Ok(Self { points, bearings })
     }
 
@@ -137,16 +163,14 @@ impl Factor for BearingReprojectionFactor {
         debug_assert_eq!(params[0].len(), 7, "params[0] must be SE3 (7D)");
 
         let pose = SE3::from_param_slice(params[0]);
-        let r = pose.rotation_so3().rotation_matrix();
-        let t = pose.translation();
         for (i, (point, bearing)) in self.points.iter().zip(&self.bearings).enumerate() {
-            let (e, block) = point_residual(&r, &t, point, bearing)
-                .unwrap_or_else(|| (Vector3::zeros(), SMatrix::zeros()));
+            let (e, columns) = point_residual(&pose, point, bearing)
+                .unwrap_or((Vector3::from(DEGENERATE_RESIDUAL), [Vector3::zeros(); 6]));
             residual[3 * i..3 * i + 3].copy_from_slice(e.as_slice());
             if let Some(jac) = jacobian.as_mut() {
-                for row in 0..3 {
-                    for col in 0..6 {
-                        *jac.rb_mut().get_mut(3 * i + row, col) = block[(row, col)];
+                for (col, column) in columns.iter().enumerate() {
+                    for row in 0..3 {
+                        *jac.rb_mut().get_mut(3 * i + row, col) = column[row];
                     }
                 }
             }
@@ -162,24 +186,19 @@ impl Factor for BearingReprojectionFactor {
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
-        crate::factors::common::validate::expect_block_sizes(
-            variables,
-            &[SE3::REP_SIZE],
-            "BearingReprojectionFactor",
-        )
+        expect_block_sizes(variables, &[SE3::REP_SIZE], "BearingReprojectionFactor")
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::factors::common::conformance::{
-        Block, bit_parity, evaluate, finite_diff_jacobian_parity,
-    };
+    use crate::factors::common::conformance::{Block, evaluate, finite_diff_jacobian_parity};
     use nalgebra::UnitQuaternion;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+    /// A camera-in-world pose.
     fn pose(t: Vector3<f64>, angles: (f64, f64, f64)) -> SE3 {
         SE3::from_isometry(nalgebra::Isometry3::from_parts(
             nalgebra::Translation3::from(t),
@@ -199,50 +218,87 @@ mod tests {
         out
     }
 
-    fn bearings_of(pose: &SE3, points: &[Vector3<f64>]) -> Vec<Vector3<f64>> {
-        let r = pose.rotation_so3().rotation_matrix();
-        let t = pose.translation();
-        points.iter().map(|p| (r * p + t).normalize()).collect()
+    /// Exact camera-frame bearings of world points seen from `t_wc`.
+    fn bearings_of(t_wc: &SE3, points: &[Vector3<f64>]) -> Vec<Vector3<f64>> {
+        let t_cw = t_wc.inverse(None);
+        points
+            .iter()
+            .map(|p| t_cw.act(p, None, None).normalize())
+            .collect()
+    }
+
+    /// A camera at `(0, 0, -6)` looking down world `+z`, the cube in front.
+    fn truth() -> SE3 {
+        pose(Vector3::new(0.1, -0.2, -6.0), (0.2, 0.3, 0.1))
     }
 
     #[test]
     fn analytic_jacobian_matches_finite_differences() -> TestResult {
-        let bearing = Vector3::new(0.3, -0.2, 1.0).normalize();
-        let cases = [
-            pose(Vector3::new(0.1, -0.2, 8.0), (0.2, 0.5, 0.1)),
-            pose(Vector3::new(-1.0, 0.5, 3.0), (-0.7, 0.1, 0.4)),
-            pose(Vector3::new(0.3, 0.3, 0.5), (0.0, 0.0, -0.6)),
-        ];
-        let points = cube_points();
-        let factor = BearingReprojectionFactor::new(points.clone(), vec![bearing; points.len()])?;
-        for probe in &cases {
-            finite_diff_jacobian_parity(&factor, &[Block::lie::<SE3>(probe)], 1e-6)?;
+        let mut points = cube_points();
+        // A point behind the camera.
+        points.push(Vector3::new(0.3, 0.2, -9.0));
+        // Bearings of the true pose, so each point has its own bearing; the
+        // probes are away from it, so the residuals are not zero.
+        let factor =
+            BearingReprojectionFactor::new(points.clone(), bearings_of(&truth(), &points))?;
+        let t_cw = truth().inverse(None);
+        let behind = t_cw.act(&points[8], None, None);
+        assert!(behind.z < 0.0, "the extra point must lie behind the camera");
+        for probe in [
+            pose(Vector3::new(0.3, -0.1, -5.5), (0.25, 0.2, 0.15)),
+            pose(Vector3::new(-1.0, 0.5, -3.0), (-0.4, 0.1, 0.4)),
+            pose(Vector3::new(0.3, 0.3, -2.5), (0.1, -0.2, -0.6)),
+        ] {
+            let (residual, _) = evaluate(&factor, &[probe.as_param_slice()]);
+            assert!(residual.iter().any(|v| v.abs() > 1e-3));
+            finite_diff_jacobian_parity(&factor, &[Block::lie::<SE3>(&probe)], 1e-6)?;
         }
         Ok(())
     }
 
     #[test]
     fn zero_residual_at_the_true_pose() -> TestResult {
-        let truth = pose(Vector3::new(0.1, -0.2, 6.0), (0.2, 0.5, 0.1));
         let points = cube_points();
-        let factor = BearingReprojectionFactor::new(points.clone(), bearings_of(&truth, &points))?;
-        let (residual, _) = evaluate(&factor, &[truth.as_param_slice()]);
+        let factor =
+            BearingReprojectionFactor::new(points.clone(), bearings_of(&truth(), &points))?;
+        let (residual, _) = evaluate(&factor, &[truth().as_param_slice()]);
         assert_eq!(residual.len(), 3 * points.len());
         assert!(residual.iter().all(|v| v.abs() < 1e-14));
         Ok(())
     }
 
+    /// The variable is camera-in-world: the residual vanishes at `T_wc`, not
+    /// at its inverse.
     #[test]
-    fn camera_centre_gives_zero_residual_and_jacobian() -> TestResult {
-        // The camera sits at the world point: R p + t = 0.
-        let cam = pose(Vector3::new(0.0, 0.0, -2.0), (0.0, 0.0, 0.0));
+    fn variable_is_camera_in_world() -> TestResult {
+        let points = cube_points();
+        let factor =
+            BearingReprojectionFactor::new(points.clone(), bearings_of(&truth(), &points))?;
+        let (residual, _) = evaluate(&factor, &[truth().inverse(None).as_param_slice()]);
+        assert!(residual.iter().any(|v| v.abs() > 1e-2));
+        Ok(())
+    }
+
+    #[test]
+    fn camera_centre_gives_constant_penalty_and_zero_jacobian() -> TestResult {
+        // The camera sits at the world point.
+        let cam = pose(Vector3::new(0.0, 0.0, 2.0), (0.1, 0.2, 0.3));
         let factor = BearingReprojectionFactor::new(
-            vec![Vector3::new(0.0, 0.0, 2.0)],
-            vec![Vector3::new(0.0, 0.0, 1.0)],
+            vec![Vector3::new(0.0, 0.0, 2.0), Vector3::new(0.0, 0.0, 5.0)],
+            vec![Vector3::z(), Vector3::z()],
         )?;
         let (residual, jacobian) = evaluate(&factor, &[cam.as_param_slice()]);
-        assert!(residual.iter().all(|v| *v == 0.0));
-        assert!(jacobian.iter().all(|v| *v == 0.0));
+        assert_eq!(&residual[..3], &DEGENERATE_RESIDUAL);
+        let penalty: f64 = residual[..3].iter().map(|v| v * v).sum();
+        assert!((penalty - 1.0).abs() < 1e-15);
+        // Rows of the degenerate point are zero; the other point is unaffected.
+        let rows = 6;
+        for col in 0..6 {
+            for row in 0..3 {
+                assert_eq!(jacobian[col * rows + row], 0.0);
+            }
+        }
+        assert!((0..6).any(|col| (3..6).any(|row| jacobian[col * rows + row] != 0.0)));
         Ok(())
     }
 
@@ -252,81 +308,31 @@ mod tests {
         assert!(BearingReprojectionFactor::new(vec![Vector3::z()], vec![]).is_err());
     }
 
-    /// The pre-move apex-cv `point_residual`, kept verbatim (apex-cv guarded
-    /// with `tol::NEAR_ZERO`, which is `1e-12`).
-    fn original_point_residual(
-        r: &Matrix3<f64>,
-        t: &Vector3<f64>,
-        point: &Vector3<f64>,
-        bearing: &Vector3<f64>,
-    ) -> Option<(Vector3<f64>, SMatrix<f64, 3, 6>)> {
-        let q = r * point + t;
-        let norm = q.norm();
-        if norm < 1e-12 {
-            return None;
-        }
-        let n = q / norm;
-        let de_dq = skew(bearing) * ((Matrix3::identity() - n * n.transpose()) / norm);
-        let mut jac = SMatrix::<f64, 3, 6>::zeros();
-        jac.fixed_view_mut::<3, 3>(0, 0).copy_from(&(de_dq * r));
-        jac.fixed_view_mut::<3, 3>(0, 3)
-            .copy_from(&(-(de_dq * r * skew(point))));
-        Some((bearing.cross(&n), jac))
-    }
-
-    /// The pre-move apex-cv factor, kept verbatim for bit parity.
-    struct Original {
-        points: Vec<Vector3<f64>>,
-        bearings: Vec<Vector3<f64>>,
-    }
-
-    impl Factor for Original {
-        fn linearize(
-            &self,
-            params: &[&[f64]],
-            residual: &mut [f64],
-            mut jacobian: Option<faer::mat::MatMut<'_, f64>>,
-        ) {
-            let pose = SE3::from_param_slice(params[0]);
-            let r = pose.rotation_so3().rotation_matrix();
-            let t = pose.translation();
-            for (i, (point, bearing)) in self.points.iter().zip(&self.bearings).enumerate() {
-                let (e, block) = original_point_residual(&r, &t, point, bearing)
-                    .unwrap_or_else(|| (Vector3::zeros(), SMatrix::zeros()));
-                residual[3 * i..3 * i + 3].copy_from_slice(e.as_slice());
-                if let Some(jac) = jacobian.as_mut() {
-                    for row in 0..3 {
-                        for col in 0..6 {
-                            *jac.rb_mut().get_mut(3 * i + row, col) = block[(row, col)];
-                        }
-                    }
-                }
-            }
-        }
-        fn residual_dim(&self) -> usize {
-            3 * self.points.len()
-        }
-        fn jacobian_shape(&self) -> (usize, usize) {
-            (3 * self.points.len(), 6)
-        }
-    }
-
-    /// Residual and Jacobian equal the apex-cv original bit for bit, including
-    /// the camera-centre fallback.
     #[test]
-    fn bit_equal_to_the_apex_cv_original() -> TestResult {
-        let truth = pose(Vector3::new(0.1, -0.2, 6.0), (0.2, 0.5, 0.1));
-        let mut points = cube_points();
-        points.push(Vector3::new(0.0, 0.0, 0.0));
-        let mut bearings = bearings_of(&truth, &points);
-        bearings.rotate_left(1);
-        let probe = pose(Vector3::new(0.15, -0.1, 6.2), (0.18, 0.48, 0.12));
-        let old = Original {
-            points: points.clone(),
-            bearings: bearings.clone(),
-        };
-        let new = BearingReprojectionFactor::new(points, bearings)?;
-        bit_parity(&old, &new, &[probe.as_param_slice()])?;
-        Ok(())
+    fn constructor_rejects_bad_bearings() {
+        let point = Vector3::new(0.0, 0.0, 4.0);
+        for bad in [
+            Vector3::zeros(),
+            Vector3::new(0.0, 0.0, 2.0),
+            Vector3::new(0.0, 0.0, 1.001),
+            Vector3::new(f64::NAN, 0.0, 1.0),
+            Vector3::new(f64::INFINITY, 0.0, 0.0),
+        ] {
+            assert!(
+                BearingReprojectionFactor::new(vec![point, point], vec![Vector3::z(), bad])
+                    .is_err(),
+                "bearing {bad:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn constructor_rejects_non_finite_points() {
+        for bad in [
+            Vector3::new(f64::NAN, 0.0, 4.0),
+            Vector3::new(0.0, f64::INFINITY, 4.0),
+        ] {
+            assert!(BearingReprojectionFactor::new(vec![bad], vec![Vector3::z()]).is_err());
+        }
     }
 }

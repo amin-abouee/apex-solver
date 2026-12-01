@@ -2829,15 +2829,16 @@ fn sampson_essential_factor_recovers_rotation_and_direction()
     Ok(())
 }
 
-/// The bearing reprojection factor recovers a camera-from-world pose from
-/// fixed points and their measured bearings.
+/// The bearing reprojection factor recovers a camera-in-world pose `T_wc`
+/// from fixed points and their measured camera-frame bearings.
 #[test]
 fn bearing_reprojection_factor_recovers_a_camera_pose() -> Result<(), Box<dyn std::error::Error>> {
-    let truth = SE3::new(
+    // The camera-from-world transform puts the points about 5 m in front.
+    let camera_from_world = SE3::new(
         Vector3::new(0.2, -0.1, 5.0),
         UnitQuaternion::from_euler_angles(0.1, -0.2, 0.15),
     );
-    let rot = truth.rotation_so3().rotation_matrix();
+    let truth = camera_from_world.inverse(None);
     let trans = truth.translation();
     let points: Vec<Vector3<f64>> = (0..10)
         .map(|i| {
@@ -2847,7 +2848,7 @@ fn bearing_reprojection_factor_recovers_a_camera_pose() -> Result<(), Box<dyn st
         .collect();
     let bearings: Vec<Vector3<f64>> = points
         .iter()
-        .map(|p| (rot * p + trans).normalize())
+        .map(|p| camera_from_world.act(p, None, None).normalize())
         .collect();
 
     let mut problem = Problem::new(JacobianMode::Sparse);

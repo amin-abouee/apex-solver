@@ -102,9 +102,6 @@ pub struct SampsonEssentialFactor {
     bearings_2: Vec<Vector3<f64>>,
 }
 
-/// How far a bearing's norm may be from one.
-const UNIT_TOLERANCE: f64 = 1e-9;
-
 impl SampsonEssentialFactor {
     /// Create the factor from matched bearing pairs, one residual row each.
     ///
@@ -129,20 +126,10 @@ impl SampsonEssentialFactor {
             }
             .log());
         }
-        for bearing in bearings_1.iter().chain(&bearings_2) {
-            let norm = bearing.norm();
-            let deviation = (norm - 1.0).abs();
-            // A NaN norm (a NaN entry) is rejected too.
-            if deviation.is_nan() || deviation > UNIT_TOLERANCE {
-                return Err(FactorError::InvalidValue {
-                    factor: FACTOR,
-                    what: "bearing norm",
-                    requirement: "1 within 1e-9",
-                    value: norm,
-                }
-                .log());
-            }
-        }
+        crate::factors::common::validate::expect_unit_bearings(
+            FACTOR,
+            bearings_1.iter().chain(&bearings_2),
+        )?;
         Ok(Self {
             bearings_1,
             bearings_2,

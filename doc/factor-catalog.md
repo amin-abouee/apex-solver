@@ -81,7 +81,7 @@ observability in every configuration.
 | `EssentialMatrixFactor` | `EssentialMatrixFactor` | scalar epipolar residual over the relative pose (scale-free) |
 | `EssentialMatrixConstraint` | `EssentialMatrixConstraint` | measured `(R_E, u_E)` as a 6D pose constraint |
 | `SampsonEssentialFactor` | — | signed Sampson-weighted epipolar residual per bearing pair over the relative pose; scale-free, analytic Jacobian. Prefer it over `EssentialMatrixFactor` (algebraic residual) when the residual should approximate an epipolar-line distance and be invariant to the scale of `t`; it needs unit bearings and a Levenberg-Marquardt solver (the scale invariance leaves the normal equations rank deficient) |
-| `BearingReprojectionFactor` | — | pose-only, fixed world points, 3-D cross-product residual `b × normalize(R p + t)` on a camera-from-world pose |
+| `BearingReprojectionFactor` | — | pose-only, fixed world points, 3-D cross-product residual `b × normalize(T_wc⁻¹ ⊙ p)` on a camera-in-world pose `T_wc`; unit bearings validated; a point at the camera centre gets a constant unit-norm penalty with zero Jacobian |
 | `ProjectionFactor<CAM, OP>` | `GenericProjectionFactor` | 9 camera models, pose/point/intrinsics flags, smooth cheirality penalty |
 | `DepthFactor` / `OneSidedDepthFactor` | OKVIS `DepthErrorT` | 1D depth on a homogeneous landmark; one-sided variant penalizes only too-near points |
 | `HomogeneousPointFactor` | `HomogeneousPointFactor` | unary prior on an R⁴ homogeneous landmark |

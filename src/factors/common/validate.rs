@@ -237,6 +237,31 @@ pub(crate) fn expect_point_and_sigma(
     Ok(())
 }
 
+/// How far a measured bearing's norm may be from one.
+pub(crate) const UNIT_TOLERANCE: f64 = 1e-9;
+
+/// Every bearing finite and of unit norm within [`UNIT_TOLERANCE`]; this
+/// rejects zero, non-unit, NaN and infinite bearings.
+pub(crate) fn expect_unit_bearings<'a>(
+    factor: &'static str,
+    bearings: impl IntoIterator<Item = &'a nalgebra::Vector3<f64>>,
+) -> FactorResult<()> {
+    for bearing in bearings {
+        expect_finite(factor, "bearing", bearing.iter())?;
+        let norm = bearing.norm();
+        if (norm - 1.0).abs() > UNIT_TOLERANCE {
+            return Err(FactorError::InvalidValue {
+                factor,
+                what: "bearing norm",
+                requirement: "1 within 1e-9",
+                value: norm,
+            }
+            .log());
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -256,5 +281,22 @@ mod tests {
         assert!(expect_manifolds(&[&se23, &rn7], &["SE23", "SE3"], "m").is_err());
         assert!(expect_manifolds(&[&se23], &["SE23", "SE3"], "m").is_err());
         assert!(expect_block_sizes(&[&se23, &rn7], &[10, 7], "m").is_ok());
+    }
+
+    #[test]
+    fn unit_bearings_reject_zero_non_unit_and_non_finite() {
+        use nalgebra::Vector3;
+        let unit = Vector3::new(0.6, 0.0, 0.8);
+        assert!(expect_unit_bearings("b", &[unit, Vector3::z()]).is_ok());
+        let almost = Vector3::new(0.0, 0.0, 1.0 + 1e-12);
+        assert!(expect_unit_bearings("b", &[almost]).is_ok());
+        for bad in [
+            Vector3::zeros(),
+            Vector3::new(0.0, 0.0, 1.001),
+            Vector3::new(f64::NAN, 0.0, 1.0),
+            Vector3::new(f64::INFINITY, 0.0, 0.0),
+        ] {
+            assert!(expect_unit_bearings("b", &[unit, bad]).is_err());
+        }
     }
 }
