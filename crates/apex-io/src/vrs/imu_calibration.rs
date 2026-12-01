@@ -26,6 +26,10 @@ impl AriaRecording {
             }
             .log()
         })?;
-        Ok(ImuRectification::parse(text, sensor.label(), sensor.label())?)
+        Ok(ImuRectification::parse(
+            text,
+            sensor.label(),
+            sensor.label(),
+        )?)
     }
 }
