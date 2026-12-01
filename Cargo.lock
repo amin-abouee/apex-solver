@@ -338,7 +338,7 @@ dependencies = [
 [[package]]
 name = "apex-sensor-models"
 version = "0.5.0"
-source = "git+https://github.com/amin-abouee/apex-sensor-models?branch=main#b5459ee5f29f89da43559a2bff7a03dc83e718f6"
+source = "git+https://github.com/amin-abouee/apex-sensor-models?branch=main#f487d4ad8e4380c8684b44546c879f9899805453"
 dependencies = [
  "apex-manifolds",
  "nalgebra 0.35.0",
@@ -12109,7 +12109,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.6",
  "windows-sys 0.61.2",
