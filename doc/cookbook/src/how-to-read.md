@@ -9,7 +9,7 @@
 | to pick an optimizer or a linear solver | [Choosing a Solver](./optimizer/choosing.md) |
 | to implement marginalization | Part IV, and [The First-Estimate Policy](./core/first-estimate.md) |
 | to use one of the crate's factors | Part III, by family |
-| to migrate | [Migrating 1.4 → 1.5 → 1.6](./tools/migration.md) |
+| to migrate | [Migrating 1.4 → 1.5 → 1.6 → 1.7](./tools/migration.md) |
 | to see a solve happen | [Observers: Rerun](./tools/observers.md) |
 
 <div class="apx apx-note">

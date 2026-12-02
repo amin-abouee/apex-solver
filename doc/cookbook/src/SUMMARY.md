@@ -66,7 +66,7 @@
 - [The Examples](./tools/examples.md)
 - [Errors, Logging and the Prelude](./tools/errors-and-logging.md)
 - [Benchmarks and Performance](./tools/benchmarks.md)
-- [Migrating 1.4 → 1.5 → 1.6](./tools/migration.md)
+- [Migrating 1.4 → 1.5 → 1.6 → 1.7](./tools/migration.md)
 - [Code Map](./tools/code-map.md)
 - [The Crate Cookbooks](./tools/crate-cookbooks.md)
 - [Symbol Glossary](./appendix/glossary.md)

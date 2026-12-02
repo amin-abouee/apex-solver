@@ -35,9 +35,28 @@ and continuous-time B-spline math and spline factors moved to `apex-cv` so `apex
   rejects non-finite points and bearings that are not finite unit vectors.
 - Geometric, visual, navigation, motion, and calibration factors are now generic over capability
   traits (`ActsOnPoints3`, `RigidPose`, `HasRotation`, `HasTranslation3`, `HasVelocity`,
-  `ConstDoF`, `Position3`, `Velocity3`) with backward-compatible defaults (`SE3`, `SO3`, `Rn`).
-  Unsized coercion sites (such as `Box::new(Factor::new(...))`) may require an explicit type
-  parameter such as `::<SE3>` or `::<SO3>`.
+  `ConstDoF`, `Position3`, `Velocity3`) with defaults (`SE3`, `SE23`, `Rn`). Rust does not apply a
+  default type parameter when it infers a bare constructor call, so some 1.6 calls now fail with
+  "type annotations needed" (E0282):
+  - `PoseRotationPrior`, `PoseTranslationPrior`, `EssentialMatrixFactor`,
+    `EssentialMatrixConstraint`, `GpsAsyncFactor`, `GpsVelocityFactor`, `PseudorangeFactor` and
+    `DopplerFactor` had no type parameter before: write the group, e.g.
+    `PoseTranslationPrior::<SE3>::new(t)` or `PseudorangeFactor::<Rn>::new(..)`;
+  - `InverseDepthFactor`, `SmartProjectionFactor`, `ExtrinsicProjectionFactor` and
+    `TimeOffsetProjectionFactor` gained a group parameter after the camera: name the camera
+    (`InverseDepthFactor::<PinholeCamera>::new(..)`, which takes the default group) or annotate the
+    type of the binding.
+- `PoseRotationPrior::new` and its `measured_rotation` field take an `SO3` instead of an `SE3`;
+  pass `pose.rotation_so3()` or use `PoseRotationPrior::from_pose(&pose)`.
+- `PlanarMotionFactor`, `PosePoseRangeFactor` and `PosePointRangeFactor` require `HasTranslation3`,
+  and `AttitudeFactor` requires `HasRotation`, instead of `ActsOnPoints3`; `BarometricFactor`
+  requires `HasTranslation3`. `SO3` is no longer accepted where a translation is required.
+- `GicpFactor` no longer exposes the `target_covariance`, `body_covariance` and `combined` fields.
+- `factors::lidar::PrecomputedPlane::new` and `lidar_plane_factor_isotropic` return a
+  `FactorResult` and reject a non-finite point or a degenerate normal.
+- Removed `optimizer::notify_observers`; use `notify_observers_generic`.
+- `linearizer::AssemblyBackend` has a new required method, `hessian_as_sparse`; implementers
+  outside the crate must add it.
 - Variable validation strictly checks expected manifold names (including `Rn`) rather than parameter
   vector length alone.
 

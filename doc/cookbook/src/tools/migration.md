@@ -1,4 +1,4 @@
-# Migrating 1.4 → 1.5 → 1.6
+# Migrating 1.4 → 1.5 → 1.6 → 1.7
 
 The crate's API has changed twice recently, in ways that affect every
 consumer. This chapter is the migration guide: what changed, why, and the
@@ -163,6 +163,20 @@ back-compatibility module aliases go too: `apex_solver::manifold` and
 | `ErrorLogging` is `apex_solver::ErrorLogging`, defined in the crate's `error.rs` (bounded on `std::error::Error`); `chain()` / `chain_compact()` come from `ErrorChainExt` | `use apex_solver::{ErrorChainExt, ErrorLogging};` |
 
 </div>
+
+## 3a. 1.6 → 1.7 — companion crates and generic factors
+
+| Change | Migration |
+|---|---|
+| `apex_solver::apex_camera_models` is now `apex_solver::apex_sensor_models`; `apex-io` and `apex-sensor-models` are 0.7, `apex-manifolds` is 0.6 | update the three requirements together |
+| B-splines, spline factors and `Se2PatchFactor` are not in the solver | take them from `apex-cv` |
+| Factors that gained a group parameter no longer infer it from a bare `new` call | `PoseTranslationPrior::<SE3>::new(t)`, `InverseDepthFactor::<PinholeCamera>::new(..)`, or annotate the binding |
+| `PoseRotationPrior::new` takes `SO3` | `pose.rotation_so3()` or `PoseRotationPrior::from_pose(&pose)` |
+| Range and planar-motion factors need `HasTranslation3` | use a group with a translation (`SE3`, `SE23`, `Sim3`, `SGal3`) |
+| `PrecomputedPlane::new`, `lidar_plane_factor_isotropic` return `FactorResult` | add `?` |
+| `GicpFactor` covariance fields removed | keep your own copy of the inputs |
+| `optimizer::notify_observers` removed | `notify_observers_generic` |
+| `AssemblyBackend` requires `hessian_as_sparse` | implement it in custom backends |
 
 ## 4. A migration checklist
 
