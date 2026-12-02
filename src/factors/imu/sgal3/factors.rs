@@ -37,6 +37,7 @@
 //! valid registration. See `residuals_vanish_at_ground_truth_with_nonzero_
 //! absolute_time` and the Jacobian-FD counterpart in `tests.rs`.
 
+use apex_manifolds::rn::Rn;
 use apex_manifolds::sgal3::{SGal3, SGal3Tangent};
 use apex_manifolds::{LieGroup, Tangent};
 use nalgebra::{Matrix3, SMatrix, SVector, UnitQuaternion, Vector3};
@@ -48,10 +49,10 @@ use crate::core::variable::ManifoldVariable;
 use crate::factors::Factor;
 use crate::factors::FactorResult;
 use crate::factors::common::math::skew;
-use crate::factors::common::validate::expect_block_sizes;
+use crate::factors::common::validate::{expect_count, expect_manifold, expect_size};
 use crate::factors::imu::ImuPreintegration;
 use crate::factors::imu::SpeedAndBiasExt;
-use crate::factors::imu::common::{split_bias, write_jacobian};
+use crate::factors::imu::common::{kinematic_to_t0, split_bias, write_jacobian};
 
 /// Default standard deviation on the inter-keyframe time constraint \[s\].
 ///
@@ -268,6 +269,7 @@ pub struct ImuFactor {
 
 impl ImuFactor {
     /// Create the factor with the default time-row weight.
+    #[must_use]
     pub fn new(preintegration: ImuPreintegration) -> Self {
         Self {
             preintegration,
@@ -276,6 +278,7 @@ impl ImuFactor {
     }
 
     /// Override the standard deviation of the inter-keyframe time constraint.
+    #[must_use]
     pub fn with_time_sigma(mut self, sigma: f64) -> Self {
         self.time_sigma = sigma;
         self
@@ -285,18 +288,6 @@ impl ImuFactor {
     pub fn preintegration(&self) -> &ImuPreintegration {
         &self.preintegration
     }
-}
-
-/// Block-diagonal rotation `blkdiag(ΔR, ΔR, ΔR)` mapping `SGal3::right_minus`
-/// kinematic residuals (frame `t1`) back into frame `t0`, where
-/// `ImuPreintegration::p_delta` and `square_root_information` are expressed.
-fn kinematic_to_t0(preint: &ImuPreintegration) -> SMatrix<f64, 9, 9> {
-    let rot = preint.delta_q().to_rotation_matrix().into_inner();
-    let mut r9 = SMatrix::<f64, 9, 9>::zeros();
-    r9.fixed_view_mut::<3, 3>(0, 0).copy_from(&rot);
-    r9.fixed_view_mut::<3, 3>(3, 3).copy_from(&rot);
-    r9.fixed_view_mut::<3, 3>(6, 6).copy_from(&rot);
-    r9
 }
 
 impl Factor for ImuFactor {
@@ -358,11 +349,12 @@ impl Factor for ImuFactor {
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
-        expect_block_sizes(
-            variables,
-            &[SGal3::REP_SIZE, SGal3::REP_SIZE, 6],
-            "ImuFactor expects [SGal3 state_i, SGal3 state_j, bias]",
-        )
+        const FACTOR: &str = "SGal3ImuFactor";
+        expect_count(variables, 3, FACTOR)?;
+        expect_manifold(variables[0], 0, SGal3::NAME, FACTOR)?;
+        expect_manifold(variables[1], 1, SGal3::NAME, FACTOR)?;
+        expect_manifold(variables[2], 2, Rn::NAME, FACTOR)?;
+        expect_size(variables[2], 2, 6, FACTOR)
     }
 }
 
@@ -394,6 +386,7 @@ pub struct CombinedImuFactor {
 
 impl CombinedImuFactor {
     /// Create the factor with the default time-row weight.
+    #[must_use]
     pub fn new(preintegration: ImuPreintegration) -> Self {
         Self {
             preintegration,
@@ -402,6 +395,7 @@ impl CombinedImuFactor {
     }
 
     /// Override the standard deviation of the inter-keyframe time constraint.
+    #[must_use]
     pub fn with_time_sigma(mut self, sigma: f64) -> Self {
         self.time_sigma = sigma;
         self
@@ -494,10 +488,13 @@ impl Factor for CombinedImuFactor {
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
-        expect_block_sizes(
-            variables,
-            &[SGal3::REP_SIZE, 6, SGal3::REP_SIZE, 6],
-            "CombinedImuFactor expects [SGal3 state_i, bias_i, SGal3 state_j, bias_j]",
-        )
+        const FACTOR: &str = "SGal3CombinedImuFactor";
+        expect_count(variables, 4, FACTOR)?;
+        expect_manifold(variables[0], 0, SGal3::NAME, FACTOR)?;
+        expect_manifold(variables[1], 1, Rn::NAME, FACTOR)?;
+        expect_size(variables[1], 1, 6, FACTOR)?;
+        expect_manifold(variables[2], 2, SGal3::NAME, FACTOR)?;
+        expect_manifold(variables[3], 3, Rn::NAME, FACTOR)?;
+        expect_size(variables[3], 3, 6, FACTOR)
     }
 }

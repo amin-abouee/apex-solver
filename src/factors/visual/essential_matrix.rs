@@ -21,6 +21,8 @@ use nalgebra::{Matrix3, Vector3};
 
 use crate::core::variable::ManifoldVariable;
 use crate::error::ErrorLogging;
+use crate::factors::common::math::skew;
+use crate::factors::common::validate::expect_manifolds;
 use crate::factors::{Factor, FactorError, FactorResult};
 
 /// Scalar epipolar residual per 2D–2D point pair, over the relative pose.
@@ -86,10 +88,15 @@ impl Factor for EssentialMatrixFactor {
                 // undefined; bounded constant residual keeps the factor from
                 // becoming a free cost reduction.
                 residual[i] = 1.0;
+                if let Some(jac) = jacobian.as_mut() {
+                    for c in 0..6 {
+                        *jac.rb_mut().get_mut(i, c) = 0.0;
+                    }
+                }
                 continue;
             }
             let u = translation / t_norm;
-            let u_x = Matrix3::new(0.0, -u.z, u.y, u.z, 0.0, -u.x, -u.y, u.x, 0.0);
+            let u_x = skew(&u);
             let m = rotation * p1;
             let e_row = p2.transpose() * u_x * rotation; // 1×3, = p2ᵀ[u]×R
             residual[i] = (e_row * p1)[(0, 0)];
@@ -104,8 +111,7 @@ impl Factor for EssentialMatrixFactor {
             let d_rho = (proj.transpose() * rotation) / t_norm;
 
             // ∂r/∂δθ: −(p2ᵀ[u]×R)·p̂₁
-            let p1_x = Matrix3::new(0.0, -p1.z, p1.y, p1.z, 0.0, -p1.x, -p1.y, p1.x, 0.0);
-            let d_theta = -(e_row * p1_x);
+            let d_theta = -(e_row * skew(p1));
 
             for c in 0..3 {
                 *jac.rb_mut().get_mut(i, c) = d_rho[(0, c)];
@@ -123,11 +129,7 @@ impl Factor for EssentialMatrixFactor {
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
-        crate::factors::common::validate::expect_block_sizes(
-            variables,
-            &[SE3::REP_SIZE],
-            "EssentialMatrixFactor",
-        )
+        expect_manifolds(variables, &["SE3"], "EssentialMatrixFactor")
     }
 }
 
@@ -203,6 +205,7 @@ impl Factor for EssentialMatrixConstraint {
         }
 
         let Some(mut jac) = jacobian else { return };
+        jac.rb_mut().fill(0.0);
 
         // ∂Log(R_Eᵀ R exp(δθ))/∂δθ = Jr⁻¹(θ); translation perturbation does
         // not affect the rotation.
@@ -236,11 +239,7 @@ impl Factor for EssentialMatrixConstraint {
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
-        crate::factors::common::validate::expect_block_sizes(
-            variables,
-            &[SE3::REP_SIZE],
-            "EssentialMatrixConstraint",
-        )
+        expect_manifolds(variables, &["SE3"], "EssentialMatrixConstraint")
     }
 }
 
@@ -399,6 +398,29 @@ mod tests {
         assert!(EssentialMatrixFactor::new(vec![], vec![]).is_err());
         assert!(EssentialMatrixFactor::new(vec![Vector3::zeros()], vec![]).is_err());
         assert!(EssentialMatrixConstraint::new(SO3::identity(), Vector3::zeros()).is_err());
+
+        let factor = EssentialMatrixFactor::new(vec![Vector3::z()], vec![Vector3::z()])?;
+        let mut r = [0.0; 1];
+        let mut j_buf = [999.0; 6];
+        let j = faer::mat::MatMut::from_column_major_slice_mut(&mut j_buf, 1, 6);
+        factor.linearize(&[SE3::identity().as_param_slice()], &mut r, Some(j));
+        assert!(j_buf.iter().all(|v| *v == 0.0));
+
+        let constraint = EssentialMatrixConstraint::new(SO3::identity(), Vector3::z())?;
+        let mut rc = [0.0; 6];
+        let mut jc_buf = [999.0; 36];
+        let jc = faer::mat::MatMut::from_column_major_slice_mut(&mut jc_buf, 6, 6);
+        constraint.linearize(&[SE3::identity().as_param_slice()], &mut rc, Some(jc));
+        for row in 0..3 {
+            for col in 0..3 {
+                assert_eq!(jc_buf[col * 6 + row], 0.0);
+            }
+        }
+        for row in 3..6 {
+            for col in 0..6 {
+                assert_eq!(jc_buf[col * 6 + row], 0.0);
+            }
+        }
         Ok(())
     }
 }

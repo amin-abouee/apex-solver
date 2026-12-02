@@ -88,6 +88,7 @@ impl Factor for Relative4DofFactor {
         residual[3] = wrap(yaw_j - yaw_i - self.delta_yaw);
 
         let Some(mut jac) = jacobian else { return };
+        jac.rb_mut().fill(0.0);
         let r_i_t = self.tilt_i.transpose() * rot_z(yaw_i).transpose();
         // d(Rz(ψ)ᵀ d)/dψ = -e_z × (Rz(ψ)ᵀ d)
         let dyaw = -(self.tilt_i.transpose() * Vector3::z().cross(&u));
@@ -199,5 +200,23 @@ mod tests {
     fn it_wants_two_rn4_variables() {
         let factor = Relative4DofFactor::new(Matrix3::identity(), Vector3::zeros(), 0.0);
         assert!(factor.validate_variables(&[]).is_err());
+    }
+
+    #[test]
+    fn zeros_untouched_jacobian_entries() {
+        let factor = Relative4DofFactor::new(Matrix3::identity(), Vector3::zeros(), 0.0);
+        let mut r = [0.0; 4];
+        let mut jac = Mat::from_fn(4, 8, |_, _| 999.0);
+        factor.linearize(
+            &[&[0.1, 0.2, 0.3, 0.4], &[0.5, 0.6, 0.7, 0.8]],
+            &mut r,
+            Some(jac.as_mut()),
+        );
+        for col in [0, 1, 2, 4, 5, 6] {
+            assert_eq!(jac[(3, col)], 0.0, "row 3 col {col} must be zeroed");
+        }
+        for row in 0..3 {
+            assert_eq!(jac[(row, 7)], 0.0, "row {row} col 7 must be zeroed");
+        }
     }
 }

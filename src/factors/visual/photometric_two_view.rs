@@ -141,6 +141,7 @@ impl<G: ActsOnPoints3, CAM: CameraModel> PhotometricTwoViewFactor<G, CAM> {
     /// `[X, X_ref ∈ G, T_SC ∈ SE3]`, and both poses and the extrinsic move
     /// together — the consistent form when the reference frame is itself
     /// being estimated.
+    #[must_use]
     pub fn with_free_reference(mut self) -> Self {
         self.free_reference = true;
         self
@@ -148,11 +149,9 @@ impl<G: ActsOnPoints3, CAM: CameraModel> PhotometricTwoViewFactor<G, CAM> {
 
     /// Offsets of a `size × size` patch centred on the projected point, one
     /// pixel apart.
+    #[must_use]
     pub fn offsets_square(size: usize) -> Vec<Vector2<f64>> {
-        let half = (size as f64 - 1.0) / 2.0;
-        (0..size * size)
-            .map(|k| Vector2::new((k % size) as f64 - half, (k / size) as f64 - half))
-            .collect()
+        super::photometric_patch::PhotometricPatchFactor::<G, CAM>::square_offsets(size, 1.0)
     }
 
     /// Camera → world of body `body` through extrinsic `t_sc`.
@@ -167,52 +166,70 @@ impl<G: ActsOnPoints3, CAM: CameraModel> PhotometricTwoViewFactor<G, CAM> {
         r.iter().all(|v| v.is_finite()).then_some((origin, r))
     }
 
-    /// The residual at `(body, t_sc)`, or `None` if the patch leaves either
-    /// image or the geometry degenerates.
-    fn residual_at(&self, body: &G, reference: &G, t_sc: &SE3) -> Option<Vec<f64>> {
-        let (origin, rotation) = Self::camera_pose(body, t_sc)?;
-        let (r_origin, r_rotation) = Self::camera_pose(reference, t_sc)?;
+    /// Write the residual at `(body, reference, t_sc)` into `out`, returning
+    /// `false` if the patch leaves either image or the geometry degenerates.
+    fn write_residual_at(
+        &self,
+        body: &G,
+        reference_pose: &G,
+        t_sc: &SE3,
+        out: &mut [f64],
+        curr_buf: &mut [f64],
+        ref_buf: &mut [f64],
+    ) -> bool {
+        let Some((origin, rotation)) = Self::camera_pose(body, t_sc) else {
+            return false;
+        };
+        let Some((r_origin, r_rotation)) = Self::camera_pose(reference_pose, t_sc) else {
+            return false;
+        };
         let in_camera = rotation.transpose() * (self.point - origin);
         if in_camera.z <= 0.0 {
-            return None;
+            return false;
         }
         // Projection and unprojection failures below are expected per-residual
         // outcomes (D3): the residual is unavailable and nothing is logged.
-        let centre = self.camera.project(&in_camera).ok()?;
-        let mut current = Vec::with_capacity(self.offsets.len());
-        let mut reference = Vec::with_capacity(self.offsets.len());
-        for offset in self.offsets.iter() {
+        let Ok(centre) = self.camera.project(&in_camera) else {
+            return false;
+        };
+        for (i, offset) in self.offsets.iter().enumerate() {
             let u = centre + offset;
-            let ray = rotation * self.camera.unproject(&u).ok()?;
+            let Ok(unproj) = self.camera.unproject(&u) else {
+                return false;
+            };
+            let ray = rotation * unproj;
             let along = ray.dot(&self.normal);
             if along.abs() < 1e-9 {
-                return None;
+                return false;
             }
             let distance = (self.point - origin).dot(&self.normal) / along;
             if distance <= 0.0 {
-                return None;
+                return false;
             }
             let on_plane = origin + ray * distance;
             let seen = r_rotation.transpose() * (on_plane - r_origin);
             if seen.z <= 0.0 {
-                return None;
+                return false;
             }
-            let v = self.camera.project(&seen).ok()?;
-            current.push(self.current.sample(u.x, u.y)?.0);
-            reference.push(self.reference.sample(v.x, v.y)?.0);
+            let Ok(v) = self.camera.project(&seen) else {
+                return false;
+            };
+            let Some((c_val, _)) = self.current.sample(u.x, u.y) else {
+                return false;
+            };
+            let Some((r_val, _)) = self.reference.sample(v.x, v.y) else {
+                return false;
+            };
+            curr_buf[i] = c_val;
+            ref_buf[i] = r_val;
         }
-        let n = current.len() as f64;
-        let (mc, mr) = (
-            current.iter().sum::<f64>() / n,
-            reference.iter().sum::<f64>() / n,
-        );
-        Some(
-            current
-                .iter()
-                .zip(&reference)
-                .map(|(c, r)| ((c - mc) - self.gain * (r - mr)) / self.sigma)
-                .collect(),
-        )
+        let n = self.offsets.len() as f64;
+        let mc = curr_buf.iter().sum::<f64>() / n;
+        let mr = ref_buf.iter().sum::<f64>() / n;
+        for ((dst, &c), &r) in out.iter_mut().zip(curr_buf.iter()).zip(ref_buf.iter()) {
+            *dst = ((c - mc) - self.gain * (r - mr)) / self.sigma;
+        }
+        true
     }
 }
 
@@ -233,56 +250,137 @@ where
             false => self.reference_body.clone(),
         };
         let t_sc = SE3::from_param_slice(params[if self.free_reference { 2 } else { 1 }]);
+        let m = self.offsets.len();
+        let mut curr_buf = vec![0.0; m];
+        let mut ref_buf = vec![0.0; m];
+
         let mut jac = jacobian;
         if let Some(jac) = jac.as_mut() {
-            for row in 0..jac.nrows() {
-                for col in 0..jac.ncols() {
-                    *jac.rb_mut().get_mut(row, col) = 0.0;
-                }
-            }
+            jac.rb_mut().fill(0.0);
         }
-        let Some(at) = self.residual_at(&body, &reference, &t_sc) else {
+        if !self.write_residual_at(
+            &body,
+            &reference,
+            &t_sc,
+            residual,
+            &mut curr_buf,
+            &mut ref_buf,
+        ) {
             residual.fill(0.0);
             return;
-        };
-        residual.copy_from_slice(&at);
+        }
         let Some(jac) = jac.as_mut() else {
             return;
         };
-        // Forward differences on each block's tangent.
+
+        // Central differences on each block's tangent with reused scratch buffers.
         let dof = G::TangentVector::DIM;
-        let mut write = |column: usize, moved: Option<Vec<f64>>| {
-            if let Some(values) = moved {
-                for (row, (value, base)) in values.iter().zip(&at).enumerate() {
-                    *jac.rb_mut().get_mut(row, column) = (value - base) / STEP;
+        let mut plus_buf = vec![0.0; m];
+        let mut minus_buf = vec![0.0; m];
+        let mut tan_buf = vec![0.0; dof.max(SE3::DOF)];
+
+        let write_col =
+            |jac: &mut faer::mat::MatMut<'_, f64>, col: usize, plus: &[f64], minus: &[f64]| {
+                for row in 0..m {
+                    *jac.rb_mut().get_mut(row, col) = (plus[row] - minus[row]) / (2.0 * STEP);
                 }
-            }
-        };
-        let unit = |n: usize, k: usize| {
-            let mut t = vec![0.0; n];
-            t[k] = STEP;
-            t
-        };
+            };
+
         for k in 0..dof {
-            let moved = body.right_plus(&G::TangentVector::from_slice(&unit(dof, k)), None, None);
-            write(k, self.residual_at(&moved, &reference, &t_sc));
+            tan_buf[..dof].fill(0.0);
+            tan_buf[k] = STEP;
+            let moved_p =
+                body.right_plus(&G::TangentVector::from_slice(&tan_buf[..dof]), None, None);
+            tan_buf[k] = -STEP;
+            let moved_m =
+                body.right_plus(&G::TangentVector::from_slice(&tan_buf[..dof]), None, None);
+            if self.write_residual_at(
+                &moved_p,
+                &reference,
+                &t_sc,
+                &mut plus_buf,
+                &mut curr_buf,
+                &mut ref_buf,
+            ) && self.write_residual_at(
+                &moved_m,
+                &reference,
+                &t_sc,
+                &mut minus_buf,
+                &mut curr_buf,
+                &mut ref_buf,
+            ) {
+                write_col(jac, k, &plus_buf, &minus_buf);
+            }
         }
+
         let mut column = dof;
         if self.free_reference {
             for k in 0..dof {
-                let moved =
-                    reference.right_plus(&G::TangentVector::from_slice(&unit(dof, k)), None, None);
-                write(column + k, self.residual_at(&body, &moved, &t_sc));
+                tan_buf[..dof].fill(0.0);
+                tan_buf[k] = STEP;
+                let moved_p = reference.right_plus(
+                    &G::TangentVector::from_slice(&tan_buf[..dof]),
+                    None,
+                    None,
+                );
+                tan_buf[k] = -STEP;
+                let moved_m = reference.right_plus(
+                    &G::TangentVector::from_slice(&tan_buf[..dof]),
+                    None,
+                    None,
+                );
+                if self.write_residual_at(
+                    &body,
+                    &moved_p,
+                    &t_sc,
+                    &mut plus_buf,
+                    &mut curr_buf,
+                    &mut ref_buf,
+                ) && self.write_residual_at(
+                    &body,
+                    &moved_m,
+                    &t_sc,
+                    &mut minus_buf,
+                    &mut curr_buf,
+                    &mut ref_buf,
+                ) {
+                    write_col(jac, column + k, &plus_buf, &minus_buf);
+                }
             }
             column += dof;
         }
+
         for k in 0..SE3::DOF {
-            let moved = t_sc.right_plus(
-                &<SE3 as LieGroup>::TangentVector::from_slice(&unit(SE3::DOF, k)),
+            tan_buf[..SE3::DOF].fill(0.0);
+            tan_buf[k] = STEP;
+            let moved_p = t_sc.right_plus(
+                &<SE3 as LieGroup>::TangentVector::from_slice(&tan_buf[..SE3::DOF]),
                 None,
                 None,
             );
-            write(column + k, self.residual_at(&body, &reference, &moved));
+            tan_buf[k] = -STEP;
+            let moved_m = t_sc.right_plus(
+                &<SE3 as LieGroup>::TangentVector::from_slice(&tan_buf[..SE3::DOF]),
+                None,
+                None,
+            );
+            if self.write_residual_at(
+                &body,
+                &reference,
+                &moved_p,
+                &mut plus_buf,
+                &mut curr_buf,
+                &mut ref_buf,
+            ) && self.write_residual_at(
+                &body,
+                &reference,
+                &moved_m,
+                &mut minus_buf,
+                &mut curr_buf,
+                &mut ref_buf,
+            ) {
+                write_col(jac, column + k, &plus_buf, &minus_buf);
+            }
         }
     }
 
@@ -304,13 +402,9 @@ where
             true => expect_manifolds(
                 variables,
                 &[G::NAME, G::NAME, SE3::NAME],
-                "PhotometricTwoViewFactor expects [state, reference state, camera extrinsic]",
+                "PhotometricTwoViewFactor",
             ),
-            false => expect_manifolds(
-                variables,
-                &[G::NAME, SE3::NAME],
-                "PhotometricTwoViewFactor expects [state, camera extrinsic]",
-            ),
+            false => expect_manifolds(variables, &[G::NAME, SE3::NAME], "PhotometricTwoViewFactor"),
         }
     }
 }

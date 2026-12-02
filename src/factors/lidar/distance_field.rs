@@ -67,6 +67,7 @@ impl<G: ActsOnPoints3, F: DistanceField> IcpFactor<G, F> {
     /// * `field` — distance field in frame A
     /// * `point_b` — 3D point in frame B
     /// * `sigma_measurement` — measurement noise standard deviation
+    #[must_use]
     pub fn new(field: F, point_b: Vector3<f64>, sigma_measurement: f64) -> Self {
         Self {
             field,

@@ -312,7 +312,8 @@ mod tests {
                     .map_err(|e| e.to_string())?;
             finite_diff_jacobian_parity(&gicp, &pair::<G>(), TOL).map_err(name)?;
             let icp = IcpFactor::<G, _>::new(
-                PrecomputedPlane::new(Vector3::new(0.0, 0.0, 1.0), Vector3::new(0.1, 0.2, 1.0)),
+                PrecomputedPlane::new(Vector3::new(0.0, 0.0, 1.0), Vector3::new(0.1, 0.2, 1.0))
+                    .map_err(|e| e.to_string())?,
                 Vector3::new(0.3, 0.1, -0.4),
                 0.05,
             );

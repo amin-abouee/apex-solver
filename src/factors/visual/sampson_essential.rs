@@ -247,9 +247,9 @@ impl Factor for SampsonEssentialFactor {
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
-        crate::factors::common::validate::expect_block_sizes(
+        crate::factors::common::validate::expect_manifolds(
             variables,
-            &[SE3::REP_SIZE],
+            &[SE3::NAME],
             "SampsonEssentialFactor",
         )
     }

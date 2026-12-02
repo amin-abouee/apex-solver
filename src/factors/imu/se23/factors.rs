@@ -22,6 +22,7 @@
 //! `right_minus`, `compose`, `inverse`/`adjoint` all report their Jacobians in
 //! the group's right convention.
 
+use apex_manifolds::rn::Rn;
 use apex_manifolds::se23::{Matrix9, SE23, SE23Tangent};
 use apex_manifolds::{LieGroup, Tangent};
 use nalgebra::{Matrix3, SMatrix, SVector, Vector2, Vector3};
@@ -29,9 +30,9 @@ use nalgebra::{Matrix3, SMatrix, SVector, Vector2, Vector3};
 use crate::core::variable::ManifoldVariable;
 use crate::factors::Factor;
 use crate::factors::FactorResult;
-use crate::factors::common::validate::expect_block_sizes;
+use crate::factors::common::validate::{expect_count, expect_manifold, expect_size};
 use crate::factors::imu::SpeedAndBiasExt;
-use crate::factors::imu::common::{split_bias, write_jacobian};
+use crate::factors::imu::common::{kinematic_to_t0, split_bias, write_jacobian};
 use crate::factors::imu::{IMU_CALIBRATION_DIM, ImuPreintegration};
 
 /// Tangent derivatives of one interval evaluation.
@@ -192,6 +193,7 @@ pub struct ImuFactor {
 
 impl ImuFactor {
     /// Create the factor from a completed preintegration.
+    #[must_use]
     pub fn new(preintegration: ImuPreintegration) -> Self {
         Self { preintegration }
     }
@@ -200,18 +202,6 @@ impl ImuFactor {
     pub fn preintegration(&self) -> &ImuPreintegration {
         &self.preintegration
     }
-}
-
-/// Block-diagonal rotation `blkdiag(ΔR, ΔR, ΔR)` mapping `SE23::right_minus`
-/// residuals (frame `t1`) back into frame `t0`, where `ImuPreintegration::p_delta`
-/// and `square_root_information` are expressed.
-fn kinematic_to_t0(preint: &ImuPreintegration) -> Matrix9<f64> {
-    let rot = preint.delta_q().to_rotation_matrix().into_inner();
-    let mut r9 = Matrix9::<f64>::zeros();
-    r9.fixed_view_mut::<3, 3>(0, 0).copy_from(&rot);
-    r9.fixed_view_mut::<3, 3>(3, 3).copy_from(&rot);
-    r9.fixed_view_mut::<3, 3>(6, 6).copy_from(&rot);
-    r9
 }
 
 impl Factor for ImuFactor {
@@ -258,11 +248,12 @@ impl Factor for ImuFactor {
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
-        expect_block_sizes(
-            variables,
-            &[SE23::REP_SIZE, SE23::REP_SIZE, 6],
-            "ImuFactor expects [SE23 state_i, SE23 state_j, bias]",
-        )
+        const FACTOR: &str = "SE23ImuFactor";
+        expect_count(variables, 3, FACTOR)?;
+        expect_manifold(variables[0], 0, SE23::NAME, FACTOR)?;
+        expect_manifold(variables[1], 1, SE23::NAME, FACTOR)?;
+        expect_manifold(variables[2], 2, Rn::NAME, FACTOR)?;
+        expect_size(variables[2], 2, 6, FACTOR)
     }
 }
 
@@ -297,6 +288,7 @@ pub struct CombinedImuFactor {
 
 impl CombinedImuFactor {
     /// Create the factor from a completed preintegration.
+    #[must_use]
     pub fn new(preintegration: ImuPreintegration) -> Self {
         Self { preintegration }
     }
@@ -371,11 +363,14 @@ impl Factor for CombinedImuFactor {
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
-        expect_block_sizes(
-            variables,
-            &[SE23::REP_SIZE, 6, SE23::REP_SIZE, 6],
-            "CombinedImuFactor expects [SE23 state_i, bias_i, SE23 state_j, bias_j]",
-        )
+        const FACTOR: &str = "SE23CombinedImuFactor";
+        expect_count(variables, 4, FACTOR)?;
+        expect_manifold(variables[0], 0, SE23::NAME, FACTOR)?;
+        expect_manifold(variables[1], 1, Rn::NAME, FACTOR)?;
+        expect_size(variables[1], 1, 6, FACTOR)?;
+        expect_manifold(variables[2], 2, SE23::NAME, FACTOR)?;
+        expect_manifold(variables[3], 3, Rn::NAME, FACTOR)?;
+        expect_size(variables[3], 3, 6, FACTOR)
     }
 }
 
@@ -409,6 +404,7 @@ pub struct CalibratedCombinedImuFactor {
 
 impl CalibratedCombinedImuFactor {
     /// Create the factor from a completed preintegration.
+    #[must_use]
     pub fn new(preintegration: ImuPreintegration) -> Self {
         Self { preintegration }
     }
@@ -470,8 +466,74 @@ impl Factor for CalibratedCombinedImuFactor {
         let delta_temp = preint.delta_temp();
         let to_t0 = kinematic_to_t0(preint);
         let sqrt_info = preint.square_root_information();
+        let want_jac = jacobian.is_some();
 
-        if jacobian.is_none() {
+        let (correction, calib_locals) = if want_jac {
+            // Map frame-t0 position/velocity bias & calibration perturbations into
+            // SE23 right-tangent coordinates at `delta_q` via `ΔRᵀ`.
+            let dp_dbg_local = rt * preint.dp_db_g();
+            let dp_dba_local = -(rt * preint.dp_db_a());
+            let dv_dbg_local = rt * preint.dv_db_g();
+            let dv_dba_local = -(rt * preint.dv_db_a());
+
+            let dp_dgm_local = rt * preint.dp_dgm();
+            let dp_dsa_local = rt * preint.dp_dsa();
+            let dp_dcross_local = rt * preint.dp_dacc_cross();
+            let dp_dalign_local = rt * preint.dp_dacc_align();
+            let dp_dgt_local = rt * preint.dp_dgt();
+            let dp_dtm_local = rt * preint.dp_dtm();
+
+            let dv_dgm_local = rt * preint.dv_dgm();
+            let dv_dsa_local = rt * preint.dv_dsa();
+            let dv_dcross_local = rt * preint.dv_dacc_cross();
+            let dv_dalign_local = rt * preint.dv_dacc_align();
+            let dv_dgt_local = rt * preint.dv_dgt();
+            let dv_dtm_local = rt * preint.dv_dtm();
+
+            let corr = SE23Tangent::new(
+                dp_dbg_local * db_g
+                    + dp_dba_local * db_a
+                    + dp_dgm_local * dgm
+                    + dp_dsa_local * dsa
+                    + dp_dcross_local * dcross
+                    + dp_dalign_local * dalign
+                    + dp_dgt_local * dgt
+                    + dp_dtm_local * dtm,
+                dtheta_dbg * db_g
+                    + preint.dtheta_dgm() * dgm
+                    + preint.dtheta_dgt() * dgt
+                    + preint.dtheta_dtm() * dtm,
+                dv_dbg_local * db_g
+                    + dv_dba_local * db_a
+                    + dv_dgm_local * dgm
+                    + dv_dsa_local * dsa
+                    + dv_dcross_local * dcross
+                    + dv_dalign_local * dalign
+                    + dv_dgt_local * dgt
+                    + dv_dtm_local * dtm,
+            );
+            (
+                corr,
+                Some((
+                    dp_dbg_local,
+                    dp_dba_local,
+                    dv_dbg_local,
+                    dv_dba_local,
+                    dp_dgm_local,
+                    dp_dsa_local,
+                    dp_dcross_local,
+                    dp_dalign_local,
+                    dp_dgt_local,
+                    dp_dtm_local,
+                    dv_dgm_local,
+                    dv_dsa_local,
+                    dv_dcross_local,
+                    dv_dalign_local,
+                    dv_dgt_local,
+                    dv_dtm_local,
+                )),
+            )
+        } else {
             let dp_t0 = preint.dp_db_g() * db_g - preint.dp_db_a() * db_a
                 + preint.dp_dgm() * dgm
                 + preint.dp_dsa() * dsa
@@ -486,7 +548,7 @@ impl Factor for CalibratedCombinedImuFactor {
                 + preint.dv_dacc_align() * dalign
                 + preint.dv_dgt() * dgt
                 + preint.dv_dtm() * dtm;
-            let correction = SE23Tangent::new(
+            let corr = SE23Tangent::new(
                 rt * dp_t0,
                 dtheta_dbg * db_g
                     + preint.dtheta_dgm() * dgm
@@ -494,72 +556,23 @@ impl Factor for CalibratedCombinedImuFactor {
                     + preint.dtheta_dtm() * dtm,
                 rt * dv_t0,
             );
-            let delta = preint.delta_se23().right_plus(&correction, None, None);
-            let tangent = predicted.right_minus(&delta, None, None);
-            let tangent_vec = SVector::<f64, 9>::from_column_slice(tangent.as_slice());
-            let mut raw = SVector::<f64, 15>::zeros();
-            raw.fixed_rows_mut::<9>(0).copy_from(&(to_t0 * tangent_vec));
-            raw.fixed_rows_mut::<3>(9)
-                .copy_from(&(b_g_j - b_g_i - delta_temp * bias_temp));
-            raw.fixed_rows_mut::<3>(12).copy_from(&(b_a_j - b_a_i));
-            residual.copy_from_slice((sqrt_info * raw).as_slice());
-            return;
-        }
-
-        // Map frame-t0 position/velocity bias & calibration perturbations into
-        // SE23 right-tangent coordinates at `delta_q` via `ΔRᵀ`.
-        let dp_dbg_local = rt * preint.dp_db_g();
-        let dp_dba_local = -(rt * preint.dp_db_a());
-        let dv_dbg_local = rt * preint.dv_db_g();
-        let dv_dba_local = -(rt * preint.dv_db_a());
-
-        let dp_dgm_local = rt * preint.dp_dgm();
-        let dp_dsa_local = rt * preint.dp_dsa();
-        let dp_dcross_local = rt * preint.dp_dacc_cross();
-        let dp_dalign_local = rt * preint.dp_dacc_align();
-        let dp_dgt_local = rt * preint.dp_dgt();
-        let dp_dtm_local = rt * preint.dp_dtm();
-
-        let dv_dgm_local = rt * preint.dv_dgm();
-        let dv_dsa_local = rt * preint.dv_dsa();
-        let dv_dcross_local = rt * preint.dv_dacc_cross();
-        let dv_dalign_local = rt * preint.dv_dacc_align();
-        let dv_dgt_local = rt * preint.dv_dgt();
-        let dv_dtm_local = rt * preint.dv_dtm();
-
-        let correction = SE23Tangent::new(
-            dp_dbg_local * db_g
-                + dp_dba_local * db_a
-                + dp_dgm_local * dgm
-                + dp_dsa_local * dsa
-                + dp_dcross_local * dcross
-                + dp_dalign_local * dalign
-                + dp_dgt_local * dgt
-                + dp_dtm_local * dtm,
-            dtheta_dbg * db_g
-                + preint.dtheta_dgm() * dgm
-                + preint.dtheta_dgt() * dgt
-                + preint.dtheta_dtm() * dtm,
-            dv_dbg_local * db_g
-                + dv_dba_local * db_a
-                + dv_dgm_local * dgm
-                + dv_dsa_local * dsa
-                + dv_dcross_local * dcross
-                + dv_dalign_local * dalign
-                + dv_dgt_local * dgt
-                + dv_dtm_local * dtm,
-        );
+            (corr, None)
+        };
 
         let mut d_delta_d_correction = Matrix9::zeros();
-        let delta =
-            preint
-                .delta_se23()
-                .right_plus(&correction, None, Some(&mut d_delta_d_correction));
+        let delta = preint.delta_se23().right_plus(
+            &correction,
+            None,
+            want_jac.then_some(&mut d_delta_d_correction),
+        );
 
         let mut d_r_d_predicted = Matrix9::zeros();
         let mut d_r_d_delta = Matrix9::zeros();
-        let tangent =
-            predicted.right_minus(&delta, Some(&mut d_r_d_predicted), Some(&mut d_r_d_delta));
+        let tangent = predicted.right_minus(
+            &delta,
+            want_jac.then_some(&mut d_r_d_predicted),
+            want_jac.then_some(&mut d_r_d_delta),
+        );
 
         let tangent_vec = SVector::<f64, 9>::from_column_slice(tangent.as_slice());
         let mut raw = SVector::<f64, 15>::zeros();
@@ -570,7 +583,30 @@ impl Factor for CalibratedCombinedImuFactor {
 
         residual.copy_from_slice((sqrt_info * raw).as_slice());
 
-        let Some(mut jac) = jacobian else { return };
+        let (
+            Some(mut jac),
+            Some((
+                dp_dbg_local,
+                dp_dba_local,
+                dv_dbg_local,
+                dv_dba_local,
+                dp_dgm_local,
+                dp_dsa_local,
+                dp_dcross_local,
+                dp_dalign_local,
+                dp_dgt_local,
+                dp_dtm_local,
+                dv_dgm_local,
+                dv_dsa_local,
+                dv_dcross_local,
+                dv_dalign_local,
+                dv_dgt_local,
+                dv_dtm_local,
+            )),
+        ) = (jacobian, calib_locals)
+        else {
+            return;
+        };
 
         let d_predicted_d_gc = -predicted.inverse(None).adjoint();
         let mut d_gc_d_state_i = Matrix9::identity();
@@ -692,10 +728,17 @@ impl Factor for CalibratedCombinedImuFactor {
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
-        expect_block_sizes(
-            variables,
-            &[SE23::REP_SIZE, 6, SE23::REP_SIZE, 6, IMU_CALIBRATION_DIM, 3],
-            "CalibratedCombinedImuFactor expects [SE23 state_i, bias_i, SE23 state_j, bias_j, imu_calib(26), gravity(3)]",
-        )
+        const FACTOR: &str = "CalibratedCombinedImuFactor";
+        expect_count(variables, 6, FACTOR)?;
+        expect_manifold(variables[0], 0, SE23::NAME, FACTOR)?;
+        expect_manifold(variables[1], 1, Rn::NAME, FACTOR)?;
+        expect_size(variables[1], 1, 6, FACTOR)?;
+        expect_manifold(variables[2], 2, SE23::NAME, FACTOR)?;
+        expect_manifold(variables[3], 3, Rn::NAME, FACTOR)?;
+        expect_size(variables[3], 3, 6, FACTOR)?;
+        expect_manifold(variables[4], 4, Rn::NAME, FACTOR)?;
+        expect_size(variables[4], 4, IMU_CALIBRATION_DIM, FACTOR)?;
+        expect_manifold(variables[5], 5, Rn::NAME, FACTOR)?;
+        expect_size(variables[5], 5, 3, FACTOR)
     }
 }

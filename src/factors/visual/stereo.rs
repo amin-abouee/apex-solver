@@ -94,6 +94,7 @@ pub struct StereoFactor<G: ActsOnPoints3 = SE3> {
 
 impl<G: ActsOnPoints3> StereoFactor<G> {
     /// Create a stereo factor from a `(uL, uR, v)` measurement and calibration.
+    #[must_use]
     pub fn new(measurement: Vector3<f64>, calibration: StereoCalibration) -> Self {
         Self {
             measurement,
@@ -104,6 +105,7 @@ impl<G: ActsOnPoints3> StereoFactor<G> {
     }
 
     /// Enable verbose cheirality warnings.
+    #[must_use]
     pub fn with_verbose_cheirality(mut self) -> Self {
         self.verbose_cheirality = true;
         self
@@ -182,6 +184,9 @@ impl<G: ActsOnPoints3> Factor for StereoFactor<G> {
                 residual[0] = CHEIRALITY_BASE_PENALTY;
                 residual[1] = CHEIRALITY_BASE_PENALTY;
                 residual[2] = CHEIRALITY_BASE_PENALTY;
+                if let Some(mut jac) = jacobian {
+                    jac.rb_mut().fill(0.0);
+                }
                 return;
             }
         };

@@ -42,6 +42,7 @@ pub struct PlanarMotionFactor<G: ActsOnPoints3> {
 
 impl<G: ActsOnPoints3> PlanarMotionFactor<G> {
     /// Constrain the pose to the plane `z = height`.
+    #[must_use]
     pub fn new(height: f64) -> Self {
         Self {
             height,
@@ -50,6 +51,7 @@ impl<G: ActsOnPoints3> PlanarMotionFactor<G> {
     }
 
     /// Constrain the pose to the plane `z = 0`.
+    #[must_use]
     pub fn ground() -> Self {
         Self::new(0.0)
     }

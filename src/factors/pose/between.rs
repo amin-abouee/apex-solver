@@ -1,15 +1,9 @@
 use crate::core::variable::ManifoldVariable;
 use crate::factors::Factor;
 use crate::factors::FactorResult;
-use crate::factors::common::validate::expect_uniform_blocks;
+use crate::factors::common::validate::{expect_manifolds, expect_uniform_blocks};
 use apex_manifolds::{LieGroup, Tangent};
 use faer::prelude::ReborrowMut;
-
-/// The two Jacobian blocks of a between residual: `(∂r/∂k0, ∂r/∂k1)`.
-type BetweenBlocks<T> = (
-    <T as LieGroup>::JacobianMatrix,
-    <T as LieGroup>::JacobianMatrix,
-);
 
 /// Generic between factor for Lie group pose constraints.
 ///
@@ -171,70 +165,93 @@ where
     /// // Type is inferred as BetweenFactor<SE2>
     /// let factor = BetweenFactor::new(relative);
     /// ```
+    #[must_use]
     pub fn new(relative_pose: T) -> Self {
         Self { relative_pose }
     }
 
-    /// Shared residual/Jacobian chain: writes the residual and, when
-    /// `want_jacobian`, returns the `(∂r/∂k0, ∂r/∂k1)` blocks.
-    ///
-    /// Both entry points go through here so the prior and the between
-    /// constraint stay bit-for-bit consistent — same chain, same conventions.
-    fn evaluate(
+    /// Evaluate the residual and optionally write `∂r/∂k0` and `∂r/∂k1` without
+    /// cloning `T::JacobianMatrix` or computing `k0` derivatives when omitted.
+    pub(crate) fn evaluate_into(
         &self,
         k0: &[f64],
         k1: &[f64],
         residual: &mut [f64],
-        want_jacobian: bool,
-    ) -> (usize, Option<BetweenBlocks<T>>) {
+        mut jac_k0: Option<faer::mat::MatMut<'_, f64>>,
+        mut jac_k1: Option<faer::mat::MatMut<'_, f64>>,
+    ) {
         let se3_origin_k0 = T::from_param_slice(k0);
         let se3_origin_k1 = T::from_param_slice(k1);
         let se3_k0_k1_measured = &self.relative_pose;
 
+        let need_k0 = jac_k0.is_some();
+        let need_any = need_k0 || jac_k1.is_some();
+
         // Step 1: se3_origin_k1.between(se3_origin_k0) = k1⁻¹ * k0
-        let mut j_k1_k0_wrt_k1 = se3_origin_k1.zero_jacobian_for();
-        let mut j_k1_k0_wrt_k0 = se3_origin_k0.zero_jacobian_for();
+        let mut j_k1_k0_wrt_k1 = if need_any {
+            Some(se3_origin_k1.zero_jacobian_for())
+        } else {
+            None
+        };
+        let mut j_k1_k0_wrt_k0 = if need_k0 {
+            Some(se3_origin_k0.zero_jacobian_for())
+        } else {
+            None
+        };
         let se3_k1_k0 = se3_origin_k1.between(
             &se3_origin_k0,
-            Some(&mut j_k1_k0_wrt_k1),
-            Some(&mut j_k1_k0_wrt_k0),
+            j_k1_k0_wrt_k1.as_mut(),
+            j_k1_k0_wrt_k0.as_mut(),
         );
 
         // Step 2: se3_k1_k0 * se3_k0_k1_measured
-        let mut j_diff_wrt_k1_k0 = se3_k1_k0.zero_jacobian_for();
-        let se3_diff = se3_k1_k0.compose(se3_k0_k1_measured, Some(&mut j_diff_wrt_k1_k0), None);
+        let mut j_diff_wrt_k1_k0 = if need_any {
+            Some(se3_k1_k0.zero_jacobian_for())
+        } else {
+            None
+        };
+        let se3_diff = se3_k1_k0.compose(se3_k0_k1_measured, j_diff_wrt_k1_k0.as_mut(), None);
 
         // Step 3: se3_diff.log()
-        let mut j_log_wrt_diff = se3_diff.zero_jacobian_for();
-        let tangent = se3_diff.log(Some(&mut j_log_wrt_diff));
+        let mut j_log_wrt_diff = if need_any {
+            Some(se3_diff.zero_jacobian_for())
+        } else {
+            None
+        };
+        let tangent = se3_diff.log(j_log_wrt_diff.as_mut());
         let tangent_slice = tangent.as_slice();
         let dof = tangent_slice.len();
 
         residual[..dof].copy_from_slice(tangent_slice);
 
-        if !want_jacobian {
-            return (dof, None);
-        }
+        let (Some(j_log), Some(j_diff)) = (j_log_wrt_diff, j_diff_wrt_k1_k0) else {
+            return;
+        };
+        let j_log_wrt_k1_k0 = j_log * j_diff;
 
-        let j_diff_wrt_k0 = j_diff_wrt_k1_k0.clone() * j_k1_k0_wrt_k0;
-        let j_diff_wrt_k1 = j_diff_wrt_k1_k0 * j_k1_k0_wrt_k1;
-        (
-            dof,
-            Some((
-                j_log_wrt_diff.clone() * j_diff_wrt_k0,
-                j_log_wrt_diff * j_diff_wrt_k1,
-            )),
-        )
+        if let (Some(out0), Some(j_k0)) = (jac_k0.as_mut(), j_k1_k0_wrt_k0.as_ref()) {
+            for i in 0..dof {
+                for j in 0..dof {
+                    *out0.rb_mut().get_mut(i, j) = (0..dof)
+                        .map(|m| j_log_wrt_k1_k0[(i, m)] * j_k0[(m, j)])
+                        .sum();
+                }
+            }
+        }
+        if let (Some(out1), Some(j_k1)) = (jac_k1.as_mut(), j_k1_k0_wrt_k1.as_ref()) {
+            for i in 0..dof {
+                for j in 0..dof {
+                    *out1.rb_mut().get_mut(i, j) = (0..dof)
+                        .map(|m| j_log_wrt_k1_k0[(i, m)] * j_k1[(m, j)])
+                        .sum();
+                }
+            }
+        }
     }
 
     /// Residual, plus only the Jacobian block with respect to the **second**
-    /// variable, written straight into a `dof × dof` output.
-    ///
-    /// A prior anchors one variable against a fixed value, which is a between
-    /// constraint whose first argument is constant. Sharing the chain keeps the
-    /// conventions identical while letting the prior skip the `dof × 2·dof`
-    /// scratch buffer whose first half it would discard — `linearize` is on the
-    /// hot path of every solve and is documented as allocation-free.
+    /// variable, written straight into a `dof × dof` output (skipping all
+    /// derivatives with respect to `first`).
     pub(crate) fn linearize_wrt_second(
         &self,
         first: &[f64],
@@ -242,14 +259,7 @@ where
         residual: &mut [f64],
         jacobian: Option<faer::mat::MatMut<'_, f64>>,
     ) {
-        let (dof, blocks) = self.evaluate(first, second, residual, jacobian.is_some());
-        if let (Some(mut jac), Some((_, jacobian_wrt_k1))) = (jacobian, blocks) {
-            for i in 0..dof {
-                for j in 0..dof {
-                    *jac.rb_mut().get_mut(i, j) = jacobian_wrt_k1[(i, j)];
-                }
-            }
-        }
+        self.evaluate_into(first, second, residual, None, jacobian);
     }
 }
 
@@ -263,15 +273,13 @@ where
         residual: &mut [f64],
         jacobian: Option<faer::mat::MatMut<'_, f64>>,
     ) {
-        let (dof, blocks) = self.evaluate(params[0], params[1], residual, jacobian.is_some());
-
-        if let (Some(mut jac), Some((jacobian_wrt_k0, jacobian_wrt_k1))) = (jacobian, blocks) {
-            for i in 0..dof {
-                for j in 0..dof {
-                    *jac.rb_mut().get_mut(i, j) = jacobian_wrt_k0[(i, j)];
-                    *jac.rb_mut().get_mut(i, j + dof) = jacobian_wrt_k1[(i, j)];
-                }
+        let dof = self.relative_pose.tangent_dim();
+        match jacobian {
+            Some(jac) => {
+                let (j0, j1) = jac.split_at_col_mut(dof);
+                self.evaluate_into(params[0], params[1], residual, Some(j0), Some(j1));
             }
+            None => self.evaluate_into(params[0], params[1], residual, None, None),
         }
     }
 
@@ -285,15 +293,10 @@ where
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
-        // Both variables must be the same group as the measurement — the
-        // parameter length is what distinguishes e.g. SE3 (7) from SE23 (10).
+        const FACTOR: &str = "BetweenFactor";
         let size = self.relative_pose.as_param_slice().len();
-        expect_uniform_blocks(
-            variables,
-            2,
-            size,
-            "BetweenFactor expects two variables of the measurement's own group",
-        )
+        expect_manifolds(variables, &[T::NAME, T::NAME], FACTOR)?;
+        expect_uniform_blocks(variables, 2, size, FACTOR)
     }
 }
 

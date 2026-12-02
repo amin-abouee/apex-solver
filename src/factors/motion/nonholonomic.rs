@@ -42,6 +42,7 @@ impl<G: HasVelocity> Default for NonholonomicFactor<G> {
 
 impl<G: HasVelocity> NonholonomicFactor<G> {
     /// Create the constraint.
+    #[must_use]
     pub fn new() -> Self {
         Self { group: PhantomData }
     }

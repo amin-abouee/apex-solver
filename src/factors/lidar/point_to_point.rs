@@ -31,6 +31,7 @@ pub struct PoseToPointFactor<G: ActsOnPoints3> {
 
 impl<G: ActsOnPoints3> PoseToPointFactor<G> {
     /// Create the factor from the world-frame measured point.
+    #[must_use]
     pub fn new(measurement: Vector3<f64>) -> Self {
         Self {
             measurement,

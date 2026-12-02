@@ -78,6 +78,7 @@ pub struct PointToPlaneFactor<G: ActsOnPoints3> {
 
 impl<G: ActsOnPoints3> PointToPlaneFactor<G> {
     /// Create the factor from the target plane.
+    #[must_use]
     pub fn new(plane: Plane) -> Self {
         Self {
             plane,
@@ -141,11 +142,25 @@ impl PrecomputedPlane {
     /// Create a plane correspondence.
     ///
     /// `normal` is normalized internally; need not be unit length on input.
-    pub fn new(point: Vector3<f64>, normal: Vector3<f64>) -> Self {
-        Self {
-            point,
-            normal: normal.normalize(),
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FactorError::Degenerate`] or [`FactorError::NonFinite`] when
+    /// `normal` is near-zero / non-finite, or `point` is non-finite.
+    pub fn new(point: Vector3<f64>, normal: Vector3<f64>) -> FactorResult<Self> {
+        crate::factors::common::validate::expect_finite("PrecomputedPlane", "point", point.iter())?;
+        let norm = normal.norm();
+        if !(norm.is_finite() && norm > 1e-12) {
+            return Err(FactorError::Degenerate {
+                factor: "PrecomputedPlane",
+                what: "normal",
+            }
+            .log());
         }
+        Ok(Self {
+            point,
+            normal: normal / norm,
+        })
     }
 }
 
@@ -177,12 +192,12 @@ pub fn lidar_plane_factor_isotropic<G: ActsOnPoints3>(
     plane_point: Vector3<f64>,
     plane_normal: Vector3<f64>,
     sigma: f64,
-) -> LidarPlaneFactor<G> {
-    IcpFactor::new(
-        PrecomputedPlane::new(plane_point, plane_normal),
+) -> FactorResult<LidarPlaneFactor<G>> {
+    Ok(IcpFactor::new(
+        PrecomputedPlane::new(plane_point, plane_normal)?,
         point_b,
         sigma,
-    )
+    ))
 }
 
 #[cfg(test)]
@@ -298,7 +313,7 @@ mod tests {
     use nalgebra::UnitQuaternion;
 
     #[test]
-    fn plane_zero_residual_on_plane() {
+    fn plane_zero_residual_on_plane() -> TestResult<()> {
         let t_wa = identity_pose();
         let t_wb = identity_pose();
         let point_b = Vector3::new(1.0, 2.0, 5.0); // on the z=5 plane
@@ -308,13 +323,14 @@ mod tests {
             Vector3::new(0.0, 0.0, 5.0),
             Vector3::z(),
             1.0,
-        );
+        )?;
         let r = compute_residual(&factor, t_wa.as_slice(), t_wb.as_slice());
         assert!(r[0].abs() < 1e-10, "residual = {} should be zero", r[0]);
+        Ok(())
     }
 
     #[test]
-    fn plane_residual_matches_closed_form() {
+    fn plane_residual_matches_closed_form() -> TestResult<()> {
         let t_wa = identity_pose();
         let t_wb = identity_pose();
         let point_b = Vector3::new(1.0, 2.0, 7.0); // 2m above the z=5 plane
@@ -324,14 +340,15 @@ mod tests {
             Vector3::new(0.0, 0.0, 5.0),
             Vector3::z(),
             1.0,
-        );
+        )?;
         let r = compute_residual(&factor, t_wa.as_slice(), t_wb.as_slice());
         // n·(p - q) = (0,0,1)·(1,2,2) = 2, sqrt_info = 1
         assert!((r[0] - 2.0).abs() < 1e-10, "residual = {}", r[0]);
+        Ok(())
     }
 
     #[test]
-    fn plane_finite_difference_jacobians() {
+    fn plane_finite_difference_jacobians() -> TestResult<()> {
         let q_a = UnitQuaternion::from_axis_angle(
             &nalgebra::Unit::new_normalize(Vector3::new(0.0, 1.0, 0.0)),
             0.2,
@@ -346,7 +363,7 @@ mod tests {
 
         let normal = Vector3::new(0.0, 0.3, 0.9).normalize();
         let factor =
-            lidar_plane_factor_isotropic::<SE3>(point_b, Vector3::new(0.0, 0.0, 3.0), normal, 0.5);
+            lidar_plane_factor_isotropic::<SE3>(point_b, Vector3::new(0.0, 0.0, 3.0), normal, 0.5)?;
 
         let (r0, jac) = compute_with_jacobian(&factor, t_wa.as_slice(), t_wb.as_slice());
 
@@ -380,17 +397,20 @@ mod tests {
                 &format!("J_T_WB[0,{col}]"),
             );
         }
+        Ok(())
     }
 
     #[test]
-    fn plane_dimension_is_one() {
+    fn plane_dimension_is_one() -> TestResult<()> {
         let factor = lidar_plane_factor_isotropic::<SE3>(
             Vector3::zeros(),
             Vector3::zeros(),
             Vector3::z(),
             1.0,
-        );
+        )?;
         assert_eq!(factor.residual_dim(), 1);
         assert_eq!(factor.jacobian_shape(), (1, 12));
+        assert!(PrecomputedPlane::new(Vector3::zeros(), Vector3::zeros()).is_err());
+        Ok(())
     }
 }

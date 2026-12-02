@@ -16,41 +16,50 @@
 //! Parameter blocks: `[pose_i (7), anchor (3), pose_j (7)]` — 15 minimal DOF,
 //! 2D residual. The camera model (intrinsics) is fixed at construction.
 
-use apex_manifolds::LieGroup;
+use std::marker::PhantomData;
+
+use apex_manifolds::capability::RigidPose;
 use apex_manifolds::se3::SE3;
 use apex_sensor_models::camera::{CameraModel, NUMERICAL_DERIVATIVE_EPS};
 use faer::prelude::ReborrowMut;
-use nalgebra::{Matrix3, SMatrix, Vector2, Vector3};
+use nalgebra::{SMatrix, Vector2, Vector3};
 use tracing::warn;
 
 use crate::core::variable::ManifoldVariable;
 use crate::factors::Factor;
 use crate::factors::FactorResult;
 use crate::factors::common::cheirality::{CHEIRALITY_BASE_PENALTY, CHEIRALITY_DEPTH_SCALE};
+use crate::factors::common::math::skew;
+use crate::factors::common::validate::{expect_count, expect_manifold, expect_size};
 
-/// Inverse-depth landmark reprojection factor over `[pose_i, anchor, pose_j]`.
-#[derive(Clone)]
-pub struct InverseDepthFactor<CAM: CameraModel> {
+/// Inverse-depth landmark reprojection factor over `[pose_i (G), anchor (Rn(3)), pose_j (G)]`,
+/// where `G` is any [`RigidPose`] manifold (defaulting to [`SE3`]).
+#[derive(Clone, Debug)]
+pub struct InverseDepthFactor<CAM: CameraModel, G: RigidPose = SE3> {
     /// Measured pixel in camera `j`.
     pub measurement: Vector2<f64>,
     /// Fixed camera model (shared intrinsics).
     pub camera: CAM,
     /// Log warnings for cheirality violations.
     pub verbose_cheirality: bool,
+    _group: PhantomData<fn() -> G>,
 }
 
-impl<CAM: CameraModel> InverseDepthFactor<CAM> {
+impl<CAM: CameraModel, G: RigidPose> InverseDepthFactor<CAM, G> {
     /// Create the factor from the measured pixel in camera `j` and the fixed
     /// camera model.
+    #[must_use]
     pub fn new(measurement: Vector2<f64>, camera: CAM) -> Self {
         Self {
             measurement,
             camera,
             verbose_cheirality: false,
+            _group: PhantomData,
         }
     }
 
     /// Enable verbose cheirality warnings.
+    #[must_use]
     pub fn with_verbose_cheirality(mut self) -> Self {
         self.verbose_cheirality = true;
         self
@@ -96,7 +105,7 @@ impl<CAM: CameraModel> InverseDepthFactor<CAM> {
     }
 }
 
-impl<CAM: CameraModel> Factor for InverseDepthFactor<CAM> {
+impl<CAM: CameraModel, G: RigidPose> Factor for InverseDepthFactor<CAM, G> {
     fn linearize(
         &self,
         params: &[&[f64]],
@@ -104,28 +113,20 @@ impl<CAM: CameraModel> Factor for InverseDepthFactor<CAM> {
         jacobian: Option<faer::mat::MatMut<'_, f64>>,
     ) {
         debug_assert_eq!(params.len(), 3, "InverseDepthFactor expects 3 blocks");
-        debug_assert_eq!(params[0].len(), 7, "params[0] must be SE3 (7D)");
         debug_assert_eq!(params[1].len(), 3, "params[1] must be anchor (u,v,d)");
-        debug_assert_eq!(params[2].len(), 7, "params[2] must be SE3 (7D)");
 
-        let pose_i = SE3::from_param_slice(params[0]);
+        let pose_i = G::from_param_slice(params[0]);
         let (u, v, d) = (params[1][0], params[1][1], params[1][2]);
-        let pose_j = SE3::from_param_slice(params[2]);
+        let pose_j = G::from_param_slice(params[2]);
 
         let Some(x_i) = self.anchor_point(u, v, d) else {
-            // Non-positive inverse depth: the anchor itself was behind its
-            // camera. Bounded constant penalty with no gradient — the same
-            // rationale as the cheirality fallback, so an invalid anchor can
-            // never be a cheap way to reduce cost.
-            warn!("InverseDepthFactor: non-positive inverse depth d={d}");
+            if self.verbose_cheirality {
+                warn!("InverseDepthFactor: non-positive inverse depth d={d}");
+            }
             residual[0] = CHEIRALITY_BASE_PENALTY;
             residual[1] = CHEIRALITY_BASE_PENALTY;
             if let Some(mut jac) = jacobian {
-                for r in 0..2 {
-                    for c in 0..15 {
-                        *jac.rb_mut().get_mut(r, c) = 0.0;
-                    }
-                }
+                jac.rb_mut().fill(0.0);
             }
             return;
         };
@@ -133,6 +134,9 @@ impl<CAM: CameraModel> Factor for InverseDepthFactor<CAM> {
         // p_w = T_i⁻¹ X_i ; p_cj = T_j p_w
         let p_w = pose_i.inverse(None).act(&x_i, None, None);
         let p_cj = pose_j.act(&p_w, None, None);
+        let r_i = pose_i.rotation();
+        let r_j = pose_j.rotation();
+        let skew_w = skew(&p_w);
 
         let uv_j = match self.camera.project(&p_cj) {
             Ok(uv) => uv,
@@ -145,50 +149,36 @@ impl<CAM: CameraModel> Factor for InverseDepthFactor<CAM> {
                 residual[0] = penalty;
                 residual[1] = penalty;
                 if let Some(mut jac) = jacobian {
-                    // ∂penalty/∂z_cj = −CHEIRALITY_DEPTH_SCALE. z_cj depends
-                    // on all three blocks; reuse the same chain as the valid
-                    // path (third row of each point-Jacobian chain).
+                    jac.rb_mut().fill(0.0);
+                    // ∂penalty/∂z_cj = −CHEIRALITY_DEPTH_SCALE.
                     let d_pen = -CHEIRALITY_DEPTH_SCALE;
-                    let r_j = pose_j.rotation_so3().rotation_matrix();
-                    let r_i = pose_i.rotation_so3().rotation_matrix();
-                    // pose_j: z-row of [R_j | −R_j p̂_w]
+                    let r_j_skew = r_j * skew_w;
+                    // pose_j: z-row of [R_j | −R_j [p_w]×]
                     for c in 0..3 {
-                        *jac.rb_mut().get_mut(0, 9 + c) = d_pen * r_j[(2, c)];
-                        *jac.rb_mut().get_mut(1, 9 + c) = d_pen * r_j[(2, c)];
+                        let vj = d_pen * r_j[(2, c)];
+                        let vj_rot = d_pen * (-r_j_skew[(2, c)]);
+                        *jac.rb_mut().get_mut(0, G::DOF + 3 + c) = vj;
+                        *jac.rb_mut().get_mut(1, G::DOF + 3 + c) = vj;
+                        *jac.rb_mut().get_mut(0, G::DOF + 6 + c) = vj_rot;
+                        *jac.rb_mut().get_mut(1, G::DOF + 6 + c) = vj_rot;
+                        // pose_i: z-row of [−R_j | R_j [p_w]×]
+                        *jac.rb_mut().get_mut(0, c) = -vj;
+                        *jac.rb_mut().get_mut(1, c) = -vj;
+                        *jac.rb_mut().get_mut(0, 3 + c) = -vj_rot;
+                        *jac.rb_mut().get_mut(1, 3 + c) = -vj_rot;
                     }
-                    for c in 0..3 {
-                        let pc = p_w;
-                        let col = -r_j
-                            * Matrix3::new(0.0, -pc.z, pc.y, pc.z, 0.0, -pc.x, -pc.y, pc.x, 0.0)
-                                .column(c);
-                        *jac.rb_mut().get_mut(0, 12 + c) = d_pen * col[2];
-                        *jac.rb_mut().get_mut(1, 12 + c) = d_pen * col[2];
-                    }
-                    // pose_i: z-row of [−R_j | R_j p̂_w]
-                    for c in 0..3 {
-                        *jac.rb_mut().get_mut(0, c) = d_pen * (-r_j[(2, c)]);
-                        *jac.rb_mut().get_mut(1, c) = d_pen * (-r_j[(2, c)]);
-                    }
-                    for c in 0..3 {
-                        let skew = Matrix3::new(
-                            0.0, -p_w.z, p_w.y, p_w.z, 0.0, -p_w.x, -p_w.y, p_w.x, 0.0,
-                        );
-                        let col = r_j * skew.column(c);
-                        *jac.rb_mut().get_mut(0, 3 + c) = d_pen * col[2];
-                        *jac.rb_mut().get_mut(1, 3 + c) = d_pen * col[2];
-                    }
-                    // anchor: dz/du, dz/dv via unproject Jacobian; dz/dd = z/d
+                    // anchor: dz/du, dz/dv via unproject Jacobian; dz/dd
                     let d_unproj = self.unproject_jacobian(u, v);
                     let d_pw_d_xi = r_i.transpose();
                     for c in 0..2 {
                         let dxi = d_unproj.column(c) / d;
                         let dz = (r_j * d_pw_d_xi * dxi).z;
-                        *jac.rb_mut().get_mut(0, 6 + c) = d_pen * dz;
-                        *jac.rb_mut().get_mut(1, 6 + c) = d_pen * dz;
+                        *jac.rb_mut().get_mut(0, G::DOF + c) = d_pen * dz;
+                        *jac.rb_mut().get_mut(1, G::DOF + c) = d_pen * dz;
                     }
                     let dz_dd = (r_j * d_pw_d_xi * (-x_i / d)).z;
-                    *jac.rb_mut().get_mut(0, 8) = d_pen * dz_dd;
-                    *jac.rb_mut().get_mut(1, 8) = d_pen * dz_dd;
+                    *jac.rb_mut().get_mut(0, G::DOF + 2) = d_pen * dz_dd;
+                    *jac.rb_mut().get_mut(1, G::DOF + 2) = d_pen * dz_dd;
                 }
                 return;
             }
@@ -198,6 +188,9 @@ impl<CAM: CameraModel> Factor for InverseDepthFactor<CAM> {
                 }
                 residual[0] = CHEIRALITY_BASE_PENALTY;
                 residual[1] = CHEIRALITY_BASE_PENALTY;
+                if let Some(mut jac) = jacobian {
+                    jac.rb_mut().fill(0.0);
+                }
                 return;
             }
         };
@@ -208,13 +201,11 @@ impl<CAM: CameraModel> Factor for InverseDepthFactor<CAM> {
         let Some(mut jac) = jacobian else {
             return;
         };
+        jac.rb_mut().fill(0.0);
 
         let cam_jac = self.camera.jacobian_point(&p_cj); // 2×3
-        let r_i = pose_i.rotation_so3().rotation_matrix();
-        let r_j = pose_j.rotation_so3().rotation_matrix();
 
-        // pose_j block: J_cam · [R_j | −R_j p̂_w]  (2×6)
-        let skew_w = Matrix3::new(0.0, -p_w.z, p_w.y, p_w.z, 0.0, -p_w.x, -p_w.y, p_w.x, 0.0);
+        // pose_j block: J_cam · [R_j | −R_j [p_w]×]  (2×6, zero remaining G::DOF - 6 cols)
         let mut d_pcj_d_pose_j = SMatrix::<f64, 3, 6>::zeros();
         d_pcj_d_pose_j.fixed_view_mut::<3, 3>(0, 0).copy_from(&r_j);
         d_pcj_d_pose_j
@@ -222,15 +213,8 @@ impl<CAM: CameraModel> Factor for InverseDepthFactor<CAM> {
             .copy_from(&(-r_j * skew_w));
         let j_pose_j = cam_jac.clone() * d_pcj_d_pose_j;
 
-        // pose_i block: J_cam · [−R_j | R_j p̂_w]  (2×6)
-        let mut d_pcj_d_pose_i = SMatrix::<f64, 3, 6>::zeros();
-        d_pcj_d_pose_i
-            .fixed_view_mut::<3, 3>(0, 0)
-            .copy_from(&(-r_j));
-        d_pcj_d_pose_i
-            .fixed_view_mut::<3, 3>(0, 3)
-            .copy_from(&(r_j * skew_w));
-        let j_pose_i = cam_jac.clone() * d_pcj_d_pose_i;
+        // pose_i block: −pose_j block (tangent starts [δρ, δθ])
+        let j_pose_i = -j_pose_j;
 
         // anchor block: J_cam · R_j · R_iᵀ · [∂X/∂u, ∂X/∂v, ∂X/∂d]  (2×3)
         let d_pw_d_xi = r_i.transpose();
@@ -247,12 +231,10 @@ impl<CAM: CameraModel> Factor for InverseDepthFactor<CAM> {
         for r in 0..2 {
             for c in 0..6 {
                 *jac.rb_mut().get_mut(r, c) = j_pose_i[(r, c)];
+                *jac.rb_mut().get_mut(r, G::DOF + 3 + c) = j_pose_j[(r, c)];
             }
             for c in 0..3 {
-                *jac.rb_mut().get_mut(r, 6 + c) = j_anchor[(r, c)];
-            }
-            for c in 0..6 {
-                *jac.rb_mut().get_mut(r, 9 + c) = j_pose_j[(r, c)];
+                *jac.rb_mut().get_mut(r, G::DOF + c) = j_anchor[(r, c)];
             }
         }
     }
@@ -262,23 +244,24 @@ impl<CAM: CameraModel> Factor for InverseDepthFactor<CAM> {
     }
 
     fn jacobian_shape(&self) -> (usize, usize) {
-        (2, 15)
+        (2, 2 * G::DOF + 3)
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
-        crate::factors::common::validate::expect_block_sizes(
-            variables,
-            &[SE3::REP_SIZE, 3, SE3::REP_SIZE],
-            "InverseDepthFactor",
-        )
+        const FACTOR: &str = "InverseDepthFactor";
+        expect_count(variables, 3, FACTOR)?;
+        expect_manifold(variables[0], 0, G::NAME, FACTOR)?;
+        expect_manifold(variables[1], 1, "Rn", FACTOR)?;
+        expect_size(variables[1], 1, 3, FACTOR)?;
+        expect_manifold(variables[2], 2, G::NAME, FACTOR)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use apex_manifolds::Tangent;
     use apex_manifolds::se3::SE3Tangent;
+    use apex_manifolds::{LieGroup, Tangent};
     use apex_sensor_models::camera::PinholeCamera;
 
     type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
@@ -304,7 +287,7 @@ mod tests {
         let p_cj = pose_j.act(&p_w, None, None);
         let uv_j = cam.project(&p_cj)?;
 
-        let factor = InverseDepthFactor::new(uv_j, cam);
+        let factor = InverseDepthFactor::<_, SE3>::new(uv_j, cam);
         let anchor = [anchor_uv.x, anchor_uv.y, 1.0 / depth];
         Ok((factor, pose_i, anchor, pose_j))
     }
@@ -419,7 +402,7 @@ mod tests {
         let p_w = pose_i.inverse(None).act(&x_i, None, None);
         let p_cj = pose_j.act(&p_w, None, None);
         let uv_j = cam.project(&p_cj)?;
-        let factor = InverseDepthFactor::new(uv_j, cam);
+        let factor = InverseDepthFactor::<_, SE3>::new(uv_j, cam);
         let anchor = [anchor_uv.x, anchor_uv.y, 1.0 / depth];
 
         let (rows, cols) = factor.jacobian_shape();
@@ -433,6 +416,59 @@ mod tests {
         );
         assert!(residual.iter().all(|r| r.abs() < 1e-9));
         assert!(jac_buf.iter().all(|v| v.is_finite()));
+        Ok(())
+    }
+
+    #[test]
+    fn matches_fd_for_se23_and_zeros_dirty_jacobian_on_error() -> TestResult<()> {
+        use crate::factors::common::conformance::{Block, finite_diff_jacobian_parity};
+        use apex_manifolds::se23::SE23;
+        use faer::Mat;
+        use nalgebra::UnitQuaternion;
+
+        let cam = camera();
+        let rot_i = UnitQuaternion::identity();
+        let rot_j = UnitQuaternion::from_euler_angles(0.0, 0.05, 0.0);
+        let pose_i = SE23::new(Vector3::zeros(), Vector3::new(0.2, 0.1, -0.1), rot_i);
+        let pose_j = SE23::new(
+            Vector3::new(-0.5, 0.0, 0.0),
+            Vector3::new(-0.1, 0.2, 0.0),
+            rot_j,
+        );
+
+        let anchor_uv = Vector2::new(360.0, 200.0);
+        let ray = cam.unproject(&anchor_uv)?;
+        let depth = 4.0;
+        let x_i = ray * depth;
+        let p_w = pose_i.inverse(None).act(&x_i, None, None);
+        let p_cj = pose_j.act(&p_w, None, None);
+        let uv_j = cam.project(&p_cj)?;
+
+        let factor = InverseDepthFactor::<PinholeCamera, SE23>::new(uv_j, cam);
+        let anchor = nalgebra::DVector::from_vec(vec![anchor_uv.x, anchor_uv.y, 1.0 / depth]);
+        finite_diff_jacobian_parity(
+            &factor,
+            &[
+                Block::lie(&pose_i),
+                Block::euclidean(anchor.as_slice()),
+                Block::lie(&pose_j),
+            ],
+            1e-3,
+        )?;
+
+        let mut r = [0.0; 2];
+        let mut jac = Mat::from_fn(2, 21, |_, _| 999.0);
+        factor.linearize(
+            &[
+                pose_i.as_param_slice(),
+                &[anchor_uv.x, anchor_uv.y, -1.0],
+                pose_j.as_param_slice(),
+            ],
+            &mut r,
+            Some(jac.as_mut()),
+        );
+        assert!(jac.row(0).iter().all(|v| *v == 0.0));
+        assert!(jac.row(1).iter().all(|v| *v == 0.0));
         Ok(())
     }
 }

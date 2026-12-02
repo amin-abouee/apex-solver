@@ -132,7 +132,7 @@ fn extrinsic_projection_vanishes_at_the_predicted_observation() {
         .project(&p_cam)
         .unwrap_or_else(|e| panic!("test setup projects: {e}"));
 
-    let factor = ExtrinsicProjectionFactor::new(camera(), uv);
+    let factor = ExtrinsicProjectionFactor::<_, SE3>::new(camera(), uv);
     let lm = DVector::from_vec(vec![landmark.x, landmark.y, landmark.z]);
     let r = residual_of(
         &factor,
@@ -156,7 +156,7 @@ fn extrinsic_projection_responds_to_a_calibration_error() {
         .project(&t_wc.inverse(None).act(&landmark, None, None))
         .unwrap_or_else(|e| panic!("{e}"));
 
-    let factor = ExtrinsicProjectionFactor::new(camera(), uv);
+    let factor = ExtrinsicProjectionFactor::<_, SE3>::new(camera(), uv);
     let lm = DVector::from_vec(vec![landmark.x, landmark.y, landmark.z]);
     // 1° of extrinsic yaw error.
     let mistaken = perturb(Chart::Se3, params_of(&t_bc).as_slice(), 5, 0.0175);
@@ -184,7 +184,7 @@ fn extrinsic_projection_jacobians_match_finite_differences() {
     let uv = camera()
         .project(&t_wc.inverse(None).act(&landmark, None, None))
         .unwrap_or_else(|e| panic!("{e}"));
-    let factor = ExtrinsicProjectionFactor::new(camera(), uv + Vector2::new(1.5, -2.0));
+    let factor = ExtrinsicProjectionFactor::<_, SE3>::new(camera(), uv + Vector2::new(1.5, -2.0));
 
     // Away from the solution: the observation is offset and the blocks nudged.
     let blocks = vec![
@@ -235,7 +235,7 @@ fn time_offset_projection_vanishes_at_the_predicted_observation() {
     let landmark = Vector3::new(3.0, 1.2, 5.0);
     let t_d = 0.021;
 
-    let factor = TimeOffsetProjectionFactor::new(
+    let factor = TimeOffsetProjectionFactor::<_, SE23>::new(
         camera(),
         predicted_uv(&state, &t_bc, &landmark, t_d),
         BODY_RATE,
@@ -263,7 +263,7 @@ fn time_offset_is_observable_only_while_moving() {
     let lm = DVector::from_vec(vec![landmark.x, landmark.y, landmark.z]);
     let truth = 0.020;
 
-    let factor = TimeOffsetProjectionFactor::new(
+    let factor = TimeOffsetProjectionFactor::<_, SE23>::new(
         camera(),
         predicted_uv(&state, &t_bc, &landmark, truth),
         BODY_RATE,
@@ -290,7 +290,7 @@ fn time_offset_is_observable_only_while_moving() {
         Vector3::zeros(),
         state.rotation_quaternion(),
     );
-    let still_factor = TimeOffsetProjectionFactor::new(
+    let still_factor = TimeOffsetProjectionFactor::<_, SE23>::new(
         camera(),
         {
             let t_wc = SE3::new(still.translation(), still.rotation_quaternion())
@@ -320,7 +320,7 @@ fn time_offset_is_observable_only_while_moving() {
 fn time_offset_projection_jacobians_match_finite_differences() {
     let (state, t_bc) = (moving_state(), extrinsics());
     let landmark = Vector3::new(2.5, -0.8, 4.0);
-    let factor = TimeOffsetProjectionFactor::new(
+    let factor = TimeOffsetProjectionFactor::<_, SE23>::new(
         camera(),
         predicted_uv(&state, &t_bc, &landmark, 0.02) + Vector2::new(1.0, -1.5),
         BODY_RATE,
@@ -354,14 +354,15 @@ fn factors_validate_their_layouts() {
     let landmark = Variable::new(Rn::new(DVector::zeros(3)));
     let offset = Variable::new(Rn::new(DVector::zeros(1)));
 
-    let extrinsic = ExtrinsicProjectionFactor::new(camera(), Vector2::zeros());
+    let extrinsic = ExtrinsicProjectionFactor::<_, SE3>::new(camera(), Vector2::zeros());
     let good: Vec<&dyn ManifoldVariable> = vec![&pose, &pose, &landmark];
     assert!(extrinsic.validate_variables(&good).is_ok());
     // Forgetting the extrinsics block is the likely mistake, and must be caught.
     let wrong: Vec<&dyn ManifoldVariable> = vec![&pose, &landmark];
     assert!(extrinsic.validate_variables(&wrong).is_err());
 
-    let timed = TimeOffsetProjectionFactor::new(camera(), Vector2::zeros(), Vector3::zeros());
+    let timed =
+        TimeOffsetProjectionFactor::<_, SE23>::new(camera(), Vector2::zeros(), Vector3::zeros());
     let good: Vec<&dyn ManifoldVariable> = vec![&state, &pose, &landmark, &offset];
     assert!(timed.validate_variables(&good).is_ok());
     // An SE3 pose carries no velocity, so it cannot stand in for the state.

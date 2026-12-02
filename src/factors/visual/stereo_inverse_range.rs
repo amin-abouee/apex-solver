@@ -59,8 +59,9 @@ use crate::core::variable::ManifoldVariable;
 use crate::error::ErrorLogging;
 use crate::factors::common::cheirality::{CHEIRALITY_BASE_PENALTY, CHEIRALITY_DEPTH_SCALE};
 use crate::factors::common::math::skew;
-use crate::factors::common::validate::expect_block_sizes;
-use crate::factors::common::validate::{expect_finite, expect_positive};
+use crate::factors::common::validate::{
+    expect_count, expect_finite, expect_manifold, expect_positive, expect_size,
+};
 use crate::factors::{Factor, FactorError, FactorResult};
 
 /// Geometric columns of [`InverseRangeProjectionFactor`] over pose group `G`:
@@ -338,18 +339,16 @@ where
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
-        expect_block_sizes(
-            variables,
-            &[
-                G::REP_SIZE,
-                G::REP_SIZE,
-                SE3::REP_SIZE,
-                SE3::REP_SIZE,
-                1,
-                CAM::INTRINSIC_DIM,
-            ],
-            "InverseRangeProjectionFactor expects [host pose, observer pose, SE3 T_b0, SE3 T_b1, Rn(1) rho, Rn(N) intrinsics]",
-        )
+        const FACTOR: &str = "InverseRangeProjectionFactor";
+        expect_count(variables, 6, FACTOR)?;
+        expect_manifold(variables[0], 0, G::NAME, FACTOR)?;
+        expect_manifold(variables[1], 1, G::NAME, FACTOR)?;
+        expect_manifold(variables[2], 2, SE3::NAME, FACTOR)?;
+        expect_manifold(variables[3], 3, SE3::NAME, FACTOR)?;
+        expect_manifold(variables[4], 4, "Rn", FACTOR)?;
+        expect_size(variables[4], 4, 1, FACTOR)?;
+        expect_manifold(variables[5], 5, "Rn", FACTOR)?;
+        expect_size(variables[5], 5, CAM::INTRINSIC_DIM, FACTOR)
     }
 }
 
@@ -466,11 +465,14 @@ where
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
-        expect_block_sizes(
-            variables,
-            &[SE3::REP_SIZE, SE3::REP_SIZE, 1, CAM::INTRINSIC_DIM],
-            "StereoInverseRangeFactor expects [SE3 T_b0, SE3 T_b1, Rn(1) rho, Rn(N) intrinsics]",
-        )
+        const FACTOR: &str = "StereoInverseRangeFactor";
+        expect_count(variables, 4, FACTOR)?;
+        expect_manifold(variables[0], 0, SE3::NAME, FACTOR)?;
+        expect_manifold(variables[1], 1, SE3::NAME, FACTOR)?;
+        expect_manifold(variables[2], 2, "Rn", FACTOR)?;
+        expect_size(variables[2], 2, 1, FACTOR)?;
+        expect_manifold(variables[3], 3, "Rn", FACTOR)?;
+        expect_size(variables[3], 3, CAM::INTRINSIC_DIM, FACTOR)
     }
 }
 
@@ -552,11 +554,10 @@ impl Factor for InverseRangeBarrierFactor {
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
-        expect_block_sizes(
-            variables,
-            &[1],
-            "InverseRangeBarrierFactor expects [Rn(1) rho]",
-        )
+        const FACTOR: &str = "InverseRangeBarrierFactor";
+        expect_count(variables, 1, FACTOR)?;
+        expect_manifold(variables[0], 0, "Rn", FACTOR)?;
+        expect_size(variables[0], 0, 1, FACTOR)
     }
 }
 

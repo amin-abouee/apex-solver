@@ -351,11 +351,7 @@ where
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
-        expect_manifolds(
-            variables,
-            &[G::NAME, "SE3"],
-            "PhotometricPatchFactor expects [state, SE3 T_SC]",
-        )
+        expect_manifolds(variables, &[G::NAME, "SE3"], "PhotometricPatchFactor")
     }
 }
 

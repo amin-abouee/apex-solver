@@ -77,7 +77,9 @@ use apex_manifolds::se3::SE3;
 use crate::core::variable::ManifoldVariable;
 use crate::error::ErrorLogging;
 use crate::factors::common::math::tangent_basis;
-use crate::factors::common::validate::{expect_block_sizes, expect_positive};
+use crate::factors::common::validate::{
+    expect_count, expect_manifold, expect_positive, expect_size,
+};
 use crate::factors::{Factor, FactorError, FactorResult};
 
 use super::inverse_depth_plane::{MAX_COLUMNS, columns, write_jacobian};
@@ -290,11 +292,13 @@ impl<G: RigidPose + Send + Sync + 'static> Factor for InverseDepthBearingFactor<
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
-        expect_block_sizes(
-            variables,
-            &[G::REP_SIZE, G::REP_SIZE, SE3::REP_SIZE, 1],
-            "InverseDepthBearingFactor expects [host pose, observer pose, SE3 T_bc, Rn(1) rho]",
-        )
+        const FACTOR: &str = "InverseDepthBearingFactor";
+        expect_count(variables, 4, FACTOR)?;
+        expect_manifold(variables[0], 0, G::NAME, FACTOR)?;
+        expect_manifold(variables[1], 1, G::NAME, FACTOR)?;
+        expect_manifold(variables[2], 2, SE3::NAME, FACTOR)?;
+        expect_manifold(variables[3], 3, "Rn", FACTOR)?;
+        expect_size(variables[3], 3, 1, FACTOR)
     }
 }
 

@@ -30,9 +30,11 @@ use nalgebra::{Matrix3, SMatrix, Vector3};
 use crate::core::variable::ManifoldVariable;
 use crate::factors::Factor;
 use crate::factors::FactorResult;
-use crate::factors::common::validate::expect_block_sizes;
+use crate::factors::common::cheirality::CHEIRALITY_BASE_PENALTY;
+use crate::factors::common::validate::{expect_count, expect_manifold, expect_size};
 
 /// Unary factor constraining a homogeneous 4D point to a measured 3D position.
+#[derive(Clone, Debug)]
 pub struct HomogeneousPointFactor {
     /// Measured 3D Euclidean position.
     measurement: Vector3<f64>,
@@ -46,6 +48,7 @@ impl HomogeneousPointFactor {
     /// # Arguments
     /// * `measurement` — measured 3D point position
     /// * `sqrt_information` — 3×3 square-root information matrix
+    #[must_use]
     pub fn new(measurement: Vector3<f64>, sqrt_information: SMatrix<f64, 3, 3>) -> Self {
         Self {
             measurement,
@@ -54,6 +57,7 @@ impl HomogeneousPointFactor {
     }
 
     /// Create with isotropic noise (scalar standard deviation).
+    #[must_use]
     pub fn new_isotropic(measurement: Vector3<f64>, sigma: f64) -> Self {
         let sqrt_info = SMatrix::<f64, 3, 3>::identity() * (1.0 / sigma);
         Self::new(measurement, sqrt_info)
@@ -80,9 +84,19 @@ impl Factor for HomogeneousPointFactor {
 
         let hp = params[0];
         let w = hp[3];
+        if w.abs() < 1e-12 {
+            residual[0] = CHEIRALITY_BASE_PENALTY;
+            residual[1] = CHEIRALITY_BASE_PENALTY;
+            residual[2] = CHEIRALITY_BASE_PENALTY;
+            if let Some(mut jac) = jacobian {
+                jac.rb_mut().fill(0.0);
+            }
+            return;
+        }
 
         // Dehomogenize
-        let p_est = Vector3::new(hp[0] / w, hp[1] / w, hp[2] / w);
+        let inv_w = 1.0 / w;
+        let p_est = Vector3::new(hp[0] * inv_w, hp[1] * inv_w, hp[2] * inv_w);
 
         // Unweighted residual
         let raw_err = self.measurement - p_est;
@@ -97,18 +111,6 @@ impl Factor for HomogeneousPointFactor {
             return;
         };
 
-        // ── Jacobian ──────────────────────────────────────────────────────────
-        //
-        // p_est = hp[0:3] / w
-        // e = p_meas - p_est
-        //
-        // ∂p_est/∂hp = [1/w  0    0   -x/w²]   = [I₃ | -p_est] / w
-        //              [0    1/w  0   -y/w²]
-        //              [0    0    1/w -z/w²]
-        //
-        // ∂e/∂hp = -∂p_est/∂hp = -[I₃ | -p_est] / w
-
-        let inv_w = 1.0 / w;
         let mut j_raw = SMatrix::<f64, 3, 4>::zeros();
         // First 3 cols: -I₃/w
         j_raw
@@ -136,11 +138,10 @@ impl Factor for HomogeneousPointFactor {
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
-        expect_block_sizes(
-            variables,
-            &[4],
-            "HomogeneousPointFactor expects [homogeneous point (4D)]",
-        )
+        const FACTOR: &str = "HomogeneousPointFactor";
+        expect_count(variables, 1, FACTOR)?;
+        expect_manifold(variables[0], 0, "Rn", FACTOR)?;
+        expect_size(variables[0], 0, 4, FACTOR)
     }
 
     /// This factor whitens with the 3×3 sqrt-information supplied at construction,
@@ -256,5 +257,19 @@ mod tests {
     fn dimension_is_three() {
         let factor = HomogeneousPointFactor::new_isotropic(Vector3::zeros(), 1.0);
         assert_eq!(factor.residual_dim(), 3);
+    }
+
+    #[test]
+    fn zero_w_returns_finite_penalty_and_zero_jacobian() {
+        let factor = HomogeneousPointFactor::new_isotropic(Vector3::zeros(), 1.0);
+        let mut r = [0.0; 3];
+        let mut j_buf = [999.0; 12];
+        let j = faer::mat::MatMut::from_column_major_slice_mut(&mut j_buf, 3, 4);
+        factor.linearize(&[&[1.0, 2.0, 3.0, 0.0]], &mut r, Some(j));
+        assert!(
+            r.iter()
+                .all(|v| v.is_finite() && *v == CHEIRALITY_BASE_PENALTY)
+        );
+        assert!(j_buf.iter().all(|v| *v == 0.0));
     }
 }

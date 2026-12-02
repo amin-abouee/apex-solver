@@ -374,7 +374,7 @@ pub struct NormalBlocks<'a> {
     gradient: &'a mut nalgebra::DVector<f64>,
     offsets: Offsets<'a>,
     /// Per block, `T` (none: identity); empty when no block has one.
-    transforms: Vec<Option<nalgebra::DMatrix<f64>>>,
+    transforms: Vec<Option<std::borrow::Cow<'a, nalgebra::DMatrix<f64>>>>,
 }
 
 enum Offsets<'a> {
@@ -385,6 +385,7 @@ enum Offsets<'a> {
 impl<'a> NormalBlocks<'a> {
     /// Blocks of `hessian` and `gradient` at `offsets` (one per factor
     /// block).
+    #[must_use]
     pub fn new(
         hessian: &'a mut nalgebra::DMatrix<f64>,
         gradient: &'a mut nalgebra::DVector<f64>,
@@ -413,18 +414,22 @@ impl<'a> NormalBlocks<'a> {
     }
 
     fn transform(&self, a: usize) -> Option<&nalgebra::DMatrix<f64>> {
-        self.transforms.get(a).and_then(Option::as_ref)
+        self.transforms.get(a).and_then(|t| t.as_deref())
     }
 
     /// The blocks of an inner factor whose block `i` is this factor's block
     /// `map[i]`, or is dropped when `None`.
     pub fn remapped(&mut self, map: &[Option<usize>]) -> NormalBlocks<'_> {
         let offsets = map.iter().map(|m| m.and_then(|j| self.offset(j))).collect();
-        let transforms = if self.transforms.is_empty() {
+        let existing = &self.transforms;
+        let transforms = if existing.is_empty() {
             Vec::new()
         } else {
             map.iter()
-                .map(|m| m.and_then(|j| self.transform(j).cloned()))
+                .map(|m| {
+                    m.and_then(|j| existing.get(j).and_then(|t| t.as_deref()))
+                        .map(std::borrow::Cow::Borrowed)
+                })
                 .collect()
         };
         NormalBlocks {
@@ -436,16 +441,49 @@ impl<'a> NormalBlocks<'a> {
     }
 
     /// The blocks of an inner factor whose block `a` Jacobian this factor
-    /// right-multiplies by `t`.
+    /// right-multiplies by owned `t`.
     pub fn transformed(&mut self, a: usize, t: nalgebra::DMatrix<f64>) -> NormalBlocks<'_> {
         let blocks = self.blocks();
         let offsets = (0..blocks).map(|i| self.offset(i)).collect();
+        let existing = &self.transforms;
+        let mut owned = Some(t);
         let transforms = (0..blocks)
-            .map(|i| match (i == a, self.transform(i)) {
-                (true, Some(outer)) => Some(&t * outer),
-                (true, None) => Some(t.clone()),
-                (false, outer) => outer.cloned(),
-            })
+            .map(
+                |i| match (i == a, existing.get(i).and_then(|m| m.as_deref())) {
+                    (true, Some(outer)) => {
+                        owned.take().map(|m| std::borrow::Cow::Owned(&m * outer))
+                    }
+                    (true, None) => owned.take().map(std::borrow::Cow::Owned),
+                    (false, outer) => outer.map(std::borrow::Cow::Borrowed),
+                },
+            )
+            .collect();
+        NormalBlocks {
+            hessian: &mut *self.hessian,
+            gradient: &mut *self.gradient,
+            offsets: Offsets::Owned(offsets),
+            transforms,
+        }
+    }
+
+    /// The blocks of an inner factor whose block `a` Jacobian this factor
+    /// right-multiplies by borrowed `t` without cloning it.
+    pub fn transformed_ref<'b>(
+        &'b mut self,
+        a: usize,
+        t: &'b nalgebra::DMatrix<f64>,
+    ) -> NormalBlocks<'b> {
+        let blocks = self.blocks();
+        let offsets = (0..blocks).map(|i| self.offset(i)).collect();
+        let existing = &self.transforms;
+        let transforms = (0..blocks)
+            .map(
+                |i| match (i == a, existing.get(i).and_then(|m| m.as_deref())) {
+                    (true, Some(outer)) => Some(std::borrow::Cow::Owned(t * outer)),
+                    (true, None) => Some(std::borrow::Cow::Borrowed(t)),
+                    (false, outer) => outer.map(std::borrow::Cow::Borrowed),
+                },
+            )
             .collect();
         NormalBlocks {
             hessian: &mut *self.hessian,

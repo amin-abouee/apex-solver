@@ -10,6 +10,6 @@ pub mod gps_velocity;
 
 pub use attitude::AttitudeFactor;
 pub use barometric::BarometricFactor;
-pub use gnss_raw::{DopplerFactor, PseudorangeFactor};
+pub use gnss_raw::{DopplerFactor, DopplerStateFactor, Position3, PseudorangeFactor};
 pub use gps::{GpsAsyncFactor, GpsFactor};
-pub use gps_velocity::GpsVelocityFactor;
+pub use gps_velocity::{GpsVelocityFactor, Velocity3};

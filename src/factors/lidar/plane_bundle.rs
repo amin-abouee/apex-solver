@@ -176,7 +176,7 @@ impl<G: ActsOnPoints3 + Send + Sync + 'static> Factor for LidarPlaneBundleFactor
         expect_manifolds(
             variables,
             &vec![G::NAME; self.points.len()],
-            "LidarPlaneBundleFactor expects one pose per frame",
+            "LidarPlaneBundleFactor",
         )
     }
 }

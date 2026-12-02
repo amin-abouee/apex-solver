@@ -31,6 +31,7 @@ pub struct PosePoseRangeFactor<G: ActsOnPoints3> {
 
 impl<G: ActsOnPoints3> PosePoseRangeFactor<G> {
     /// Create the factor from the measured range.
+    #[must_use]
     pub fn new(measured_range: f64) -> Self {
         Self {
             measured_range,
@@ -96,6 +97,7 @@ pub struct PosePointRangeFactor<G: ActsOnPoints3> {
 
 impl<G: ActsOnPoints3> PosePointRangeFactor<G> {
     /// Create the factor from the measured range.
+    #[must_use]
     pub fn new(measured_range: f64) -> Self {
         Self {
             measured_range,
@@ -204,7 +206,8 @@ impl<G: ActsOnPoints3 + Send + Sync + 'static> Factor for BearingRangeFactor<G> 
 
         if dist < 1e-12 {
             // Landmark exactly at the pose origin: bearing undefined.
-            residual.copy_from_slice(self.measured_bearing.as_slice());
+            residual[0..3].copy_from_slice((-self.measured_bearing).as_slice());
+            residual[3] = -self.measured_range;
             if let Some(mut jac) = jacobian {
                 for row in 0..4 {
                     for c in 0..G::DOF + 3 {
@@ -518,5 +521,31 @@ mod tests {
     #[test]
     fn bearing_rejects_zero_direction() {
         assert!(BearingRangeFactor::<SE3>::new(Vector3::zeros(), 1.0).is_err());
+    }
+
+    #[test]
+    fn bearing_range_zero_distance_does_not_panic_and_zeroes_jacobian() -> TestResult {
+        let pose = SE3::new(
+            Vector3::new(1.0, -2.0, 0.5),
+            nalgebra::UnitQuaternion::from_euler_angles(0.1, -0.2, 0.3),
+        );
+        let point = pose.translation();
+        let factor = BearingRangeFactor::<SE3>::new(Vector3::new(1.0, 0.0, 0.0), 3.5)?;
+        let pose_v: Vec<f64> = pose.as_param_slice().to_vec();
+        let point_v = vec![point.x, point.y, point.z];
+        let mut residual = vec![0.0; 4];
+        let mut jac = faer::Mat::<f64>::from_fn(4, 9, |r, c| (r * 9 + c + 1) as f64);
+        factor.linearize(&[&pose_v, &point_v], &mut residual, Some(jac.as_mut()));
+
+        assert!((residual[0] + 1.0).abs() < 1e-12);
+        assert!(residual[1].abs() < 1e-12);
+        assert!(residual[2].abs() < 1e-12);
+        assert!((residual[3] + 3.5).abs() < 1e-12);
+        for r in 0..4 {
+            for c in 0..9 {
+                assert_eq!(*jac.get(r, c), 0.0, "dirty jacobian at ({r}, {c})");
+            }
+        }
+        Ok(())
     }
 }

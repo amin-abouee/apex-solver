@@ -14,7 +14,9 @@ use super::BetweenFactor;
 use crate::core::variable::ManifoldVariable;
 use crate::factors::Factor;
 use crate::factors::FactorResult;
-use crate::factors::common::validate::expect_block_sizes;
+use crate::factors::common::validate::{
+    expect_count, expect_manifold, expect_manifolds, expect_size,
+};
 use apex_manifolds::LieGroup;
 use faer::prelude::ReborrowMut;
 use nalgebra::DVector;
@@ -83,6 +85,7 @@ where
     T: LieGroup + Clone + Send + Sync,
 {
     /// Anchor a variable to `prior`.
+    #[must_use]
     pub fn new(prior: T) -> Self {
         // `x.between(&x)` is `x⁻¹ ∘ x` — the group identity, and for
         // dimension-carrying groups such as `Rn` it is the identity of the
@@ -136,11 +139,9 @@ where
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
-        expect_block_sizes(
-            variables,
-            &[self.prior.as_param_slice().len()],
-            "PriorFactor expects one variable of the prior's own group",
-        )
+        const FACTOR: &str = "PriorFactor";
+        expect_manifolds(variables, &[T::NAME], FACTOR)?;
+        expect_size(variables[0], 0, self.prior.as_param_slice().len(), FACTOR)
     }
 }
 
@@ -175,6 +176,7 @@ pub struct EuclideanPriorFactor {
 
 impl EuclideanPriorFactor {
     /// Anchor an `Rn` variable to `data`.
+    #[must_use]
     pub fn new(data: DVector<f64>) -> Self {
         Self { data }
     }
@@ -192,6 +194,7 @@ impl Factor for EuclideanPriorFactor {
             residual[i] = params[0][i] - self.data[i];
         }
         if let Some(mut jac) = jacobian {
+            jac.rb_mut().fill(0.0);
             for i in 0..n {
                 *jac.rb_mut().get_mut(i, i) = 1.0;
             }
@@ -207,19 +210,12 @@ impl Factor for EuclideanPriorFactor {
         (n, n)
     }
 
-    /// Restrict to `Rn` variables: on anything else the ambient difference is
-    /// not the tangent-space error (see the type docs).
+    /// Restrict to a single `Rn` variable matching `self.data.len()`.
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
-        // Use PriorFactor<T> to anchor a Lie-group variable.
-        for (block, variable) in variables.iter().enumerate() {
-            crate::factors::common::validate::expect_manifold(
-                *variable,
-                block,
-                "Rn",
-                "EuclideanPriorFactor",
-            )?;
-        }
-        Ok(())
+        const FACTOR: &str = "EuclideanPriorFactor";
+        expect_count(variables, 1, FACTOR)?;
+        expect_manifold(variables[0], 0, "Rn", FACTOR)?;
+        expect_size(variables[0], 0, self.data.len(), FACTOR)
     }
 }
 
@@ -420,6 +416,35 @@ mod tests {
             ),
             "rejection must name Rn: {err}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn euclidean_prior_zeros_dirty_jacobian_and_checks_count_and_dim() -> TestResult {
+        use crate::core::variable::Variable;
+        use apex_manifolds::rn::Rn;
+
+        let factor = EuclideanPriorFactor::new(DVector::from_vec(vec![1.0, 2.0, 3.0]));
+        assert!(factor.validate_variables(&[]).is_err());
+
+        let v2 = Variable::new(Rn::new(DVector::zeros(2)));
+        assert!(factor.validate_variables(&[&v2]).is_err());
+
+        let v3_a = Variable::new(Rn::new(DVector::zeros(3)));
+        let v3_b = Variable::new(Rn::new(DVector::zeros(3)));
+        assert!(factor.validate_variables(&[&v3_a, &v3_b]).is_err());
+        factor.validate_variables(&[&v3_a])?;
+
+        let mut r = vec![0.0; 3];
+        let mut j_buf = vec![999.0; 9];
+        let j = faer::mat::MatMut::from_column_major_slice_mut(&mut j_buf, 3, 3);
+        factor.linearize(&[&[2.0, 4.0, 6.0]], &mut r, Some(j));
+        for row in 0..3 {
+            for col in 0..3 {
+                let expected = if row == col { 1.0 } else { 0.0 };
+                assert!((j_buf[col * 3 + row] - expected).abs() < 1e-12);
+            }
+        }
         Ok(())
     }
 }

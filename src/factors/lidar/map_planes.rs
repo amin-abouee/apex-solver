@@ -182,11 +182,7 @@ impl<G: ActsOnPoints3 + Send + Sync + 'static> Factor for LidarMapPlanesFactor<G
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
-        expect_manifolds(
-            variables,
-            &[G::NAME],
-            "LidarMapPlanesFactor expects one pose",
-        )
+        expect_manifolds(variables, &[G::NAME], "LidarMapPlanesFactor")
     }
 }
 

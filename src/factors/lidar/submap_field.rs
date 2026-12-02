@@ -35,7 +35,7 @@ use crate::factors::{Factor, FactorError, FactorResult};
 
 use super::distance_field::DistanceField;
 use super::map_plane::lidar_point_chain;
-use crate::factors::common::group_point::into_anchor;
+use crate::factors::common::group_point::{into_anchor, relative_point};
 
 /// Gradients below this norm carry no direction: the point is ignored.
 const MIN_GRADIENT: f64 = 1e-9;
@@ -287,10 +287,8 @@ where
     ) {
         let anchor_a = G::from_param_slice(params[0]);
         let anchor_b = G::from_param_slice(params[1]);
-        let mut d_b = anchor_b.zero_jacobian_for();
-        let world = anchor_b.act(&self.point_b, Some(&mut d_b), None);
-        let chain = into_anchor(&anchor_a, &world);
-        let Some((value, gradient)) = query(self.field.as_ref(), &chain.point) else {
+        let rel = relative_point(&anchor_a, &anchor_b, &self.point_b);
+        let Some((value, gradient)) = query(self.field.as_ref(), &rel.point) else {
             zero_out(residual, jacobian);
             return;
         };
@@ -300,15 +298,11 @@ where
             return;
         };
         let d_point = gradient / self.sigma;
-        let d_world = chain.d_world.transpose() * d_point;
-        let d_b_row = (0..anchor_b.tangent_dim()).map(|col| {
-            d_world.x * d_b[(0, col)] + d_world.y * d_b[(1, col)] + d_world.z * d_b[(2, col)]
-        });
-        for (col, value) in project(&d_point, &chain.d_anchor)
-            .chain(d_b_row)
-            .enumerate()
-        {
-            *jac.rb_mut().get_mut(0, col) = value;
+        for col in 0..G::DOF {
+            let va: f64 = (0..3).map(|row| d_point[row] * rel.d_a[(row, col)]).sum();
+            let vb: f64 = (0..3).map(|row| d_point[row] * rel.d_b[(row, col)]).sum();
+            *jac.rb_mut().get_mut(0, col) = va;
+            *jac.rb_mut().get_mut(0, G::DOF + col) = vb;
         }
     }
 
@@ -325,11 +319,7 @@ where
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
-        expect_manifolds(
-            variables,
-            &[G::NAME, G::NAME],
-            "SubmapAlignmentFactor expects [anchor A, anchor B]",
-        )
+        expect_manifolds(variables, &[G::NAME, G::NAME], "SubmapAlignmentFactor")
     }
 }
 

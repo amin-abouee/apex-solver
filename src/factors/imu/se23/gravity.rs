@@ -23,6 +23,7 @@
 //! (gravity is invariant to it): hold or prior it.
 
 use apex_manifolds::LieGroup;
+use apex_manifolds::rn::Rn;
 use apex_manifolds::se23::SE23;
 use apex_manifolds::so3::SO3;
 use faer::prelude::ReborrowMut;
@@ -32,7 +33,16 @@ use super::factors::CombinedImuFactor;
 use crate::core::variable::ManifoldVariable;
 use crate::factors::Factor;
 use crate::factors::FactorResult;
-use crate::factors::common::validate::expect_block_sizes;
+use crate::factors::common::validate::{expect_count, expect_manifold, expect_size};
+
+/// `−Ad(X'⁻¹)` restricted to the 3 rotation columns for gravity-frame lift.
+fn gravity_rotation_lift(state: &SE23) -> SMatrix<f64, 9, 3> {
+    -state
+        .inverse(None)
+        .adjoint()
+        .fixed_view::<9, 3>(0, 3)
+        .into_owned()
+}
 
 /// [`CombinedImuFactor`] with gravity's direction a variable; see the module
 /// docs.
@@ -49,6 +59,7 @@ pub struct GravityFrameImuFactor {
 
 impl GravityFrameImuFactor {
     /// Wrap a combined IMU factor.
+    #[must_use]
     pub fn new(inner: CombinedImuFactor) -> Self {
         Self { inner }
     }
@@ -90,14 +101,10 @@ impl Factor for GravityFrameImuFactor {
             }
         }
         // −Ad(X'⁻¹) restricted to the rotation columns, for both states.
-        let lift = |state: &SE23| -> SMatrix<f64, 9, 3> {
-            -state
-                .inverse(None)
-                .adjoint()
-                .fixed_view::<9, 3>(0, 3)
-                .into_owned()
-        };
-        let (lift_i, lift_j) = (lift(&state_i), lift(&state_j));
+        let (lift_i, lift_j) = (
+            gravity_rotation_lift(&state_i),
+            gravity_rotation_lift(&state_j),
+        );
         for row in 0..15 {
             for k in 0..3 {
                 let mut value = 0.0;
@@ -123,11 +130,15 @@ impl Factor for GravityFrameImuFactor {
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
-        expect_block_sizes(
-            variables,
-            &[SE23::REP_SIZE, 6, SE23::REP_SIZE, 6, SO3::REP_SIZE],
-            "GravityFrameImuFactor expects [SE23 state_i, bias_i, SE23 state_j, bias_j, SO3 R_g]",
-        )
+        const FACTOR: &str = "GravityFrameImuFactor";
+        expect_count(variables, 5, FACTOR)?;
+        expect_manifold(variables[0], 0, SE23::NAME, FACTOR)?;
+        expect_manifold(variables[1], 1, Rn::NAME, FACTOR)?;
+        expect_size(variables[1], 1, 6, FACTOR)?;
+        expect_manifold(variables[2], 2, SE23::NAME, FACTOR)?;
+        expect_manifold(variables[3], 3, Rn::NAME, FACTOR)?;
+        expect_size(variables[3], 3, 6, FACTOR)?;
+        expect_manifold(variables[4], 4, SO3::NAME, FACTOR)
     }
 }
 
@@ -175,6 +186,7 @@ pub struct ScaleGravityImuFactor {
 
 impl ScaleGravityImuFactor {
     /// Wrap a combined IMU factor.
+    #[must_use]
     pub fn new(inner: CombinedImuFactor) -> Self {
         Self { inner }
     }
@@ -225,14 +237,10 @@ impl Factor for ScaleGravityImuFactor {
             }
         }
         // R_g, as in the gravity-frame factor.
-        let lift = |state: &SE23| -> SMatrix<f64, 9, 3> {
-            -state
-                .inverse(None)
-                .adjoint()
-                .fixed_view::<9, 3>(0, 3)
-                .into_owned()
-        };
-        let (lift_i, lift_j) = (lift(&state_i), lift(&state_j));
+        let (lift_i, lift_j) = (
+            gravity_rotation_lift(&state_i),
+            gravity_rotation_lift(&state_j),
+        );
         // s: (Rᵀp, 0, Rᵀv) in the tangent of each state.
         let direction = |state: &SE23| -> SVector<f64, 9> {
             let r_t = state.rotation_matrix().transpose();
@@ -273,11 +281,17 @@ impl Factor for ScaleGravityImuFactor {
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
-        expect_block_sizes(
-            variables,
-            &[SE23::REP_SIZE, 6, SE23::REP_SIZE, 6, SO3::REP_SIZE, 1],
-            "ScaleGravityImuFactor expects [SE23 state_i, bias_i, SE23 state_j, bias_j, SO3 R_g, Rn(1) s]",
-        )
+        const FACTOR: &str = "ScaleGravityImuFactor";
+        expect_count(variables, 6, FACTOR)?;
+        expect_manifold(variables[0], 0, SE23::NAME, FACTOR)?;
+        expect_manifold(variables[1], 1, Rn::NAME, FACTOR)?;
+        expect_size(variables[1], 1, 6, FACTOR)?;
+        expect_manifold(variables[2], 2, SE23::NAME, FACTOR)?;
+        expect_manifold(variables[3], 3, Rn::NAME, FACTOR)?;
+        expect_size(variables[3], 3, 6, FACTOR)?;
+        expect_manifold(variables[4], 4, SO3::NAME, FACTOR)?;
+        expect_manifold(variables[5], 5, Rn::NAME, FACTOR)?;
+        expect_size(variables[5], 5, 1, FACTOR)
     }
 }
 

@@ -56,6 +56,64 @@ pub type LocalLogFn = Box<dyn Fn(&[&[f64]], &mut [f64]) + Send + Sync>;
 /// Tangent dimension a prior evaluates without touching the heap.
 const INLINE_DIM: usize = 128;
 
+/// Validate square-root information and offset dimensions against `dims`.
+fn validate_marginal_dims(
+    factor: &'static str,
+    dims: &[usize],
+    sqrt_info: &DMatrix<f64>,
+    offset: &DVector<f64>,
+) -> FactorResult<usize> {
+    let total: usize = dims.iter().sum();
+    if sqrt_info.nrows() != total {
+        return Err(size_mismatch(
+            factor,
+            "sqrt_info rows",
+            total,
+            sqrt_info.nrows(),
+        ));
+    }
+    if sqrt_info.ncols() != total {
+        return Err(size_mismatch(
+            factor,
+            "sqrt_info columns",
+            total,
+            sqrt_info.ncols(),
+        ));
+    }
+    if offset.len() != total {
+        return Err(size_mismatch(factor, "offset", total, offset.len()));
+    }
+    Ok(total)
+}
+
+/// Evaluate container marginal residual `S · (δ − b)` and constant Jacobian `S`.
+fn write_marginal_residual_and_jacobian(
+    sqrt_info: &DMatrix<f64>,
+    offset: &DVector<f64>,
+    delta: &[f64],
+    residual: &mut [f64],
+    jacobian: Option<faer::mat::MatMut<'_, f64>>,
+) {
+    let rows = sqrt_info.nrows();
+    let total = delta.len();
+    for (i, r) in residual.iter_mut().enumerate().take(rows) {
+        let mut acc = 0.0;
+        for (j, d) in delta.iter().enumerate() {
+            acc += sqrt_info[(i, j)] * (d - offset[j]);
+        }
+        *r = acc;
+    }
+
+    let Some(mut jac) = jacobian else { return };
+    // Container semantics: dθ/dδ ≈ I at the linearization point, so the
+    // Jacobian is the constant square-root information.
+    for i in 0..rows {
+        for j in 0..total {
+            *jac.rb_mut().get_mut(i, j) = sqrt_info[(i, j)];
+        }
+    }
+}
+
 /// Gaussian marginal prior over one or more variables.
 pub struct MarginalPriorFactor {
     /// Square-root information of the marginal (rows × total tangent dim).
@@ -82,27 +140,7 @@ impl MarginalPriorFactor {
         offset: DVector<f64>,
         local_log: LocalLogFn,
     ) -> FactorResult<Self> {
-        const FACTOR: &str = "MarginalPriorFactor";
-        let total: usize = dims.iter().sum();
-        if sqrt_info.nrows() != total {
-            return Err(size_mismatch(
-                FACTOR,
-                "sqrt_info rows",
-                total,
-                sqrt_info.nrows(),
-            ));
-        }
-        if sqrt_info.ncols() != total {
-            return Err(size_mismatch(
-                FACTOR,
-                "sqrt_info columns",
-                total,
-                sqrt_info.ncols(),
-            ));
-        }
-        if offset.len() != total {
-            return Err(size_mismatch(FACTOR, "offset", total, offset.len()));
-        }
+        validate_marginal_dims("MarginalPriorFactor", &dims, &sqrt_info, &offset)?;
         Ok(Self {
             sqrt_info,
             offset,
@@ -132,24 +170,13 @@ impl Factor for MarginalPriorFactor {
         let total = self.total_dim();
         let mut delta: SmallVec<[f64; INLINE_DIM]> = SmallVec::from_elem(0.0, total);
         (self.local_log)(params, &mut delta);
-
-        let rows = self.sqrt_info.nrows();
-        for (i, r) in residual.iter_mut().enumerate().take(rows) {
-            let mut acc = 0.0;
-            for (j, d) in delta.iter().enumerate() {
-                acc += self.sqrt_info[(i, j)] * (d - self.offset[j]);
-            }
-            *r = acc;
-        }
-
-        let Some(mut jac) = jacobian else { return };
-        // Container semantics: dθ/dδ ≈ I at the linearization point, so the
-        // Jacobian is the constant square-root information.
-        for i in 0..rows {
-            for j in 0..total {
-                *jac.rb_mut().get_mut(i, j) = self.sqrt_info[(i, j)];
-            }
-        }
+        write_marginal_residual_and_jacobian(
+            &self.sqrt_info,
+            &self.offset,
+            &delta,
+            residual,
+            jacobian,
+        );
     }
 
     fn residual_dim(&self) -> usize {
@@ -210,28 +237,8 @@ impl<G: LieGroup> MarginalPriorFactorT<G> {
         sqrt_info: DMatrix<f64>,
         offset: DVector<f64>,
     ) -> FactorResult<Self> {
-        const FACTOR: &str = "MarginalPriorFactorT";
         let dims: Vec<usize> = anchors.iter().map(LieGroup::tangent_dim).collect();
-        let total: usize = dims.iter().sum();
-        if sqrt_info.nrows() != total {
-            return Err(size_mismatch(
-                FACTOR,
-                "sqrt_info rows",
-                total,
-                sqrt_info.nrows(),
-            ));
-        }
-        if sqrt_info.ncols() != total {
-            return Err(size_mismatch(
-                FACTOR,
-                "sqrt_info columns",
-                total,
-                sqrt_info.ncols(),
-            ));
-        }
-        if offset.len() != total {
-            return Err(size_mismatch(FACTOR, "offset", total, offset.len()));
-        }
+        validate_marginal_dims("MarginalPriorFactorT", &dims, &sqrt_info, &offset)?;
         Ok(Self {
             sqrt_info,
             offset,
@@ -262,22 +269,13 @@ impl<G: LieGroup + Send + Sync + 'static> Factor for MarginalPriorFactorT<G> {
             delta[at..at + n].copy_from_slice(&slice[..n]);
             at += dim;
         }
-
-        let rows = self.sqrt_info.nrows();
-        for (i, r) in residual.iter_mut().enumerate().take(rows) {
-            let mut acc = 0.0;
-            for (j, d) in delta.iter().enumerate() {
-                acc += self.sqrt_info[(i, j)] * (d - self.offset[j]);
-            }
-            *r = acc;
-        }
-
-        let Some(mut jac) = jacobian else { return };
-        for i in 0..rows {
-            for j in 0..total {
-                *jac.rb_mut().get_mut(i, j) = self.sqrt_info[(i, j)];
-            }
-        }
+        write_marginal_residual_and_jacobian(
+            &self.sqrt_info,
+            &self.offset,
+            &delta,
+            residual,
+            jacobian,
+        );
     }
 
     fn residual_dim(&self) -> usize {
@@ -712,6 +710,72 @@ mod tests {
                     ..
                 }
             ),
+            "{err}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn typed_marginal_matches_closure_and_validates_manifold() -> TestResult<()> {
+        let a = SE3::from_translation_euler(0.5, -0.3, 1.0, 0.1, -0.2, 0.3);
+        let b = SE3::from_translation_euler(-0.4, 0.8, 0.2, -0.1, 0.15, -0.2);
+        let sqrt_info = DMatrix::<f64>::identity(12, 12) * 2.5;
+        let offset = DVector::<f64>::from_element(12, 0.05);
+
+        let closure_f = MarginalPriorFactor::new(
+            vec![6, 6],
+            sqrt_info.clone(),
+            offset.clone(),
+            se2_local_log(&a, &b),
+        )?;
+        let typed_f =
+            MarginalPriorFactorT::<SE3>::new(vec![a.clone(), b.clone()], sqrt_info, offset)?;
+
+        let a_p = a.right_plus(
+            &SE3Tangent::new([0.02, -0.01, 0.03].into(), [0.01, 0.0, -0.02].into()),
+            None,
+            None,
+        );
+        let b_p = b.right_plus(
+            &SE3Tangent::new([-0.01, 0.02, 0.0].into(), [0.0, 0.02, 0.01].into()),
+            None,
+            None,
+        );
+
+        let mut r_c = vec![0.0; 12];
+        let mut r_t = vec![0.0; 12];
+        let mut j_c = faer::Mat::<f64>::zeros(12, 12);
+        let mut j_t = faer::Mat::<f64>::zeros(12, 12);
+        closure_f.linearize(
+            &[a_p.as_param_slice(), b_p.as_param_slice()],
+            &mut r_c,
+            Some(j_c.as_mut()),
+        );
+        typed_f.linearize(
+            &[a_p.as_param_slice(), b_p.as_param_slice()],
+            &mut r_t,
+            Some(j_t.as_mut()),
+        );
+
+        for (t, c) in r_t.iter().zip(&r_c) {
+            assert_close(*t, *c, 1e-12, "typed vs closure residual");
+        }
+        for r in 0..12 {
+            for c in 0..12 {
+                assert!((*j_t.get(r, c) - *j_c.get(r, c)).abs() < 1e-12);
+            }
+        }
+
+        let se3_var: &dyn ManifoldVariable = &crate::core::variable::Variable::new(a);
+        let rn6_var: &dyn ManifoldVariable =
+            &crate::core::variable::Variable::new(apex_manifolds::rn::Rn::new(DVector::zeros(6)));
+        assert!(typed_f.validate_variables(&[se3_var, se3_var]).is_ok());
+        let err = typed_f
+            .validate_variables(&[se3_var, rn6_var])
+            .err()
+            .ok_or("wrong manifold must fail even with matching dof")?;
+        assert!(
+            matches!(err, FactorError::VariableManifold { block: 1, .. }),
             "{err}"
         );
         Ok(())

@@ -16,122 +16,129 @@
 use std::convert::TryFrom;
 use std::marker::PhantomData;
 
-use apex_manifolds::{LieGroup, se3::SE3};
+use apex_manifolds::LieGroup;
+use apex_manifolds::capability::ActsOnPoints3;
+use apex_manifolds::se3::SE3;
 use apex_sensor_models::camera::CameraModel;
 use faer::prelude::ReborrowMut;
-use nalgebra::{Matrix2xX, Matrix3, Matrix3xX, Matrix6};
+use nalgebra::{Matrix2xX, Matrix3, Matrix3xX, Matrix6, SMatrix};
 
 use crate::core::variable::ManifoldVariable;
 use crate::error::ErrorLogging;
+use crate::factors::common::group_point::{MAX_ACT_DOF, act_point};
 use crate::factors::common::validate::{expect_count, expect_finite, expect_manifold, expect_size};
 use crate::factors::{Factor, FactorError, FactorResult};
 
-/// Reprojection of fixed 3D landmarks into a non-reference rig camera.
-///
-/// Variable order — matching the block-Jacobian column order — is
-/// `[T_c0_w (6) | T_ci_c0 (6) | intrinsics (INTRINSIC_DIM)]`.
-#[derive(Clone)]
-pub struct RigProjectionFactor<CAM: CameraModel> {
-    observations: Matrix2xX<f64>,
-    landmarks: Matrix3xX<f64>,
-    _phantom: PhantomData<CAM>,
+fn validate_rig_dims(
+    factor: &'static str,
+    observations: &Matrix2xX<f64>,
+    landmarks: &Matrix3xX<f64>,
+) -> FactorResult<()> {
+    if observations.ncols() != landmarks.ncols() {
+        return Err(FactorError::DimensionMismatch {
+            factor,
+            what: "observation columns",
+            expected: landmarks.ncols(),
+            actual: observations.ncols(),
+        }
+        .log());
+    }
+    expect_finite(factor, "observations", observations.iter())?;
+    expect_finite(factor, "landmarks", landmarks.iter())?;
+    Ok(())
 }
 
-impl<CAM: CameraModel> RigProjectionFactor<CAM> {
-    /// A factor over `observations` (2×N) of `landmarks` (3×N), column `i`
-    /// observing column `i`.
-    ///
-    /// # Errors
-    ///
-    /// [`FactorError::DimensionMismatch`] when `observations` and `landmarks`
-    /// have different column counts, or [`FactorError::NonFinite`] for non-finite
-    /// coordinates.
-    pub fn new(observations: Matrix2xX<f64>, landmarks: Matrix3xX<f64>) -> FactorResult<Self> {
-        if observations.ncols() != landmarks.ncols() {
-            return Err(FactorError::DimensionMismatch {
-                factor: "RigProjectionFactor",
-                what: "observation columns",
-                expected: landmarks.ncols(),
-                actual: observations.ncols(),
-            }
-            .log());
-        }
-        expect_finite("RigProjectionFactor", "observations", observations.iter())?;
-        expect_finite("RigProjectionFactor", "landmarks", landmarks.iter())?;
-        Ok(Self {
-            observations,
-            landmarks,
-            _phantom: PhantomData,
-        })
-    }
+fn evaluate_rig_observations<CAM: CameraModel, G: ActsOnPoints3>(
+    observations: &Matrix2xX<f64>,
+    landmarks: &Matrix3xX<f64>,
+    pose_c0_w: &G,
+    extrinsic: Option<&SE3>,
+    camera: &CAM,
+    residual: &mut [f64],
+    mut jacobian: Option<faer::mat::MatMut<'_, f64>>,
+) {
+    let extr_col = G::DOF;
+    let intr_col = if extrinsic.is_some() {
+        G::DOF + 6
+    } else {
+        G::DOF
+    };
+    let total_cols = intr_col + CAM::INTRINSIC_DIM;
 
-    /// Number of observations scored by this factor.
-    pub fn num_observations(&self) -> usize {
-        self.observations.ncols()
-    }
+    let mut d_pcam_d_extr = Matrix6::zeros();
+    let mut d_pcam_d_q = Matrix3::zeros();
 
-    fn evaluate(
-        &self,
-        pose_c0_w: &SE3,
-        extrinsic: &SE3,
-        camera: &CAM,
-        residual: &mut [f64],
-        mut jacobian: Option<faer::mat::MatMut<'_, f64>>,
-    ) {
-        const POSE_COL: usize = 0;
-        const EXTR_COL: usize = 6;
-        let intr_col = EXTR_COL + 6;
+    for i in 0..observations.ncols() {
+        let observation = observations.column(i);
+        let p_world = landmarks.column(i).into_owned();
 
-        let mut d_q_d_pose = Matrix6::zeros();
-        let mut d_pcam_d_extr = Matrix6::zeros();
-        let mut d_pcam_d_q = Matrix3::zeros();
-
-        for i in 0..self.observations.ncols() {
-            let observation = self.observations.column(i);
-            let p_world = self.landmarks.column(i).into_owned();
-
-            let p_cam = if jacobian.is_some() {
-                let q = pose_c0_w.act(&p_world, Some(&mut d_q_d_pose), None);
-                extrinsic.act(&q, Some(&mut d_pcam_d_extr), Some(&mut d_pcam_d_q))
-            } else {
-                extrinsic.act(&pose_c0_w.act(&p_world, None, None), None, None)
+        let (p_cam, d_q_d_pose) = if jacobian.is_some() {
+            let moved = act_point(pose_c0_w, &p_world);
+            let p_cam = match extrinsic {
+                Some(extr) => extr.act(
+                    &moved.world,
+                    Some(&mut d_pcam_d_extr),
+                    Some(&mut d_pcam_d_q),
+                ),
+                None => moved.world,
             };
+            (p_cam, Some(moved.d_state))
+        } else {
+            let q = pose_c0_w.act(&p_world, None, None);
+            let p_cam = match extrinsic {
+                Some(extr) => extr.act(&q, None, None),
+                None => q,
+            };
+            (p_cam, None)
+        };
 
-            let uv = match camera.project(&p_cam) {
-                Ok(uv) => uv,
-                Err(_) => {
-                    residual[i * 2] = 0.0;
-                    residual[i * 2 + 1] = 0.0;
-                    if let Some(ref mut jac) = jacobian {
-                        let cols = intr_col + CAM::INTRINSIC_DIM;
-                        for r in 0..2 {
-                            for c in 0..cols {
-                                *jac.rb_mut().get_mut(i * 2 + r, c) = 0.0;
-                            }
+        let uv = match camera.project(&p_cam) {
+            Ok(uv) => uv,
+            Err(_) => {
+                residual[i * 2] = 0.0;
+                residual[i * 2 + 1] = 0.0;
+                if let Some(ref mut jac) = jacobian {
+                    for r in 0..2 {
+                        for c in 0..total_cols {
+                            *jac.rb_mut().get_mut(i * 2 + r, c) = 0.0;
                         }
                     }
-                    continue;
                 }
-            };
-
-            residual[i * 2] = uv.x - observation.x;
-            residual[i * 2 + 1] = uv.y - observation.y;
-
-            let Some(ref mut jac) = jacobian else {
                 continue;
-            };
+            }
+        };
 
-            let d_uv_d_pcam = camera.jacobian_point(&p_cam);
-            let d_uv_d_extr =
-                d_uv_d_pcam.clone() * d_pcam_d_extr.fixed_view::<3, 6>(0, 0).into_owned();
-            let d_uv_d_pose =
-                (d_uv_d_pcam * d_pcam_d_q) * d_q_d_pose.fixed_view::<3, 6>(0, 0).into_owned();
-            let d_uv_d_intr = camera.jacobian_intrinsics(&p_cam);
+        residual[i * 2] = uv.x - observation.x;
+        residual[i * 2 + 1] = uv.y - observation.y;
 
+        let (Some(jac), Some(d_q_d_pose)) = (jacobian.as_mut(), d_q_d_pose) else {
+            continue;
+        };
+
+        let d_uv_d_pcam = camera.jacobian_point(&p_cam);
+        let d_uv_d_pcam = SMatrix::<f64, 2, 3>::from_fn(|r, c| d_uv_d_pcam[(r, c)]);
+        let d_uv_d_intr = camera.jacobian_intrinsics(&p_cam);
+
+        if extrinsic.is_some() {
+            let d_uv_d_extr: SMatrix<f64, 2, 6> =
+                d_uv_d_pcam * d_pcam_d_extr.fixed_view::<3, 6>(0, 0).into_owned();
+            let d_uv_d_pose: SMatrix<f64, 2, MAX_ACT_DOF> = (d_uv_d_pcam * d_pcam_d_q) * d_q_d_pose;
             for r in 0..2 {
+                for c in 0..G::DOF {
+                    *jac.rb_mut().get_mut(i * 2 + r, c) = d_uv_d_pose[(r, c)];
+                }
                 for c in 0..6 {
-                    *jac.rb_mut().get_mut(i * 2 + r, POSE_COL + c) = d_uv_d_pose[(r, c)];
-                    *jac.rb_mut().get_mut(i * 2 + r, EXTR_COL + c) = d_uv_d_extr[(r, c)];
+                    *jac.rb_mut().get_mut(i * 2 + r, extr_col + c) = d_uv_d_extr[(r, c)];
+                }
+                for c in 0..CAM::INTRINSIC_DIM {
+                    *jac.rb_mut().get_mut(i * 2 + r, intr_col + c) = d_uv_d_intr[(r, c)];
+                }
+            }
+        } else {
+            let d_uv_d_pose: SMatrix<f64, 2, MAX_ACT_DOF> = d_uv_d_pcam * d_q_d_pose;
+            for r in 0..2 {
+                for c in 0..G::DOF {
+                    *jac.rb_mut().get_mut(i * 2 + r, c) = d_uv_d_pose[(r, c)];
                 }
                 for c in 0..CAM::INTRINSIC_DIM {
                     *jac.rb_mut().get_mut(i * 2 + r, intr_col + c) = d_uv_d_intr[(r, c)];
@@ -141,9 +148,46 @@ impl<CAM: CameraModel> RigProjectionFactor<CAM> {
     }
 }
 
-impl<CAM> Factor for RigProjectionFactor<CAM>
+/// Reprojection of fixed 3D landmarks into a non-reference rig camera.
+///
+/// Variable order — matching the block-Jacobian column order — is
+/// `[T_c0_w (G) | T_ci_c0 (SE3) | intrinsics (INTRINSIC_DIM)]`.
+#[derive(Clone, Debug)]
+pub struct RigProjectionFactor<CAM: CameraModel, G: ActsOnPoints3 = SE3> {
+    observations: Matrix2xX<f64>,
+    landmarks: Matrix3xX<f64>,
+    _phantom: PhantomData<fn() -> (CAM, G)>,
+}
+
+impl<CAM: CameraModel, G: ActsOnPoints3> RigProjectionFactor<CAM, G> {
+    /// A factor over `observations` (2×N) of `landmarks` (3×N), column `i`
+    /// observing column `i`.
+    ///
+    /// # Errors
+    ///
+    /// [`FactorError::DimensionMismatch`] when `observations` and `landmarks`
+    /// have different column counts, or [`FactorError::NonFinite`] for non-finite
+    /// coordinates.
+    pub fn new(observations: Matrix2xX<f64>, landmarks: Matrix3xX<f64>) -> FactorResult<Self> {
+        validate_rig_dims("RigProjectionFactor", &observations, &landmarks)?;
+        Ok(Self {
+            observations,
+            landmarks,
+            _phantom: PhantomData,
+        })
+    }
+
+    /// Number of observations scored by this factor.
+    #[must_use]
+    pub fn num_observations(&self) -> usize {
+        self.observations.ncols()
+    }
+}
+
+impl<CAM, G> Factor for RigProjectionFactor<CAM, G>
 where
     CAM: CameraModel + Send + Sync + 'static,
+    G: ActsOnPoints3,
     for<'a> CAM: TryFrom<&'a [f64]>,
 {
     fn linearize(
@@ -152,14 +196,25 @@ where
         residual: &mut [f64],
         jacobian: Option<faer::mat::MatMut<'_, f64>>,
     ) {
-        let pose_c0_w = SE3::from_param_slice(params[0]);
+        let pose_c0_w = G::from_param_slice(params[0]);
         let extrinsic = SE3::from_param_slice(params[1]);
         let Ok(camera) = CAM::try_from(params[2]) else {
             residual.fill(f64::NAN);
+            if let Some(mut jac) = jacobian {
+                jac.rb_mut().fill(0.0);
+            }
             return;
         };
 
-        self.evaluate(&pose_c0_w, &extrinsic, &camera, residual, jacobian);
+        evaluate_rig_observations(
+            &self.observations,
+            &self.landmarks,
+            &pose_c0_w,
+            Some(&extrinsic),
+            &camera,
+            residual,
+            jacobian,
+        );
     }
 
     fn residual_dim(&self) -> usize {
@@ -167,29 +222,31 @@ where
     }
 
     fn jacobian_shape(&self) -> (usize, usize) {
-        (self.residual_dim(), 6 + 6 + CAM::INTRINSIC_DIM)
+        (self.residual_dim(), G::DOF + 6 + CAM::INTRINSIC_DIM)
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
-        expect_count(variables, 3, "RigProjectionFactor")?;
-        expect_manifold(variables[0], 0, "SE3", "RigProjectionFactor")?;
-        expect_manifold(variables[1], 1, "SE3", "RigProjectionFactor")?;
-        expect_size(variables[2], 2, CAM::INTRINSIC_DIM, "RigProjectionFactor")?;
+        const FACTOR: &str = "RigProjectionFactor";
+        expect_count(variables, 3, FACTOR)?;
+        expect_manifold(variables[0], 0, G::NAME, FACTOR)?;
+        expect_manifold(variables[1], 1, "SE3", FACTOR)?;
+        expect_manifold(variables[2], 2, "Rn", FACTOR)?;
+        expect_size(variables[2], 2, CAM::INTRINSIC_DIM, FACTOR)?;
         Ok(())
     }
 }
 
 /// Reprojection of fixed 3D landmarks into the reference rig camera (`cam0`).
 ///
-/// Variable order: `[T_c0_w (6) | intrinsics (INTRINSIC_DIM)]`.
-#[derive(Clone)]
-pub struct ReferenceProjectionFactor<CAM: CameraModel> {
+/// Variable order: `[T_c0_w (G) | intrinsics (INTRINSIC_DIM)]`.
+#[derive(Clone, Debug)]
+pub struct ReferenceProjectionFactor<CAM: CameraModel, G: ActsOnPoints3 = SE3> {
     observations: Matrix2xX<f64>,
     landmarks: Matrix3xX<f64>,
-    _phantom: PhantomData<CAM>,
+    _phantom: PhantomData<fn() -> (CAM, G)>,
 }
 
-impl<CAM: CameraModel> ReferenceProjectionFactor<CAM> {
+impl<CAM: CameraModel, G: ActsOnPoints3> ReferenceProjectionFactor<CAM, G> {
     /// A factor over `observations` (2×N) of `landmarks` (3×N), column `i`
     /// observing column `i`.
     ///
@@ -198,92 +255,19 @@ impl<CAM: CameraModel> ReferenceProjectionFactor<CAM> {
     /// [`FactorError::DimensionMismatch`] when the column counts differ, or
     /// [`FactorError::NonFinite`] for non-finite coordinates.
     pub fn new(observations: Matrix2xX<f64>, landmarks: Matrix3xX<f64>) -> FactorResult<Self> {
-        if observations.ncols() != landmarks.ncols() {
-            return Err(FactorError::DimensionMismatch {
-                factor: "ReferenceProjectionFactor",
-                what: "observation columns",
-                expected: landmarks.ncols(),
-                actual: observations.ncols(),
-            }
-            .log());
-        }
-        expect_finite(
-            "ReferenceProjectionFactor",
-            "observations",
-            observations.iter(),
-        )?;
-        expect_finite("ReferenceProjectionFactor", "landmarks", landmarks.iter())?;
+        validate_rig_dims("ReferenceProjectionFactor", &observations, &landmarks)?;
         Ok(Self {
             observations,
             landmarks,
             _phantom: PhantomData,
         })
     }
-
-    fn evaluate(
-        &self,
-        pose_c0_w: &SE3,
-        camera: &CAM,
-        residual: &mut [f64],
-        mut jacobian: Option<faer::mat::MatMut<'_, f64>>,
-    ) {
-        const INTR_COL: usize = 6;
-
-        let mut d_pcam_d_pose = Matrix6::zeros();
-
-        for i in 0..self.observations.ncols() {
-            let observation = self.observations.column(i);
-            let p_world = self.landmarks.column(i).into_owned();
-
-            let p_cam = if jacobian.is_some() {
-                pose_c0_w.act(&p_world, Some(&mut d_pcam_d_pose), None)
-            } else {
-                pose_c0_w.act(&p_world, None, None)
-            };
-
-            let uv = match camera.project(&p_cam) {
-                Ok(uv) => uv,
-                Err(_) => {
-                    residual[i * 2] = 0.0;
-                    residual[i * 2 + 1] = 0.0;
-                    if let Some(ref mut jac) = jacobian {
-                        let cols = INTR_COL + CAM::INTRINSIC_DIM;
-                        for r in 0..2 {
-                            for c in 0..cols {
-                                *jac.rb_mut().get_mut(i * 2 + r, c) = 0.0;
-                            }
-                        }
-                    }
-                    continue;
-                }
-            };
-
-            residual[i * 2] = uv.x - observation.x;
-            residual[i * 2 + 1] = uv.y - observation.y;
-
-            let Some(ref mut jac) = jacobian else {
-                continue;
-            };
-
-            let d_uv_d_pose =
-                camera.jacobian_point(&p_cam) * d_pcam_d_pose.fixed_view::<3, 6>(0, 0).into_owned();
-            let d_uv_d_intr = camera.jacobian_intrinsics(&p_cam);
-
-            for r in 0..2 {
-                for c in 0..6 {
-                    *jac.rb_mut().get_mut(i * 2 + r, c) = d_uv_d_pose[(r, c)];
-                }
-                for c in 0..CAM::INTRINSIC_DIM {
-                    *jac.rb_mut().get_mut(i * 2 + r, INTR_COL + c) = d_uv_d_intr[(r, c)];
-                }
-            }
-        }
-    }
 }
 
-impl<CAM> Factor for ReferenceProjectionFactor<CAM>
+impl<CAM, G> Factor for ReferenceProjectionFactor<CAM, G>
 where
     CAM: CameraModel + Send + Sync + 'static,
+    G: ActsOnPoints3,
     for<'a> CAM: TryFrom<&'a [f64]>,
 {
     fn linearize(
@@ -292,12 +276,23 @@ where
         residual: &mut [f64],
         jacobian: Option<faer::mat::MatMut<'_, f64>>,
     ) {
-        let pose_c0_w = SE3::from_param_slice(params[0]);
+        let pose_c0_w = G::from_param_slice(params[0]);
         let Ok(camera) = CAM::try_from(params[1]) else {
             residual.fill(f64::NAN);
+            if let Some(mut jac) = jacobian {
+                jac.rb_mut().fill(0.0);
+            }
             return;
         };
-        self.evaluate(&pose_c0_w, &camera, residual, jacobian);
+        evaluate_rig_observations(
+            &self.observations,
+            &self.landmarks,
+            &pose_c0_w,
+            None,
+            &camera,
+            residual,
+            jacobian,
+        );
     }
 
     fn residual_dim(&self) -> usize {
@@ -305,18 +300,15 @@ where
     }
 
     fn jacobian_shape(&self) -> (usize, usize) {
-        (self.residual_dim(), 6 + CAM::INTRINSIC_DIM)
+        (self.residual_dim(), G::DOF + CAM::INTRINSIC_DIM)
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
-        expect_count(variables, 2, "ReferenceProjectionFactor")?;
-        expect_manifold(variables[0], 0, "SE3", "ReferenceProjectionFactor")?;
-        expect_size(
-            variables[1],
-            1,
-            CAM::INTRINSIC_DIM,
-            "ReferenceProjectionFactor",
-        )?;
+        const FACTOR: &str = "ReferenceProjectionFactor";
+        expect_count(variables, 2, FACTOR)?;
+        expect_manifold(variables[0], 0, G::NAME, FACTOR)?;
+        expect_manifold(variables[1], 1, "Rn", FACTOR)?;
+        expect_size(variables[1], 1, CAM::INTRINSIC_DIM, FACTOR)?;
         Ok(())
     }
 }
@@ -424,7 +416,8 @@ mod tests {
     }
 
     #[test]
-    fn rejects_mismatched_dimensions_and_validates_variables() -> FactorResult<()> {
+    fn rejects_mismatched_dimensions_and_validates_variables()
+    -> Result<(), Box<dyn std::error::Error>> {
         assert!(matches!(
             RigProjectionFactor::<PinholeCamera>::new(Matrix2xX::zeros(3), Matrix3xX::zeros(4)),
             Err(FactorError::DimensionMismatch {
@@ -446,6 +439,37 @@ mod tests {
         )?;
         ref_f.validate_variables(&[&pose_v, &intr_v])?;
         assert!(ref_f.validate_variables(&[&pose_v, &extr_v]).is_err());
+
+        // Multi-manifold SE23 parity check
+        use apex_manifolds::se23::SE23;
+        use nalgebra::UnitQuaternion;
+        let pose_se23 = SE23::new(
+            Vector3::new(0.03, -0.02, 0.9),
+            Vector3::new(0.2, -0.1, 0.05),
+            UnitQuaternion::from_euler_angles(0.05, -0.04, 0.02),
+        );
+        let extr = SE3::from_translation_euler(-0.11, 0.004, 0.002, 0.01, -0.015, 0.008);
+        let intr = DVector::from_vec(vec![420.0, 418.0, 320.0, 240.0]);
+        let rig_se23 = RigProjectionFactor::<PinholeCamera, SE23>::new(
+            rig.observations.clone(),
+            rig.landmarks.clone(),
+        )?;
+        finite_diff_jacobian_parity(
+            &rig_se23,
+            &[
+                Block::lie(&pose_se23),
+                Block::lie(&extr),
+                Block::euclidean(intr.as_slice()),
+            ],
+            1e-3,
+        )?;
+        let ref_se23 =
+            ReferenceProjectionFactor::<PinholeCamera, SE23>::new(rig.observations, rig.landmarks)?;
+        finite_diff_jacobian_parity(
+            &ref_se23,
+            &[Block::lie(&pose_se23), Block::euclidean(intr.as_slice())],
+            1e-3,
+        )?;
         Ok(())
     }
 }

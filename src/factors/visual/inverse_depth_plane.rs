@@ -61,7 +61,7 @@ use crate::factors::Factor;
 use crate::factors::FactorResult;
 use crate::factors::common::cheirality::{CHEIRALITY_BASE_PENALTY, CHEIRALITY_DEPTH_SCALE};
 use crate::factors::common::math::skew;
-use crate::factors::common::validate::expect_block_sizes;
+use crate::factors::common::validate::{expect_count, expect_manifold, expect_size};
 
 /// Depth below which the observer projection is treated as degenerate \[m\].
 const MIN_DEPTH: f64 = 1.0e-3;
@@ -89,6 +89,7 @@ impl<G: RigidPose> InverseDepthPlaneFactor<G> {
     /// `host_bearing` is rescaled to `z = 1`; a bearing whose `z` is not
     /// positive cannot anchor an inverse depth and is left as given, where the
     /// cheirality branch will reject it.
+    #[must_use]
     pub fn new(host_bearing: Vector3<f64>, measurement: Vector2<f64>) -> Self {
         let host_bearing = if host_bearing.z.abs() > f64::EPSILON {
             host_bearing / host_bearing.z
@@ -233,11 +234,13 @@ impl<G: RigidPose + Send + Sync + 'static> Factor for InverseDepthPlaneFactor<G>
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
-        expect_block_sizes(
-            variables,
-            &[G::REP_SIZE, G::REP_SIZE, SE3::REP_SIZE, 1],
-            "InverseDepthPlaneFactor expects [host pose, observer pose, SE3 T_bc, Rn(1) rho]",
-        )
+        const FACTOR: &str = "InverseDepthPlaneFactor";
+        expect_count(variables, 4, FACTOR)?;
+        expect_manifold(variables[0], 0, G::NAME, FACTOR)?;
+        expect_manifold(variables[1], 1, G::NAME, FACTOR)?;
+        expect_manifold(variables[2], 2, SE3::NAME, FACTOR)?;
+        expect_manifold(variables[3], 3, "Rn", FACTOR)?;
+        expect_size(variables[3], 3, 1, FACTOR)
     }
 }
 

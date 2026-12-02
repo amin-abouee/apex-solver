@@ -39,18 +39,13 @@ use crate::factors::{Factor, FactorError, FactorResult};
 const MIN_EIGENVALUE: f64 = 1e-9;
 
 /// GICP plane-to-plane factor over `[T_wr, p_body]`.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct GicpFactor<G: ActsOnPoints3> {
     /// Target point (world frame).
     pub target_point: Vector3<f64>,
-    /// Target-plane local covariance (world frame), e.g. from the target
-    /// cloud's local neighborhood.
-    pub target_covariance: Matrix3<f64>,
-    /// Source-point local covariance in the **body** frame.
-    pub body_covariance: Matrix3<f64>,
-    /// Combined covariance frozen at construction:
+    /// Precomputed whitening matrix `C^{-1/2}` from
     /// `C_target + R_hint·C_body·R_hintᵀ`.
-    pub combined: Matrix3<f64>,
+    sqrt_information: Matrix3<f64>,
     group: PhantomData<fn() -> G>,
 }
 
@@ -77,11 +72,15 @@ impl<G: ActsOnPoints3> GicpFactor<G> {
         let combined = 0.5 * (full + full.transpose());
         Ok(Self {
             target_point,
-            target_covariance,
-            body_covariance,
-            combined,
+            sqrt_information: Self::whiten(&combined),
             group: PhantomData,
         })
+    }
+
+    /// The precomputed whitening matrix `C^{-1/2}`.
+    #[must_use]
+    pub fn sqrt_information(&self) -> &Matrix3<f64> {
+        &self.sqrt_information
     }
 
     /// `C^{-1/2}` via symmetric eigendecomposition with eigenvalue clamping.
@@ -109,9 +108,9 @@ impl<G: ActsOnPoints3 + Send + Sync + 'static> Factor for GicpFactor<G> {
         let acted = act_point(&pose, &p_body);
         let e = acted.world - self.target_point;
 
-        // Whitening is applied internally (this factor *is* the noise model);
+        // Whitening was precomputed at construction (this factor *is* the noise model);
         // register it with NoiseModel::null().
-        let c_inv_sqrt = Self::whiten(&self.combined);
+        let c_inv_sqrt = &self.sqrt_information;
         let r = c_inv_sqrt * e;
         residual.copy_from_slice(r.as_slice());
 

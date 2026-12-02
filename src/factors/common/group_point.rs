@@ -111,6 +111,7 @@ pub(crate) fn expect_state_and_point<G: ActsOnPoints3>(
     use crate::factors::common::validate::{expect_count, expect_manifold, expect_size};
     expect_count(variables, 2, factor)?;
     expect_manifold(variables[0], 0, G::NAME, factor)?;
+    expect_manifold(variables[1], 1, "Rn", factor)?;
     expect_size(variables[1], 1, 3, factor)
 }
 

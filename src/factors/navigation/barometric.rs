@@ -34,6 +34,7 @@ pub struct BarometricFactor<G: ActsOnPoints3> {
 
 impl<G: ActsOnPoints3> BarometricFactor<G> {
     /// Create the factor from the pressure-derived altitude.
+    #[must_use]
     pub fn new(measured_height: f64) -> Self {
         Self {
             measured_height,

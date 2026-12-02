@@ -149,6 +149,7 @@ where
     /// # Ok(())
     /// # }
     /// ```
+    #[must_use]
     pub fn new(observations: Matrix2xX<f64>, camera: CAM) -> Self {
         Self {
             observations,
@@ -179,6 +180,7 @@ where
     /// # Ok(())
     /// # }
     /// ```
+    #[must_use]
     pub fn with_fixed_pose(mut self, pose: G) -> Self {
         self.fixed_pose = Some(pose);
         self
@@ -202,6 +204,7 @@ where
     /// # Ok(())
     /// # }
     /// ```
+    #[must_use]
     pub fn with_fixed_landmarks(mut self, landmarks: Matrix3xX<f64>) -> Self {
         self.fixed_landmarks = Some(landmarks);
         self
@@ -210,6 +213,7 @@ where
     /// Enable verbose cheirality warnings.
     ///
     /// When enabled, logs warnings when landmarks project behind the camera.
+    #[must_use]
     pub fn with_verbose_cheirality(mut self) -> Self {
         self.verbose_cheirality = true;
         self
@@ -316,11 +320,15 @@ where
 
             // Compute Jacobians if requested
             if let Some(ref mut jac) = jacobian {
+                let d_uv_d_pcam = if OP::POSE || OP::LANDMARK {
+                    Some(camera.jacobian_point(&p_cam))
+                } else {
+                    None
+                };
                 let mut col_offset = 0;
 
                 // Jacobian w.r.t. pose (world-to-camera convention)
-                if OP::POSE {
-                    let d_uv_d_pcam = camera.jacobian_point(&p_cam);
+                if let (true, Some(d_uv_d_pcam)) = (OP::POSE, d_uv_d_pcam.as_ref()) {
                     for r in 0..2 {
                         for c in 0..G::DOF {
                             *jac.rb_mut().get_mut(i * 2 + r, col_offset + c) = (0..3)
@@ -332,12 +340,7 @@ where
                 }
 
                 // Jacobian w.r.t. landmarks (world-to-camera convention)
-                if OP::LANDMARK {
-                    // For this landmark (3 DOF)
-                    let d_uv_d_pcam = camera.jacobian_point(&p_cam);
-                    // p_cam = R * p_world + t
-                    // ∂p_cam/∂p_world = R
-                    // ∂uv/∂p_world = ∂uv/∂p_cam * R
+                if let (true, Some(d_uv_d_pcam)) = (OP::LANDMARK, d_uv_d_pcam) {
                     let d_uv_d_landmark = d_uv_d_pcam * moved.d_point;
 
                     for r in 0..2 {
@@ -346,10 +349,6 @@ where
                                 d_uv_d_landmark[(r, c)];
                         }
                     }
-                }
-
-                // Update column offset for intrinsics (if landmarks are optimized)
-                if OP::LANDMARK {
                     col_offset += n * 3;
                 }
 
@@ -582,7 +581,9 @@ where
         }
         let n = self.observations.ncols();
         if OP::LANDMARK {
+            expect_manifold(variables[idx], idx, "Rn", FACTOR)?;
             expect_size(variables[idx], idx, 3 * n, FACTOR)?;
+            idx += 1;
         } else {
             let fixed = self.fixed_landmarks.as_ref().map_or(0, |l| l.ncols());
             if fixed != n {
@@ -594,6 +595,10 @@ where
                 }
                 .log());
             }
+        }
+        if OP::INTRINSIC {
+            expect_manifold(variables[idx], idx, "Rn", FACTOR)?;
+            expect_size(variables[idx], idx, CAM::INTRINSIC_DIM, FACTOR)?;
         }
         Ok(())
     }
@@ -1227,6 +1232,35 @@ mod tests {
         assert!(
             buffer.iter().all(|entry| *entry == 7.0),
             "a non-positive deficit must leave the Jacobian untouched"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn validate_variables_checks_landmark_and_intrinsics_blocks() -> TestResult {
+        use crate::core::variable::Variable;
+        use apex_manifolds::rn::Rn;
+        use nalgebra::DVector;
+
+        let camera = PinholeCamera::from([500.0, 500.0, 320.0, 240.0]);
+        let obs = Matrix2xX::from_columns(&[Vector2::new(320.0, 240.0)]);
+        let factor: ProjectionFactor<PinholeCamera, SelfCalibration> =
+            ProjectionFactor::new(obs, camera);
+        let pose_v = Variable::new(SE3::identity());
+        let lm_v = Variable::new(Rn::new(DVector::zeros(3)));
+        let intr_v = Variable::new(Rn::new(DVector::from_vec(vec![500.0, 500.0, 320.0, 240.0])));
+        let wrong_intr = Variable::new(Rn::new(DVector::zeros(2)));
+
+        factor.validate_variables(&[&pose_v, &lm_v, &intr_v])?;
+        assert!(
+            factor
+                .validate_variables(&[&pose_v, &lm_v, &wrong_intr])
+                .is_err()
+        );
+        assert!(
+            factor
+                .validate_variables(&[&pose_v, &pose_v, &intr_v])
+                .is_err()
         );
         Ok(())
     }
