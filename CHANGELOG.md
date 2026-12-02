@@ -57,10 +57,29 @@ and continuous-time B-spline math and spline factors moved to `apex-cv` so `apex
 - Removed `optimizer::notify_observers`; use `notify_observers_generic`.
 - `linearizer::AssemblyBackend` has a new required method, `hessian_as_sparse`; implementers
   outside the crate must add it.
+- Removed the public modules `factors::imu::preintegration` and `factors::imu::types`; import their
+  types from `factors::imu` (re-exported from `apex-sensor-models`).
+- `imu::se23` and `imu::sgal3` `ImuFactor` / `CombinedImuFactor`, `GravityFrameImuFactor`,
+  `ScaleGravityImuFactor`, `InverseRangeProjectionFactor` and `StereoInverseRangeFactor` now report
+  `whitens_internally()`. Registering one with a non-null `NoiseModel` fails with
+  `CoreError::DoubleWhitening`; in 1.6 it silently whitened twice.
+- IMU residuals and costs differ from 1.6 whenever the preintegrated rotation is not the identity:
+  the kinematic rows are expressed in the `t0` frame the preintegrated covariance uses, the
+  first-order bias correction is rotated by `delta_q`, and the combined factors' bias rows are
+  `b_j - b_i` (previously `b_i - b_j`).
+- `InverseRangeProjectionFactor`, `StereoInverseRangeFactor` and `InverseDepthBearingFactor` no
+  longer give a non-positive inverse range a flat penalty: they project the homogeneous point
+  `rho * P`, smooth through `rho = 0`, and penalise only a non-finite `rho`. Add
+  `InverseRangeBarrierFactor` to keep `rho` non-negative. `HomogeneousPointFactor` returns a penalty
+  instead of non-finite values at `w = 0`.
 - Variable validation strictly checks expected manifold names (including `Rn`) rather than parameter
   vector length alone.
 
 ### Added
+- `factors::imu::{GyroSeries, GyroDelta, GyroError, GyroOptions}`, `HandEyeClosureFactor`,
+  `InverseRangeBarrierFactor`, `imu::se23::CalibratedCombinedImuFactor`, the per-factor-type cost
+  and gradient reports (`FactorTypeCost`, `GroupedFactorCost`, `FactorTypeGradient`) and the
+  finite-difference `JacobianCheck`.
 - **Capability-generic factors** across `SO3`, `SE3`, `SE23`, `Sim3`, and `SGal3`:
   `RotationClosureFactor<G: HasRotation>`, `NonholonomicExtrinsicFactor<G: HasRotation>`,
   `AttitudeFactor<G: HasRotation>`, `BarometricFactor<G: HasTranslation3>`,

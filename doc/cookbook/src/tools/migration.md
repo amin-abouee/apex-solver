@@ -171,6 +171,10 @@ back-compatibility module aliases go too: `apex_solver::manifold` and
 | `apex_solver::apex_camera_models` is now `apex_solver::apex_sensor_models`; `apex-io` and `apex-sensor-models` are 0.7, `apex-manifolds` is 0.6 | update the three requirements together |
 | B-splines, spline factors and `Se2PatchFactor` are not in the solver | take them from `apex-cv` |
 | Factors that gained a group parameter no longer infer it from a bare `new` call | `PoseTranslationPrior::<SE3>::new(t)`, `InverseDepthFactor::<PinholeCamera>::new(..)`, or annotate the binding |
+| `factors::imu::{preintegration, types}` modules removed | import from `factors::imu` |
+| IMU and inverse-range factors whiten internally | register them with `NoiseModel::null()` |
+| IMU residuals are in the `t0` frame; combined bias rows are `b_j - b_i` | re-record golden costs |
+| A negative inverse range is no longer penalised by the projection factors | add `InverseRangeBarrierFactor` |
 | `PoseRotationPrior::new` takes `SO3` | `pose.rotation_so3()` or `PoseRotationPrior::from_pose(&pose)` |
 | Range and planar-motion factors need `HasTranslation3` | use a group with a translation (`SE3`, `SE23`, `Sim3`, `SGal3`) |
 | `PrecomputedPlane::new`, `lidar_plane_factor_isotropic` return `FactorResult` | add `?` |
