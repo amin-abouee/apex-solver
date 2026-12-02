@@ -213,7 +213,7 @@ impl<G: HasRotation + HasTranslation3 + Send + Sync + 'static> Factor
         }
         let e = skew(&t) * r;
         let r_t = r.transpose();
-        let ra = G::ROTATION_AT;
+        let ra = G::ROTATION_OFFSET;
 
         for (i, (b1, b2)) in self.bearings_1.iter().zip(&self.bearings_2).enumerate() {
             let tm = terms(&e, b1, b2);

@@ -91,7 +91,7 @@ impl<G: HasRotation + Send + Sync + 'static> Factor for AttitudeFactor<G> {
         let d_theta = -r * skew(&self.direction_world);
         for row in 0..3 {
             for col in 0..3 {
-                *jac.rb_mut().get_mut(row, G::ROTATION_AT + col) = d_theta[(row, col)];
+                *jac.rb_mut().get_mut(row, G::ROTATION_OFFSET + col) = d_theta[(row, col)];
             }
         }
     }

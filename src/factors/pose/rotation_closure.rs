@@ -129,7 +129,7 @@ impl<G: HasRotation + Send + Sync + 'static> Factor for RotationClosureFactor<G>
             let d_td = base * (w1 - g.transpose() * w0);
             for row in 0..3 {
                 for col in 0..3 {
-                    *jac.rb_mut().get_mut(row, G::ROTATION_AT + col) =
+                    *jac.rb_mut().get_mut(row, G::ROTATION_OFFSET + col) =
                         d_theta[(row, col)] * self.weight;
                     *jac.rb_mut().get_mut(row, G::DOF + col) = d_bias[(row, col)] * self.weight;
                 }

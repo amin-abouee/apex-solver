@@ -102,7 +102,7 @@ impl<G: HasRotation + Send + Sync + 'static> Factor for NonholonomicExtrinsicFac
             // Under right-plus R <- R Exp(theta): d(R x)/d(theta) = -R [x]_x.
             let dv = -r_vs * skew(&self.vel_s);
             let dw = -r_vs * skew(&self.omega_s);
-            let ra = G::ROTATION_AT;
+            let ra = G::ROTATION_OFFSET;
             for c in 0..3 {
                 *jac.rb_mut().get_mut(0, ra + c) =
                     (dv[(1, c)] - dw[(2, c)] * lever) * self.inv_sigma_v;

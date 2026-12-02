@@ -131,7 +131,7 @@ impl<G: HasRotation + HasTranslation3 + Send + Sync + 'static> Factor for Essent
                 *jac.rb_mut().get_mut(i, c) =
                     proj.x * axis[0] + proj.y * axis[1] + proj.z * axis[2];
             }
-            let ra = G::ROTATION_AT;
+            let ra = G::ROTATION_OFFSET;
             for k in 0..3 {
                 *jac.rb_mut().get_mut(i, ra + k) += d_theta[(0, k)];
             }
@@ -232,7 +232,7 @@ impl<G: HasRotation + HasTranslation3 + Send + Sync + 'static> Factor
 
         // ∂Log(R_Eᵀ R exp(δθ))/∂δθ = Jr⁻¹(θ)
         let jr_inv = SO3Tangent::new(theta.coeffs()).right_jacobian_inv();
-        let ra = G::ROTATION_AT;
+        let ra = G::ROTATION_OFFSET;
         for r in 0..3 {
             for c in 0..3 {
                 *jac.rb_mut().get_mut(r, ra + c) = jr_inv[(r, c)];

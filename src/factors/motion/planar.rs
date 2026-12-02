@@ -81,7 +81,7 @@ impl<G: HasRotation + HasTranslation3 + Send + Sync + 'static> Factor for Planar
         }
 
         // Under R <- R Exp(dtheta): d(e_z^T R a)/dtheta = -(R [a]_x)[2, :].
-        let ra = G::ROTATION_AT;
+        let ra = G::ROTATION_OFFSET;
         *jac.rb_mut().get_mut(1, ra + 1) = -r[(2, 2)];
         *jac.rb_mut().get_mut(1, ra + 2) = r[(2, 1)];
         *jac.rb_mut().get_mut(2, ra) = r[(2, 2)];

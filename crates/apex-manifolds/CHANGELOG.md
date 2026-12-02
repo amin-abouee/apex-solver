@@ -11,7 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Capability traits `HasRotation` and `HasTranslation3`** in `capability` (re-exported alongside
   `ActsOnPoints3`, `RigidPose`, `HasVelocity`, and `ConstDoF`), enabling factors to accept any
   manifold with a 3D rotation component (`SO3`, `SE3`, `SE23`, `Sim3`, `SGal3`) or 3D translation
-  component (`SE3`, `SE23`, `Sim3`, `SGal3`).
+  component (`SE3`, `SE23`, `Sim3`, `SGal3`). The rotation block of `HasRotation` starts at
+  `ROTATION_OFFSET` (named apart from `HasVelocity::ROTATION_AT`, so both traits can bound one type).
 - **`#[derive(Debug)]` on all Lie group and tangent structs** (`SO2`, `SO2Tangent`, `SE2`,
   `SE2Tangent`, `SO3`, `SO3Tangent`, `SE3`, `SE3Tangent`, `SE23`, `SE23Tangent`, `SGal3`,
   `SGal3Tangent`, `Sim3`, `Sim3Tangent`, `Rn`, `RnTangent`).

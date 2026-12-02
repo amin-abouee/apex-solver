@@ -9,6 +9,8 @@ group that cannot do the job fails to **compile**, instead of failing at registr
 | Trait | What it promises | Implemented for |
 |---|---|---|
 | `ConstDoF` | the tangent dimension is a compile-time constant, `G::DOF` | `SO2`, `SE2`, `SO3`, `SE3`, `SE23`, `SGal3`, `Sim3` (not `Rn`, whose dimension is a runtime value) |
+| `HasRotation` | the tangent carries a 3-D rotation block at `ROTATION_OFFSET`; offers `rotation_so3()` | `SO3`, `SE3`, `SE23`, `Sim3`, `SGal3` |
+| `HasTranslation3` | a world-frame translation with its right-perturbation Jacobian | `SE3`, `SE23`, `Sim3`, `SGal3` |
 | `ActsOnPoints3` | `act` is a true action on 3-D points: `X⁻¹ ⊙ (X ⊙ x) = x` for every element and point | `SO3`, `SE3`, `SE23`, `Sim3` |
 | `RigidPose` | a rigid pose whose tangent starts `[δρ, δθ, …]` under right perturbation: the translation moves as `t ← t + R·δρ`, the rotation as `R ← R·Exp(δθ)`, and every later axis leaves the point action untouched; offers `rotation()` and `position()` | `SE3`, `SE23` |
 | `HasVelocity` | the tangent carries a velocity block `ν`, at `VELOCITY_AT`, next to the rotation block at `ROTATION_AT`; offers `world_velocity()` and `body_to_world()` | `SE23` (`VELOCITY_AT = 6`, `ROTATION_AT = 3`), `SGal3` (`3`, `6`) |

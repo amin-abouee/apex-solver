@@ -61,7 +61,7 @@ impl<G: HasRotation> Factor for PoseRotationPrior<G> {
         residual: &mut [f64],
         jacobian: Option<faer::mat::MatMut<'_, f64>>,
     ) {
-        const { assert!(G::ROTATION_AT + 3 <= G::DOF) };
+        const { assert!(G::ROTATION_OFFSET + 3 <= G::DOF) };
         debug_assert_eq!(params.len(), 1, "PoseRotationPrior expects one variable");
 
         let state = G::from_param_slice(params[0]);
@@ -75,11 +75,11 @@ impl<G: HasRotation> Factor for PoseRotationPrior<G> {
 
         let Some(mut jac) = jacobian else { return };
         jac.rb_mut().fill(0.0);
-        // d Log(R₀ᵀ R exp(δθ))/dδθ = Jr⁻¹(θ) at G::ROTATION_AT..+3.
+        // d Log(R₀ᵀ R exp(δθ))/dδθ = Jr⁻¹(θ) at G::ROTATION_OFFSET..+3.
         let jr_inv = SO3Tangent::new(theta.coeffs()).right_jacobian_inv();
         for row in 0..3 {
             for col in 0..3 {
-                *jac.rb_mut().get_mut(row, G::ROTATION_AT + col) = jr_inv[(row, col)];
+                *jac.rb_mut().get_mut(row, G::ROTATION_OFFSET + col) = jr_inv[(row, col)];
             }
         }
     }

@@ -103,11 +103,11 @@ impl HasVelocity for SGal3 {
 
 /// A group carrying a 3-D rotation block in its state and right-plus tangent:
 /// under right perturbation `g ⊞ δ`, the rotation updates as
-/// `R ← R · Exp(δ_θ)` where `δ_θ = δ[ROTATION_AT..ROTATION_AT + 3]` and all
+/// `R ← R · Exp(δ_θ)` where `δ_θ = δ[ROTATION_OFFSET..ROTATION_OFFSET + 3]` and all
 /// other tangent axes leave `R` unchanged.
 pub trait HasRotation: ConstDoF {
     /// First tangent index of the 3-D rotation axis-angle block `θ`.
-    const ROTATION_AT: usize;
+    const ROTATION_OFFSET: usize;
     /// Rotation part as `SO3`.
     fn rotation_so3(&self) -> SO3;
     /// Rotation matrix `R`.
@@ -117,35 +117,35 @@ pub trait HasRotation: ConstDoF {
 }
 
 impl HasRotation for SO3 {
-    const ROTATION_AT: usize = 0;
+    const ROTATION_OFFSET: usize = 0;
     fn rotation_so3(&self) -> SO3 {
         self.clone()
     }
 }
 
 impl HasRotation for SE3 {
-    const ROTATION_AT: usize = 3;
+    const ROTATION_OFFSET: usize = 3;
     fn rotation_so3(&self) -> SO3 {
         SE3::rotation_so3(self)
     }
 }
 
 impl HasRotation for SE23 {
-    const ROTATION_AT: usize = 3;
+    const ROTATION_OFFSET: usize = 3;
     fn rotation_so3(&self) -> SO3 {
         SE23::rotation_so3(self)
     }
 }
 
 impl HasRotation for Sim3 {
-    const ROTATION_AT: usize = 3;
+    const ROTATION_OFFSET: usize = 3;
     fn rotation_so3(&self) -> SO3 {
         Sim3::rotation_so3(self)
     }
 }
 
 impl HasRotation for SGal3 {
-    const ROTATION_AT: usize = 6;
+    const ROTATION_OFFSET: usize = 6;
     fn rotation_so3(&self) -> SO3 {
         SGal3::rotation_so3(self)
     }
@@ -338,9 +338,9 @@ mod tests {
                     .log(None)
                     .coeffs();
                 let fd = (dp - dm) / (2.0 * eps);
-                let expected = if (G::ROTATION_AT..G::ROTATION_AT + 3).contains(&col) {
+                let expected = if (G::ROTATION_OFFSET..G::ROTATION_OFFSET + 3).contains(&col) {
                     let mut axis = Vector3::zeros();
-                    axis[col - G::ROTATION_AT] = 1.0;
+                    axis[col - G::ROTATION_OFFSET] = 1.0;
                     axis
                 } else {
                     Vector3::zeros()
@@ -381,6 +381,17 @@ mod tests {
         assert!(rotation_block_matches_fd::<SE23>());
         assert!(rotation_block_matches_fd::<Sim3>());
         assert!(rotation_block_matches_fd::<SGal3>());
+    }
+
+    /// A bound naming both traits must be able to read both constants.
+    fn velocity_and_rotation_offsets_agree<G: HasVelocity + HasRotation>() -> bool {
+        G::ROTATION_AT == G::ROTATION_OFFSET
+    }
+
+    #[test]
+    fn velocity_and_rotation_traits_can_be_bounded_together() {
+        assert!(velocity_and_rotation_offsets_agree::<SE23>());
+        assert!(velocity_and_rotation_offsets_agree::<SGal3>());
     }
 
     #[test]
