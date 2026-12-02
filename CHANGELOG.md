@@ -102,7 +102,6 @@ and continuous-time B-spline math and spline factors moved to `apex-cv` so `apex
 - `Damping::new`: reject non-finite or non-positive `max_diagonal`.
 - `Marginalizer::apply`: validate residual blocks atomically before mutating `Problem`, deduplicate
   keys, build the Markov blanket via `HashSet`, and reuse Cholesky solves in `SqrtInformation::Cholesky`.
-- `Corrector`: clamp `d.sqrt()` against `f64::EPSILON` to prevent divide-by-zero when `d == 0.0`.
 - `logger`: make `init_with_filter` idempotent via `try_init()` and parse Windows path separators.
 
 ## [1.6.0] - 2026-11-04

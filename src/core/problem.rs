@@ -145,19 +145,6 @@ impl Problem {
         self.add_residual_block_with_noise(variable_keys, factor, loss_func, NoiseModel::null())
     }
 
-    /// Register a residual block with a measurement noise model, validated as
-    /// in [`Self::add_residual_block`].
-    ///
-    /// The model carries the square-root information `S`; residuals and
-    /// Jacobians are whitened (`S·r`, `S·J`) before the robust-loss corrector,
-    /// so the optimized objective is `Σ ½·ρ(‖S·r‖²)` — the Ω-weighted
-    /// objective g2o-style benchmarks report. Its dimension must equal the
-    /// factor's `residual_dim()`.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::add_residual_block`], plus a noise model of the wrong
-    /// dimension or one given to a factor that whitens internally.
     /// Validate residual-block arguments without mutating `self`.
     pub(crate) fn validate_residual_block_args(
         &self,
@@ -215,6 +202,19 @@ impl Problem {
         Ok(())
     }
 
+    /// Register a residual block with a measurement noise model, validated as
+    /// in [`Self::add_residual_block`].
+    ///
+    /// The model carries the square-root information `S`; residuals and
+    /// Jacobians are whitened (`S·r`, `S·J`) before the robust-loss corrector,
+    /// so the optimized objective is `Σ ½·ρ(‖S·r‖²)` — the Ω-weighted
+    /// objective g2o-style benchmarks report. Its dimension must equal the
+    /// factor's `residual_dim()`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::add_residual_block`], plus a noise model of the wrong
+    /// dimension or one given to a factor that whitens internally.
     pub fn add_residual_block_with_noise(
         &mut self,
         variable_keys: &[VarKey],

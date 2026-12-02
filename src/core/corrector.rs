@@ -179,15 +179,14 @@ impl Corrector {
         //
         // Reference: Ceres Solver corrector.cc
         // https://github.com/ceres-solver/ceres-solver/blob/master/internal/ceres/corrector.cc
-        // Floor at f64::EPSILON so `residual_scaling = sqrt_rho1 / (1 - alpha) = sqrt_rho1 / sqrt_d`
-        // cannot divide by zero when `d` clamps to zero on aggressive negative curvature.
+        // Clamp to 0.0 to prevent NaN from sqrt when d is negative
+        // (matches Ceres Solver corrector.cc behavior)
         let d = (1.0 + 2.0 * sq_norm * rho_2 / rho_1).max(0.0);
-        let sqrt_d = d.sqrt().max(f64::EPSILON);
-        let alpha = 1.0 - sqrt_d;
+        let alpha = 1.0 - d.sqrt();
 
         Self {
             sqrt_rho1,
-            residual_scaling: sqrt_rho1 / sqrt_d,
+            residual_scaling: sqrt_rho1 / (1.0 - alpha),
             alpha_sq_norm: alpha / sq_norm,
             robust_cost,
         }
@@ -213,7 +212,8 @@ impl Corrector {
 
     /// In-place Jacobian correction over a column-major (rows × cols) buffer.
     ///
-    /// `jac.len() == rows * cols`, `residual.len() == rows`. Operates directly on
+    /// `jac.len() == rows * cols`, `residual.len() == rows`. The math is
+    /// identical to [`Corrector::correct_jacobian`] but operates directly on
     /// flat memory — no `DVector`/`DMatrix` allocation or copy.
     ///
     /// Formula: J̃ = √ρ₁ · (J − α²·r·rᵀ·J)

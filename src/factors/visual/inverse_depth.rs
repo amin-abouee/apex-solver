@@ -13,8 +13,8 @@
 //! This parametrization keeps early, low-parallax landmarks well-conditioned
 //! where a Euclidean 3D point blows up.
 //!
-//! Parameter blocks: `[pose_i (7), anchor (3), pose_j (7)]` — 15 minimal DOF,
-//! 2D residual. The camera model (intrinsics) is fixed at construction.
+//! Parameter blocks: `[pose_i (G), anchor (3), pose_j (G)]` — `2·G::DOF + 3`
+//! minimal DOF (15 for `SE3`), 2D residual. The camera model (intrinsics) is fixed at construction.
 
 use std::marker::PhantomData;
 
