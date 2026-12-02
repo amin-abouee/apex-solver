@@ -30,36 +30,11 @@ thiserror = "2.0.21"
 rand = "0.10.3"
 smallvec = "1"
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 clap = { version = "4.6", features = ["derive"] }
 chrono = "0.4"
-num_cpus = "1.17"
 rerun = { version = "0.36.3", features = ["sdk"] }
-ureq = "3.5"
-bzip2 = "0.6"
-flate2 = "1"
-tar = "0.4"
-toml = "1.2"
-
-# rosbag optional dependencies
-serde_norway = "0.9.42"
-byteorder  = "1.5"
-bytes      = "1.12"
-hex        = "0.4"
-image      = "0.25"
-rusqlite   = { version = "0.41", features = ["bundled"] }
-zstd       = "0.14"
-mcap       = "0.26"
-md5        = "0.8"
-crc32fast  = "1.5"
-lz4_flex   = { version = "0.14", default-features = false, features = ["std", "safe-decode", "safe-encode", "frame"] }
-
-# DDS support
-rustdds = "0.15"
-tokio   = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "signal"] }
-futures = "0.3"
 
 # Dev dependencies
 criterion = "0.8.2"
@@ -223,14 +198,10 @@ tracing-subscriber.workspace = true
 chrono.workspace = true
 smallvec.workspace = true
 
-# apex-io lives in its own repository. `git` is used for local and CI builds;
-# `cargo publish` strips it and uses `version`. Drop `git`/`branch` once the next
-# apex-io is on crates.io. `default-features = false` keeps
-# `--no-default-features` lean (no ureq/clap unless asked).
+# apex-io lives in its own repository (sibling ../apex-io for local work).
+# `default-features = false` keeps `--no-default-features` lean (no ureq/clap unless asked).
 [dependencies.apex-io]
 version = "0.6.0"
-git = "https://github.com/amin-abouee/apex-io"
-branch = "main"
 default-features = false
 
 [dependencies.rerun]

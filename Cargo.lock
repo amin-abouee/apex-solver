@@ -293,13 +293,13 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "apex-io"
-version = "0.5.0"
-source = "git+https://github.com/amin-abouee/apex-io?branch=main#09b1cfb27d6c54e929f9af013b6d0f7cf7a836e8"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6e76e2c825e0816ffde79f6217ec335100faf156600d46ccb16f90a5094c6137"
 dependencies = [
  "apex-manifolds",
  "apex-sensor-models",
  "byteorder",
- "bytes",
  "bzip2",
  "chrono",
  "crc32fast",
@@ -337,8 +337,9 @@ dependencies = [
 
 [[package]]
 name = "apex-sensor-models"
-version = "0.5.0"
-source = "git+https://github.com/amin-abouee/apex-sensor-models?branch=main#f487d4ad8e4380c8684b44546c879f9899805453"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9600209b149c2a0e86eedf09714b4f4fa27f2bc2c2c5c11149175d7fa745843b"
 dependencies = [
  "apex-manifolds",
  "nalgebra 0.35.0",
@@ -12109,7 +12110,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
  "windows-sys 0.61.2",
