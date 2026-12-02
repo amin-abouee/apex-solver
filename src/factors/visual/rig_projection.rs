@@ -319,6 +319,7 @@ mod tests {
     use crate::core::variable::Variable;
     use crate::factors::common::conformance::{Block, finite_diff_jacobian_parity};
     use apex_manifolds::rn::Rn;
+    use apex_manifolds::{LieGroup, Tangent};
     use apex_sensor_models::camera::{KannalaBrandtCamera, PinholeCamera, UcmCamera};
     use nalgebra::{DVector, Vector2, Vector3};
 
@@ -469,6 +470,36 @@ mod tests {
             &ref_se23,
             &[Block::lie(&pose_se23), Block::euclidean(intr.as_slice())],
             1e-3,
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn matches_fd_for_sim3_rig_and_reference() -> Result<(), Box<dyn std::error::Error>> {
+        use apex_manifolds::sim3::{Sim3, Sim3Tangent};
+
+        let (rig, _, extrinsic) = fixture::<PinholeCamera>()?;
+        let pose = Sim3Tangent::from_slice(&[0.03, -0.02, 0.9, 0.05, -0.04, 0.02, 0.1]).exp(None);
+        let intrinsics = [420.0, 418.0, 320.0, 240.0];
+        let rig_sim3 = RigProjectionFactor::<PinholeCamera, Sim3>::new(
+            rig.observations.clone(),
+            rig.landmarks.clone(),
+        )?;
+        finite_diff_jacobian_parity(
+            &rig_sim3,
+            &[
+                Block::lie(&pose),
+                Block::lie(&extrinsic),
+                Block::euclidean(&intrinsics),
+            ],
+            1e-2,
+        )?;
+        let reference =
+            ReferenceProjectionFactor::<PinholeCamera, Sim3>::new(rig.observations, rig.landmarks)?;
+        finite_diff_jacobian_parity(
+            &reference,
+            &[Block::lie(&pose), Block::euclidean(&intrinsics)],
+            1e-2,
         )?;
         Ok(())
     }

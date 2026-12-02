@@ -766,4 +766,31 @@ mod tests {
         finite_diff_jacobian_parity(&factor, &blocks, 1e-3)?;
         Ok(())
     }
+
+    #[test]
+    fn matches_fd_for_sim3_views() -> TestResult<()> {
+        use crate::factors::common::conformance::{Block, finite_diff_jacobian_parity};
+        use apex_manifolds::sim3::{Sim3, Sim3Tangent};
+
+        let cam = camera();
+        let point = Vector3::new(0.2, -0.1, 4.0);
+        let poses: Vec<Sim3> = [
+            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            [0.5, 0.0, 0.0, 0.0, 0.02, 0.0, 0.05],
+            [-0.4, 0.1, 0.0, 0.0, -0.01, 0.01, -0.03],
+        ]
+        .iter()
+        .map(|t| Sim3Tangent::from_slice(t).exp(None))
+        .collect();
+        // Offset one pixel so the Jacobian is checked away from a zero residual.
+        let mut obs: Vec<Vector2<f64>> = poses
+            .iter()
+            .map(|p| cam.project(&p.act(&point, None, None)))
+            .collect::<Result<_, _>>()?;
+        obs[1].x += 0.01;
+        let factor = SmartProjectionFactor::<PinholeCamera, Sim3>::new(obs, cam)?;
+        let blocks: Vec<Block> = poses.iter().map(Block::lie).collect();
+        finite_diff_jacobian_parity(&factor, &blocks, 1e-2)?;
+        Ok(())
+    }
 }

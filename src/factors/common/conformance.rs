@@ -390,8 +390,14 @@ mod tests {
 
     mod navigation {
         use super::*;
-        use crate::factors::navigation::{AttitudeFactor, BarometricFactor, GpsFactor};
-        use apex_manifolds::capability::{ActsOnPoints3, HasRotation, HasTranslation3};
+        use crate::factors::imu::{
+            ImuMeasurement, ImuParameters, ImuPreintegration, ImuSensorReadings, SpeedAndBias,
+        };
+        use crate::factors::navigation::{
+            AttitudeFactor, BarometricFactor, DopplerFactor, DopplerStateFactor, GpsAsyncFactor,
+            GpsFactor, Position3, Velocity3,
+        };
+        use apex_manifolds::capability::{ActsOnPoints3, HasRotation, HasTranslation3, RigidPose};
         use nalgebra::Vector3;
 
         fn barometric_conforms<G: HasTranslation3 + Send + Sync + 'static>() -> Result<(), String> {
@@ -425,6 +431,81 @@ mod tests {
                 TOL,
             )
             .map_err(|e| format!("{}: {e}", G::NAME))
+        }
+
+        fn doppler_conforms<G: Position3 + Velocity3 + Send + Sync + 'static>() -> Result<(), String>
+        {
+            let satellite = Vector3::new(40.0, -25.0, 60.0);
+            let velocity = Vector3::new(1.5, 2.0, -0.5);
+            let name = |e: String| format!("{}: {e}", <G as LieGroup>::NAME);
+            let state = near_identity::<G>(0.3);
+            finite_diff_jacobian_parity(
+                &DopplerStateFactor::<G>::new(satellite, velocity, 0.7),
+                &[Block::lie(&state)],
+                TOL,
+            )
+            .map_err(name)?;
+            finite_diff_jacobian_parity(
+                &DopplerFactor::<G, G>::new(satellite, velocity, 0.7),
+                &[Block::lie(&state), Block::lie(&near_identity::<G>(-0.2))],
+                TOL,
+            )
+            .map_err(name)
+        }
+
+        fn gps_async_conforms<G, F>() -> Result<(), String>
+        where
+            G: RigidPose + Send + Sync + 'static,
+            F: ActsOnPoints3 + Send + Sync + 'static,
+        {
+            let params = ImuParameters {
+                g: 9.81,
+                ..ImuParameters::default()
+            };
+            let samples: Vec<ImuMeasurement> = (0..=20)
+                .map(|i| {
+                    ImuMeasurement::new(
+                        f64::from(i) * 0.005,
+                        ImuSensorReadings {
+                            gyroscopes: Vector3::new(0.1, -0.2, 0.3),
+                            accelerometers: Vector3::new(0.4, 0.2, 9.7),
+                        },
+                    )
+                })
+                .collect();
+            let preintegration =
+                ImuPreintegration::try_new(samples, params, 0.0, 0.1, &SpeedAndBias::zeros())
+                    .map_err(|e| e.to_string())?;
+            let factor = GpsAsyncFactor::<G, F>::new_isotropic(
+                Vector3::new(3.0, 1.0, -2.0),
+                Vector3::new(0.1, 0.0, 0.2),
+                0.5,
+                preintegration,
+            );
+            finite_diff_jacobian_parity(
+                &factor,
+                &[
+                    Block::lie(&near_identity::<G>(0.2)),
+                    Block::euclidean(&[0.3, -0.1, 0.2, 0.01, -0.02, 0.01, 0.05, 0.02, -0.03]),
+                    Block::lie(&near_identity::<F>(0.15)),
+                ],
+                1e-4,
+            )
+            .map_err(|e| format!("{} in {}: {e}", G::NAME, F::NAME))
+        }
+
+        #[test]
+        fn doppler_factors_conform_on_kinematic_groups() -> Result<(), String> {
+            doppler_conforms::<SE23>()?;
+            doppler_conforms::<SGal3>()
+        }
+
+        #[test]
+        fn asynchronous_gps_conforms_with_any_frame_group() -> Result<(), String> {
+            gps_async_conforms::<SE23, SE3>()?;
+            gps_async_conforms::<SE23, SE23>()?;
+            gps_async_conforms::<SE3, Sim3>()?;
+            gps_async_conforms::<SE3, SO3>()
         }
 
         #[test]

@@ -666,4 +666,95 @@ mod tests {
         assert!(make(Vector3::new(0.0, 0.0, -1.0), 1.0).is_ok());
         Ok(())
     }
+
+    /// The factor on group `G`, with images rendered from the equivalent
+    /// `SE23` poses, checked column by column away from the truth.
+    fn conforms_on<G: ActsOnPoints3 + Send + Sync + 'static>(
+        lift: impl Fn(&SE23) -> G,
+    ) -> TestResult {
+        let t_sc = extrinsic();
+        let (a, b) = (body(0.0, 0.0), body(0.12, 0.05));
+        let f = PhotometricTwoViewFactor::<G, PinholeCamera>::new(
+            camera(),
+            render(&b, &t_sc)?,
+            ReferenceView {
+                image: render(&a, &t_sc)?,
+                body: lift(&a),
+            },
+            PlanePoint {
+                point: Vector3::new(0.2, -0.1, 3.0),
+                normal: Vector3::new(0.0, 0.0, -1.0),
+            },
+            PhotometricTwoViewFactor::<G, PinholeCamera>::offsets_square(8),
+            1.0,
+            10.0,
+        )?;
+        let step = |dof: usize, col: usize, size: f64| {
+            let mut t = vec![0.0; dof];
+            t[col] = size;
+            t
+        };
+        let pose = lift(&b).right_plus(
+            &<G::TangentVector as Tangent<G>>::from_slice(&step(G::DOF, 0, 0.01)),
+            None,
+            None,
+        );
+        let (rows, cols) = f.jacobian_shape();
+        assert_eq!(cols, G::DOF + 6);
+        let mut r = vec![0.0; rows];
+        let mut jac = faer::Mat::<f64>::zeros(rows, cols);
+        f.linearize(
+            &[pose.as_param_slice(), t_sc.as_param_slice()],
+            &mut r,
+            Some(jac.as_mut()),
+        );
+        let h = 1e-4;
+        for col in 0..cols {
+            let shifted = |sign: f64| {
+                let (mut p, mut e) = (pose.clone(), t_sc.clone());
+                if col < G::DOF {
+                    let t = step(G::DOF, col, sign * h);
+                    p = p.right_plus(
+                        &<G::TangentVector as Tangent<G>>::from_slice(&t),
+                        None,
+                        None,
+                    );
+                } else {
+                    let t = step(6, col - G::DOF, sign * h);
+                    e = e.right_plus(
+                        &<SE3 as LieGroup>::TangentVector::from_slice(&t),
+                        None,
+                        None,
+                    );
+                }
+                let mut out = vec![0.0; rows];
+                f.linearize(&[p.as_param_slice(), e.as_param_slice()], &mut out, None);
+                out
+            };
+            let (p, m) = (shifted(1.0), shifted(-1.0));
+            let mut error = 0.0;
+            let mut scale = 0.0;
+            for row in 0..rows {
+                let fd = (p[row] - m[row]) / (2.0 * h);
+                error += (jac[(row, col)] - fd).powi(2);
+                scale += fd * fd;
+            }
+            assert!(
+                error.sqrt() < 0.05 * scale.sqrt().max(1.0),
+                "{} col {col}: {} vs {}",
+                G::NAME,
+                error.sqrt(),
+                scale.sqrt()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn jacobian_matches_fd_on_se3_and_sim3() -> TestResult {
+        use apex_manifolds::sim3::Sim3;
+
+        conforms_on(|b| SE3::new(b.translation(), b.rotation_quaternion()))?;
+        conforms_on(|b| Sim3::new(b.translation(), b.rotation_quaternion(), 1.0))
+    }
 }
