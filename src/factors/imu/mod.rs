@@ -10,7 +10,7 @@
 //!
 //! **Combined or not?** `ImuFactor` shares one bias variable across the
 //! interval and leaves its evolution to a
-//! [`bias_random_walk`](bias::bias_random_walk) edge. `CombinedImuFactor` takes
+//! [`bias_random_walk`] edge. `CombinedImuFactor` takes
 //! a bias per keyframe and embeds the random walk in its trailing six residual
 //! rows, needing no such edge. Doing both counts that uncertainty twice.
 //!

@@ -225,11 +225,11 @@ pub struct GaussNewtonConfig {
     /// residuals are whitened by their measurement information matrix. Set
     /// `apply_variance_scaling` for unweighted least squares, where the noise
     /// scale `σ̂² = 2·cost/(m−n)` must be estimated from the fit. See
-    /// [`CovarianceOptions`](crate::linalg::covariance::CovarianceOptions).
+    /// [`CovarianceOptions`].
     pub covariance_options: CovarianceOptions,
 
-    /// [`ExplicitSparseSchur`] sub-variant (for
-    /// [`LinearSolverType::ExplicitSparseSchur`]).
+    /// [`ExplicitSparseSchur`](crate::linalg::LinearSolverType::ExplicitSparseSchur) sub-variant (for
+    /// [`LinearSolverType::ExplicitSparseSchur`](crate::linalg::LinearSolverType::ExplicitSparseSchur)).
     ///
     /// - [`ExplicitSchurVariant::Sparse`]: form S, sparse Cholesky. Most
     ///   accurate; memory is O(kept_dof²).
@@ -239,7 +239,7 @@ pub struct GaussNewtonConfig {
     ///   Cholesky.
     ///
     /// To never form `S` at all, use
-    /// [`LinearSolverType::ImplicitSparseSchur`] instead — a different
+    /// [`LinearSolverType::ImplicitSparseSchur`](crate::linalg::LinearSolverType::ImplicitSparseSchur) instead — a different
     /// solver, not a variant of this one.
     ///
     /// Default: `Sparse`
@@ -405,10 +405,10 @@ impl GaussNewtonConfig {
         self
     }
 
-    /// Set the [`ExplicitSparseSchur`] sub-variant.
+    /// Set the [`ExplicitSparseSchur`](crate::linalg::LinearSolverType::ExplicitSparseSchur) sub-variant.
     ///
     /// Takes effect when `linear_solver_type` is
-    /// [`LinearSolverType::ExplicitSparseSchur`].
+    /// [`LinearSolverType::ExplicitSparseSchur`](crate::linalg::LinearSolverType::ExplicitSparseSchur).
     pub fn with_schur_variant(mut self, variant: ExplicitSchurVariant) -> Self {
         self.schur_variant = variant;
         self

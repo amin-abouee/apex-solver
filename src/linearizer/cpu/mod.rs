@@ -1,7 +1,6 @@
 //! CPU linearizer implementations.
 //!
 //! Provides sparse and dense Jacobian assembly for CPU computation.
-//! GPU equivalent lives in the sibling [`super::gpu`] module.
 //!
 //! This module also owns the [`LinearizationMode`] marker trait and its two
 //! implementations ([`SparseMode`], [`DenseMode`]), which define the matrix

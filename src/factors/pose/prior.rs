@@ -38,7 +38,7 @@ use nalgebra::DVector;
 /// - the angle difference wraps correctly (SE(2) priors at θ_prior = 3.14
 ///   against θ = −3.14 give a residual of ≈ 0.003, not ≈ 6.28).
 ///
-/// The chain rule reuses the [`BetweenFactor`](super::BetweenFactor)
+/// The chain rule reuses the [`BetweenFactor`]
 /// machinery with a constant origin.
 ///
 /// # Use Cases

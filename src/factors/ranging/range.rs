@@ -27,7 +27,7 @@ const MAX_DOF: usize = 10;
 /// group (`SE3`, `SE23`, `Sim3`, `SGal3`), defaulting to [`SE3`].
 #[derive(Clone)]
 pub struct PosePoseRangeFactor<G: HasTranslation3 = SE3> {
-    /// Measured distance between the two frame origins [m].
+    /// Measured distance between the two frame origins \[m\].
     pub measured_range: f64,
     group: PhantomData<fn() -> G>,
 }
@@ -101,7 +101,7 @@ impl<G: HasTranslation3 + Send + Sync + 'static> Factor for PosePoseRangeFactor<
 /// 1D range constraint between a state origin and a 3D point.
 #[derive(Clone)]
 pub struct PosePointRangeFactor<G: HasTranslation3 = SE3> {
-    /// Measured distance between the state origin and the point [m].
+    /// Measured distance between the state origin and the point \[m\].
     pub measured_range: f64,
     group: PhantomData<fn() -> G>,
 }
@@ -181,7 +181,7 @@ impl<G: HasTranslation3 + Send + Sync + 'static> Factor for PosePointRangeFactor
 pub struct BearingRangeFactor<G: ActsOnPoints3> {
     /// Measured unit bearing in the body frame.
     pub measured_bearing: Vector3<f64>,
-    /// Measured range [m].
+    /// Measured range \[m\].
     pub measured_range: f64,
     group: PhantomData<fn() -> G>,
 }

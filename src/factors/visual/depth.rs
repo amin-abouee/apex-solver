@@ -69,7 +69,7 @@ impl<const ONESIDED: bool, G: ActsOnPoints3> DepthFactor<ONESIDED, G> {
     /// Create a depth factor.
     ///
     /// # Arguments
-    /// * `measurement` — measured depth [m]
+    /// * `measurement` — measured depth \[m\]
     /// * `sqrt_information` — scalar square-root information (`1/σ`)
     #[must_use]
     pub fn new(measurement: f64, sqrt_information: f64) -> Self {

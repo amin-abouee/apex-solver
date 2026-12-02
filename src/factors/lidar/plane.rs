@@ -17,7 +17,7 @@
 //! with the target plane `nᵀ·x + d = 0` measured upstream from the target
 //! cloud (plane fitting is data association, not optimization). This is the
 //! standard lidar-odometry residual that needs no distance field — unlike
-//! [`IcpFactor`](crate::factors::lidar::distance_field::IcpFactor) it evaluates a single
+//! [`IcpFactor`] it evaluates a single
 //! matched correspondence.
 
 use std::marker::PhantomData;

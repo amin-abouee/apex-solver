@@ -25,7 +25,7 @@ const MAX_DOF: usize = 10;
 /// the pressure reference so consecutive height measurements stay unbiased.
 #[derive(Clone)]
 pub struct BarometricFactor<G: HasTranslation3 = SE3> {
-    /// Measured altitude [m].
+    /// Measured altitude \[m\].
     pub measured_height: f64,
     group: PhantomData<fn() -> G>,
 }

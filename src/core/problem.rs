@@ -312,7 +312,7 @@ impl Problem {
     /// Remove a residual block.
     ///
     /// The row layout is left with a hole, which every assembly path assumes is
-    /// absent; [`Self::compact_residual_rows`] closes it, and is run for you
+    /// absent; internal row compaction closes it, and is run for you
     /// before the next solve.
     pub fn remove_residual_block(&mut self, block_id: FactorKey) -> Option<ResidualBlock> {
         if let Some(block) = self.residual_blocks.remove(block_id) {

@@ -105,7 +105,7 @@ impl<G: HasRotation> Factor for PoseRotationPrior<G> {
 /// for `SGal3`, `t` couples to time `s` via `velocity`).
 #[derive(Clone, Debug)]
 pub struct PoseTranslationPrior<G: HasTranslation3 = SE3> {
-    /// Prior translation [m].
+    /// Prior translation \[m\].
     pub measured_translation: Vector3<f64>,
     _group: PhantomData<fn() -> G>,
 }

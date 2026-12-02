@@ -6,15 +6,15 @@ This document provides step-by-step instructions for setting up and running the 
 
 ### Datasets (Required)
 
-Datasets are downloaded on demand by the `download_datasets` tool in the `apex-io` crate —
-no Git LFS is involved:
+Datasets are downloaded on demand by the `download_datasets` tool in the separate `apex-io`
+crate — no Git LFS is involved:
 
 ```bash
-# List all available datasets and selection numbers
-cargo run --release -p apex-io --bin download_datasets -- --list
+# List all available datasets and selection numbers (from sibling ../apex-io checkout)
+cargo run --release --manifest-path ../apex-io/Cargo.toml --bin download_datasets -- --list
 
 # Download everything the benchmarks need
-cargo run --release -p apex-io --bin download_datasets -- --select 10
+cargo run --release --manifest-path ../apex-io/Cargo.toml --bin download_datasets -- --select 10
 ```
 
 **Verify datasets are present:**
@@ -231,8 +231,8 @@ cargo bench --bench odometry_pose_benchmark
 # Check the file exists and has a plausible size
 ls -lh data/odometry/3d/sphere2500.g2o
 
-# Download the benchmark datasets
-cargo run --release -p apex-io --bin download_datasets -- --select 10
+# Download the benchmark datasets (from sibling ../apex-io checkout)
+cargo run --release --manifest-path ../apex-io/Cargo.toml --bin download_datasets -- --select 10
 ```
 
 ### "No C++ optimization libraries found"

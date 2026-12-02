@@ -69,8 +69,8 @@ impl<G: ActsOnPoints3, F: ActsOnPoints3> GpsFactor<G, F> {
     /// Create a GPS factor.
     ///
     /// # Arguments
-    /// * `measurement` — GPS position in GPS frame [m]
-    /// * `antenna_offset` — sensor-to-antenna lever arm in sensor frame [m]
+    /// * `measurement` — GPS position in GPS frame \[m\]
+    /// * `antenna_offset` — sensor-to-antenna lever arm in sensor frame \[m\]
     /// * `sqrt_information` — 3×3 square-root information matrix `W` so that
     ///   the noise covariance satisfies `W^T W = Σ⁻¹`
     #[must_use]
@@ -225,8 +225,8 @@ impl<G: RigidPose, F: ActsOnPoints3> GpsAsyncFactor<G, F> {
     /// Create an asynchronous GPS factor.
     ///
     /// # Arguments
-    /// * `measurement`      — GPS position in GPS frame [m]
-    /// * `antenna_offset`   — sensor-to-antenna lever arm in sensor frame [m]
+    /// * `measurement`      — GPS position in GPS frame \[m\]
+    /// * `antenna_offset`   — sensor-to-antenna lever arm in sensor frame \[m\]
     /// * `sqrt_information` — 3×3 square-root information matrix
     /// * `preintegration`   — IMU preintegration from `t_k` to `t_g`
     #[must_use]

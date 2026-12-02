@@ -105,9 +105,6 @@ spelling.
 - **`fix_variable` under-corrects free variables** that share factors with the
   fixed one. Anchor with a tight `EuclideanPriorFactor` / `PriorFactor`
   prior instead.
-- The SGal(3) IMU factors' analytic Jacobians are **pending finite-difference
-  validation** (the tests are `#[ignore]`d); the residual formulation itself
-  is exact.
 
 ## 3. 1.5 → 1.6 — the staged deprecations
 

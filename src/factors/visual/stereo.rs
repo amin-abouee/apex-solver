@@ -30,15 +30,15 @@ use crate::factors::{Factor, FactorResult};
 /// Rectified stereo calibration: focal lengths, principal point, baseline.
 #[derive(Clone, Debug)]
 pub struct StereoCalibration {
-    /// Horizontal focal length [px].
+    /// Horizontal focal length \[px\].
     pub fx: f64,
-    /// Vertical focal length [px].
+    /// Vertical focal length \[px\].
     pub fy: f64,
-    /// Principal point [px].
+    /// Principal point \[px\].
     pub cx: f64,
-    /// Principal point y [px].
+    /// Principal point y \[px\].
     pub cy: f64,
-    /// Stereo baseline [m] (left-to-right camera translation).
+    /// Stereo baseline \[m\] (left-to-right camera translation).
     pub baseline: f64,
 }
 

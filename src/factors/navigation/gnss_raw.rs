@@ -90,9 +90,9 @@ impl_position3_for_has_translation3!(SE3, SE23, Sim3, SGal3);
 /// Raw pseudorange factor over `[receiver position (P), clock bias (1)]`.
 #[derive(Clone, Debug)]
 pub struct PseudorangeFactor<P: Position3 = Rn> {
-    /// Satellite position (ECEF or the graph's global frame) [m].
+    /// Satellite position (ECEF or the graph's global frame) \[m\].
     pub satellite_position: Vector3<f64>,
-    /// Measured pseudorange [m] (includes the receiver clock bias).
+    /// Measured pseudorange \[m\] (includes the receiver clock bias).
     pub measured_range: f64,
     _group: PhantomData<fn() -> P>,
 }
@@ -215,7 +215,7 @@ fn evaluate_doppler_core(
 /// Doppler range-rate factor over `[receiver position (P), receiver velocity (V)]`.
 #[derive(Clone, Debug)]
 pub struct DopplerFactor<P: Position3 = Rn, V: Velocity3 = Rn> {
-    /// Satellite position (fixed ephemeris) [m].
+    /// Satellite position (fixed ephemeris) \[m\].
     pub satellite_position: Vector3<f64>,
     /// Satellite velocity (fixed ephemeris) [m/s].
     pub satellite_velocity: Vector3<f64>,
@@ -316,7 +316,7 @@ impl<P: Position3 + Send + Sync + 'static, V: Velocity3 + Send + Sync + 'static>
 /// both position and velocity (`SE23`, `SGal3`).
 #[derive(Clone, Debug)]
 pub struct DopplerStateFactor<G: Position3 + Velocity3 = SE23> {
-    /// Satellite position (fixed ephemeris) [m].
+    /// Satellite position (fixed ephemeris) \[m\].
     pub satellite_position: Vector3<f64>,
     /// Satellite velocity (fixed ephemeris) [m/s].
     pub satellite_velocity: Vector3<f64>,

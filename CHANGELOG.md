@@ -7,28 +7,84 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-02
+
+Released with `apex-manifolds 0.5.1`. Companion crates
+[apex-io](https://github.com/amin-abouee/apex-io) (`0.6.0`) and
+[apex-sensor-models](https://github.com/amin-abouee/apex-sensor-models) (`0.6.0`) now live in their
+own repositories and are consumed as external crates (re-exported at the root of `apex-solver`),
+and continuous-time B-spline math and spline factors moved to `apex-cv` so `apex-manifolds` and
+`apex-solver` remain independent of `apex-cv`.
+
 ### Breaking
-- `apex_solver::apex_camera_models` is now `apex_solver::apex_sensor_models` (the camera types are still
-  re-exported at the root as before).
-- Removed `factors::common::math::{sinc, symm_sqrt_inverse}`; they are now in `apex_sensor_models::imu::math`.
-- `factors::lidar::PointMoments` is now `apex_sensor_models::lidar::Moments` (also `factors::lidar::Moments`);
-  its `transformed(a, b)` is `transformed_affine(a, b)`, and `fit_plane_pca` comes from the same crate.
-- `BearingReprojectionFactor` (moved from apex-cv) now takes the camera-in-world pose `T_wc`, the
-  repository's pose convention, instead of apex-cv's camera-from-world pose: pass the inverse of what
-  apex-cv took. Its constructor now rejects non-finite points and bearings that are not finite unit
-  vectors (zero, non-unit or NaN).
+- `apex_solver::apex_camera_models` is now `apex_solver::apex_sensor_models` (the camera types are
+  still re-exported at the root as before).
+- Removed `factors::common::math::{sinc, symm_sqrt_inverse}`; they are now in
+  `apex_sensor_models::imu::math`.
+- `factors::lidar::PointMoments` is now `apex_sensor_models::lidar::Moments` (also
+  `factors::lidar::Moments`); its `transformed(a, b)` is `transformed_affine(a, b)`, and
+  `fit_plane_pca` comes from the same crate.
+- Continuous-time B-splines and spline factors (`spline` math + `GyroFactor`, `AccelFactor`,
+  `GravityNormFactor`, `GyroIntrinsicsFactor`, `AccelIntrinsicsFactor`, `IntrinsicsPriorFactor`,
+  `SplineReprojectionFactor`, `RollingShutterReprojectionFactor`, `PointToPlaneSplineFactor`)
+  moved out of `apex-manifolds` and `apex-solver` into `apex-cv`.
+- The SE(2) optical-flow patch factor (`Se2PatchFactor`, `patch_sampling`) is not shipped by the
+  solver; it stays in `apex-cv`.
+- `BearingReprojectionFactor` (moved from `apex-cv`) now takes the camera-in-world pose `T_wc`, the
+  repository's pose convention, instead of `apex-cv`'s camera-from-world pose; its constructor
+  rejects non-finite points and bearings that are not finite unit vectors.
+- Geometric, visual, navigation, motion, and calibration factors are now generic over capability
+  traits (`ActsOnPoints3`, `RigidPose`, `HasRotation`, `HasTranslation3`, `HasVelocity`,
+  `ConstDoF`, `Position3`, `Velocity3`) with backward-compatible defaults (`SE3`, `SO3`, `Rn`).
+  Unsized coercion sites (such as `Box::new(Factor::new(...))`) may require an explicit type
+  parameter such as `::<SE3>` or `::<SO3>`.
+- Variable validation strictly checks expected manifold names (including `Rn`) rather than parameter
+  vector length alone.
 
 ### Added
+- **Capability-generic factors** across `SO3`, `SE3`, `SE23`, `Sim3`, and `SGal3`:
+  `RotationClosureFactor<G: HasRotation>`, `NonholonomicExtrinsicFactor<G: HasRotation>`,
+  `AttitudeFactor<G: HasRotation>`, `BarometricFactor<G: HasTranslation3>`,
+  `PlanarMotionFactor<G: HasRotation + HasTranslation3>`,
+  `PosePoseRangeFactor<G: HasTranslation3>`, `PosePointRangeFactor<G: HasTranslation3>`,
+  `EssentialMatrixFactor<G: HasRotation + HasTranslation3>`,
+  `EssentialMatrixConstraint<G: HasRotation + HasTranslation3>`,
+  `SampsonEssentialFactor<G: HasRotation + HasTranslation3>`, `BearingReprojectionFactor<G>`,
+  `GpsFactor<G, F>`, `GpsAsyncFactor<G, F>`, `GpsVelocityFactor<V>`, `PseudorangeFactor<P>`,
+  `DopplerFactor<P, V>`, `LidarExtrinsicFactor<G>`, `PlaneExtrinsicFactor<G>`,
+  `LineExtrinsicFactor<G>`, `RigProjectionFactor<CAM, G>`, and `ReferenceProjectionFactor<CAM, G>`.
+- `factors::navigation::DopplerStateFactor<G: Position3 + Velocity3 = SE23>` sharing `evaluate_doppler_core`.
+- `factors::navigation::{Position3, Velocity3}` capability traits covering `Rn(3)` and 3-D Lie groups.
+- `apex-manifolds 0.5.1`: `HasRotation` and `HasTranslation3` capability traits, plus `SE2`, `SO2`,
+  `Rn`, and `SGal3` fixes.
+- Central finite-difference Jacobian conformance coverage across admitted groups (`SO3`, `SE3`,
+  `SE23`, `Sim3`, `SGal3`) in `factors::common::conformance` and integration coverage in
+  `tests/factor_coverage.rs`.
 
-- `factors::visual::SampsonEssentialFactor`: signed Sampson epipolar residual per unit-bearing pair over
-  the relative pose, scale-invariant, analytic Jacobian from `SE3`'s own derivatives. Zero translation
-  gives a constant penalty with a zero Jacobian; the translation scale is a null direction, so use
-  Levenberg-Marquardt or a scale prior.
-- `factors::visual::BearingReprojectionFactor`: pose-only cross-product residual
-  `b × normalize(T_wc⁻¹ ⊙ p)` for fixed world points; a point at the camera centre gets a constant
-  unit-norm penalty with a zero Jacobian.
-- The SE(2) optical-flow patch factor (`Se2PatchFactor`, `patch_sampling`) is not shipped by the
-  solver; it stays in apex-cv.
+### Changed
+- Zero-allocation normal-block transform handling via `Cow<'a, DMatrix<f64>>` in `NormalBlocks`
+  (removing `ProjectedFactor::accumulate_normal` projection clones), stack-allocated `SmallVec`
+  whitening buffers in `NoiseModel::Dense`, and direct zero-alloc closed-form evaluation in
+  `AttitudeFactor`, `BarometricFactor`, `PlanarMotionFactor`, `PosePoseRangeFactor`, and
+  `PosePointRangeFactor`.
+- Deduplicated IMU preintegration and marginalization paths (`CalibratedCombinedImuFactor`,
+  `MarginalPriorFactor` / `MarginalPriorFactorT`) and shared optimizer dispatch in `optimizer/mod.rs`.
+- `#[must_use]` on factor constructors and builders.
+
+### Fixed
+- `BearingRangeFactor::linearize`: zero-distance degenerate branch clears all `4 × (G::DOF + 3)`
+  Jacobian entries without slicing panic.
+- `GaussNewton` and `DogLeg`: invoke `observers.notify_complete` upon convergence and pass Hessian /
+  gradient data to attached observers.
+- `SparseCholeskySolver` and `SparseQRSolver`: key cached symbolic factorizations by
+  `PatternFingerprint` and rebuild when sparsity changes.
+- `DenseCholeskySolver`: stage candidate matrices so a failed solve preserves previously published
+  `hessian` and `gradient`.
+- `Damping::new`: reject non-finite or non-positive `max_diagonal`.
+- `Marginalizer::apply`: validate residual blocks atomically before mutating `Problem`, deduplicate
+  keys, build the Markov blanket via `HashSet`, and reuse Cholesky solves in `SqrtInformation::Cholesky`.
+- `Corrector`: clamp `d.sqrt()` against `f64::EPSILON` to prevent divide-by-zero when `d == 0.0`.
+- `logger`: make `init_with_filter` idempotent via `try_init()` and parse Windows path separators.
 
 ## [1.6.0] - 2026-11-04
 
@@ -251,7 +307,7 @@ Migration steps: [Migrating from 1.4](doc/cookbook/src/migration.md).
 - **Analytic-Jacobian and convention fixes across the manifolds** — SGal(3) group
   exponential and adjoint, Sim(3) action/adjoint/Jacobians, SE(3)/SE₂(3) right Jacobians,
   `SO3::log` small-angle sign. Details: [apex-manifolds](crates/apex-manifolds/CHANGELOG.md)
-  and [apex-camera-models](crates/apex-camera-models/CHANGELOG.md) changelogs.
+  and [apex-sensor-models](https://github.com/amin-abouee/apex-sensor-models/blob/main/CHANGELOG.md) changelogs.
 - **Optimizer fixes** — solver state (`λ`, `ν`, trust-region radius, `μ`) re-seeded per
   solve; `IterativeSchurSolver::get_gradient` sign convention; `compute_step_quality`
   rejecting cost-increasing steps; `ExplicitSparseSchur` honouring its preconditioner.

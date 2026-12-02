@@ -81,7 +81,7 @@ impl SchurOrdering {
     }
 
     /// [`Self::should_eliminate`] for a variable identified by its manifold's
-    /// [`LieGroup::NAME`] string (`"Rn"`, `"SE3"`, …), as reported by
+    /// `LieGroup::NAME` string (`"Rn"`, `"SE3"`, …), as reported by
     /// [`ManifoldVariable::manifold_type_name`]. Unknown names never eliminate.
     pub fn should_eliminate_by_name(&self, name: &str, size: usize) -> bool {
         match ManifoldType::from_name(name) {

@@ -53,10 +53,11 @@ included), no `unsafe`, typed errors throughout, and a test suite of roughly
 
 ## The neighbours
 
-Three sub-crates carry their own cookbooks and should be read alongside this
-one: `apex-manifolds` (the groups and their Jacobians),
-`apex-sensor-models` (projection and unprojection), and `apex-io` (the
-recording formats). This book assumes their vocabulary — right perturbations,
+Three companion crates carry their own cookbooks and should be read alongside this
+one: `apex-manifolds` (the groups and their Jacobians, in this repository),
+`apex-sensor-models` (projection and unprojection, separate repository), and `apex-io` (the
+recording formats, separate repository). Continuous-time B-splines live in `apex-cv`.
+This book assumes their vocabulary — right perturbations,
 $SE_2(3)$ tangents, unit bearings — and derives only what the solver itself
 needs.
 

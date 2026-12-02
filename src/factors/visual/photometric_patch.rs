@@ -84,12 +84,12 @@ impl IntensityImage {
         Self::new(width, height, data)
     }
 
-    /// Image width [px].
+    /// Image width \[px\].
     pub fn width(&self) -> usize {
         self.width
     }
 
-    /// Image height [px].
+    /// Image height \[px\].
     pub fn height(&self) -> usize {
         self.height
     }

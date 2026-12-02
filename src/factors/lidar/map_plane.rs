@@ -218,7 +218,7 @@ impl<G: ActsOnPoints3> LidarMapPlaneFactor<G> {
         Self::new(point_l, plane, sigma)
     }
 
-    /// The residual standard deviation the factor whitens with [m].
+    /// The residual standard deviation the factor whitens with \[m\].
     pub fn sigma(&self) -> f64 {
         self.sigma
     }

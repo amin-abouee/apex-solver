@@ -353,9 +353,9 @@ pub struct LevenbergMarquardtConfig {
     /// residuals are whitened by their measurement information matrix. Set
     /// `apply_variance_scaling` for unweighted least squares, where the noise
     /// scale `σ̂² = 2·cost/(m−n)` must be estimated from the fit. See
-    /// [`CovarianceOptions`](crate::linalg::covariance::CovarianceOptions).
+    /// [`CovarianceOptions`].
     pub covariance_options: CovarianceOptions,
-    /// [`ExplicitSparseSchur`] sub-variant (for
+    /// [`ExplicitSparseSchur`](crate::linalg::LinearSolverType::ExplicitSparseSchur) sub-variant (for
     /// [`LinearSolverType::ExplicitSparseSchur`]).
     ///
     /// - [`ExplicitSchurVariant::Sparse`]: form S, sparse Cholesky. Most
@@ -610,7 +610,7 @@ impl LevenbergMarquardtConfig {
         self
     }
 
-    /// Set the [`ExplicitSparseSchur`] sub-variant (ignored by
+    /// Set the [`ExplicitSparseSchur`](crate::linalg::LinearSolverType::ExplicitSparseSchur) sub-variant (ignored by
     /// [`LinearSolverType::ImplicitSparseSchur`] and
     /// [`LinearSolverType::ExplicitDenseSchur`]).
     pub fn with_schur_variant(mut self, variant: ExplicitSchurVariant) -> Self {

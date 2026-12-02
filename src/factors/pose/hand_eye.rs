@@ -10,7 +10,8 @@
 //!
 //! For [`SE3`], [`HandEyeClosureFactor::new`] uses `W = diag(1/σ_trans · I₃,
 //! 1/σ_rot · I₃)` matching `apex-manifolds` tangent order `[ρ; θ]`. Any
-//! [`ConstDoF`] group can use [`Self::new_isotropic`] or [`Self::with_weights`].
+//! [`ConstDoF`] group can use [`HandEyeClosureFactor::new_isotropic`] or
+//! [`HandEyeClosureFactor::with_weights`].
 
 use apex_manifolds::capability::ConstDoF;
 use apex_manifolds::se3::SE3;

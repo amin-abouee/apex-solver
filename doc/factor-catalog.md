@@ -33,8 +33,8 @@ internally or expects a `NoiseModel` — never both; the ones that do report
 | `BetweenFactor<T>` | `BetweenFactor<T>` | relative constraints; loop closure = between + robust loss |
 | `PoseRotationPrior` | `PoseRotationPrior` | rotation-only anchor (moved here from `marginal/`) |
 | `PoseTranslationPrior` | `PoseTranslationPrior` | world-frame translation anchor |
-| `HandEyeClosureFactor` | — | `[X ∈ SE3]`; whitened `log(B⁻¹ · X⁻¹ · A · X)` hand-eye closure |
-| `RotationClosureFactor` | — | `[R_sg ∈ SO3, b_g ∈ R³, t_d ∈ R¹]`; `GyroSeries` vs sensor rotation alignment |
+| `HandEyeClosureFactor<G>` | — | `[X ∈ G]` (`ConstDoF`, default `SE3`); whitened `log(B⁻¹ · X⁻¹ · A · X)` hand-eye closure |
+| `RotationClosureFactor<G>` | — | `[R_sg ∈ G, b_g ∈ R³, t_d ∈ R¹]` (`HasRotation`, default `SO3`); `GyroSeries` vs sensor rotation alignment |
 
 ### IMU (`src/factors/imu/`) — shared `ImuPreintegration`
 
@@ -80,10 +80,10 @@ observability in every configuration.
 |---|---|---|
 | `StereoFactor` | `GenericStereoFactor3D` | rectified `(uL, uR, v)`, cheirality penalty |
 | `InverseDepthFactor<CAM>` | `InvDepthFactor3` (unstable) | anchor pixel + inverse depth; well-conditioned for distant landmarks |
-| `EssentialMatrixFactor` | `EssentialMatrixFactor` | scalar epipolar residual over the relative pose (scale-free) |
-| `EssentialMatrixConstraint` | `EssentialMatrixConstraint` | measured `(R_E, u_E)` as a 6D pose constraint |
-| `SampsonEssentialFactor` | — | signed Sampson-weighted epipolar residual per bearing pair over the relative pose; scale-free, analytic Jacobian. Prefer it over `EssentialMatrixFactor` (algebraic residual) when the residual should approximate an epipolar-line distance and be invariant to the scale of `t`; it needs unit bearings and a Levenberg-Marquardt solver or a scale prior (the scale invariance leaves the normal equations rank deficient); zero translation gets a constant penalty with zero Jacobian |
-| `BearingReprojectionFactor` | — | pose-only, fixed world points, 3-D cross-product residual `b × normalize(T_wc⁻¹ ⊙ p)` on a camera-in-world pose `T_wc`; unit bearings validated; a point at the camera centre gets a constant unit-norm penalty with zero Jacobian |
+| `EssentialMatrixFactor<G>` | `EssentialMatrixFactor` | scalar epipolar residual over relative pose `G: HasRotation + HasTranslation3` (scale-free, default `SE3`) |
+| `EssentialMatrixConstraint<G>` | `EssentialMatrixConstraint` | measured `(R_E, u_E)` as a 6D constraint on `G: HasRotation + HasTranslation3` (default `SE3`) |
+| `SampsonEssentialFactor<G>` | — | signed Sampson-weighted epipolar residual per bearing pair over relative pose `G: HasRotation + HasTranslation3` (default `SE3`); scale-free, analytic Jacobian. Prefer it over `EssentialMatrixFactor` (algebraic residual) when the residual should approximate an epipolar-line distance and be invariant to the scale of `t`; it needs unit bearings and a Levenberg-Marquardt solver or a scale prior (the scale invariance leaves the normal equations rank deficient); zero translation gets a constant penalty with zero Jacobian |
+| `BearingReprojectionFactor<G>` | — | pose-only, fixed world points, 3-D cross-product residual `b × normalize(T_wc⁻¹ ⊙ p)` on `T_wc` (`ActsOnPoints3`, default `SE3`); unit bearings validated; a point at the camera centre gets a constant unit-norm penalty with zero Jacobian |
 | `ProjectionFactor<CAM, OP>` | `GenericProjectionFactor` | 9 camera models, pose/point/intrinsics flags, smooth cheirality penalty |
 | `DepthFactor` / `OneSidedDepthFactor` | OKVIS `DepthErrorT` | 1D depth on a homogeneous landmark; one-sided variant penalizes only too-near points |
 | `HomogeneousPointFactor` | `HomogeneousPointFactor` | unary prior on an R⁴ homogeneous landmark |
@@ -102,20 +102,26 @@ observability in every configuration.
 | `PoseToPointFactor` | `PoseToPointFactor` (unstable) | matched 3D correspondences |
 | `PointToPlaneFactor` | LIO-SAM `PoseToPlane` fork | target plane `(n, d)`; no distance field needed |
 | `GicpFactor` | Segal et al. GICP (external everywhere in GTSAM-land) | plane-to-plane via combined-covariance whitening, frozen at construction with a rotation hint |
-| `LidarExtrinsicFactor` | — | `[X ∈ SE3]`; target point mapped through `ref_pose · X` onto world plane |
-| `PlaneExtrinsicFactor` | — | `[X ∈ SE3]`; source point mapped through `X` onto destination `Plane` |
-| `LineExtrinsicFactor` | — | `[X ∈ SE3]`; source point mapped through `X` onto 3D line |
-| `PointToPlaneSplineFactor` | — | re-exported from `factors::spline`; continuous-time trajectory + extrinsic + time offset |
+| `LidarExtrinsicFactor<G>` | — | `[X ∈ G]` (`ActsOnPoints3`, default `SE3`); target point mapped through `ref_pose · X` onto world plane |
+| `PlaneExtrinsicFactor<G>` | — | `[X ∈ G]` (`ActsOnPoints3`, default `SE3`); source point mapped through `X` onto destination `Plane` |
+| `LineExtrinsicFactor<G>` | — | `[X ∈ G]` (`ActsOnPoints3`, default `SE3`); source point mapped through `X` onto 3D line |
+
+> **Continuous-time B-spline factors** (including `PointToPlaneSplineFactor`, `GyroFactor`,
+> `AccelFactor`, `GravityNormFactor`, `GyroIntrinsicsFactor`, `AccelIntrinsicsFactor`,
+> `IntrinsicsPriorFactor`, `SplineReprojectionFactor`, and `RollingShutterReprojectionFactor`) live
+> in `apex-cv` rather than `apex-solver` so the solver stays independent of computer-vision spline
+> parameterizations.
 
 ### GNSS / navigation (`src/factors/navigation/`)
 | Factor | GTSAM analogue | Notes |
 |---|---|---|
-| `GpsFactor`, `GpsAsyncFactor` | `GPSFactor` | `navigation/gps.rs`; async variant propagates through `ImuPreintegration` |
-| `GpsVelocityFactor` | `GPSVelocityFactor` | R³ velocity |
-| `PseudorangeFactor` | `PseudorangeFactor` | receiver position + clock bias (meters); degenerate geometry penalized |
-| `DopplerFactor` | `DopplerFactor` | range-rate over position + velocity |
-| `BarometricFactor` | `BarometricFactor` | `navigation/barometric.rs`; `[SE3 pose, R¹ bias]` |
-| `AttitudeFactor` | `AttitudeFactor` / `MagFactor` | `navigation/attitude.rs`; gravity/magnetometer direction; add two (gravity + mag) for full AHRS |
+| `GpsFactor<G, F>`, `GpsAsyncFactor<G, F>` | `GPSFactor` | `navigation/gps.rs`; async variant propagates through `ImuPreintegration` (generic over `ActsOnPoints3`/`RigidPose`, default `SE3`) |
+| `GpsVelocityFactor<V>` | `GPSVelocityFactor` | `Velocity3` (`Rn(3)` default, `SE23`, `SGal3`) velocity |
+| `PseudorangeFactor<P>` | `PseudorangeFactor` | `[P: Position3, clock bias]` (meters, default `Rn(3)`, also `SE3`/`SE23`/`Sim3`/`SGal3`); degenerate geometry penalized |
+| `DopplerFactor<P, V>` | `DopplerFactor` | range-rate over `Position3` + `Velocity3` |
+| `DopplerStateFactor<G>` | — | single navigation state carrying both `Position3 + Velocity3` (`SE23` default, `SGal3`) |
+| `BarometricFactor<G>` | `BarometricFactor` | `navigation/barometric.rs`; `[G: HasTranslation3, R¹ bias]` (default `SE3`, also `SE23`/`Sim3`/`SGal3`) |
+| `AttitudeFactor<G>` | `AttitudeFactor` / `MagFactor` | `navigation/attitude.rs`; `G: HasRotation` (default `SE3`, also `SO3`/`SE23`/`Sim3`/`SGal3`) gravity/mag direction |
 
 ### Motion models (`src/factors/motion/`)
 
@@ -125,37 +131,24 @@ condition holds, so it is added by whatever detects that condition.
 
 | Factor | Residual | Blocks | Asserts |
 |---|---|---|---|
-| `ZeroVelocityFactor` (ZUPT) | 3D | `SE23` | the platform is at rest |
-| `ZeroAngularRateFactor` (ZARU) | 3D | bias | a stationary gyro reads its own bias |
-| `NonholonomicFactor` | 2D | `SE23` | no lateral or vertical body velocity |
-| `NonholonomicExtrinsicFactor` | 4D | `SO3, R¹` | sensor-to-vehicle rotation + rear-axle lever under non-holonomic motion |
-| `PlanarMotionFactor` | 3D | `SE3` | fixed height, no roll or pitch |
+| `ZeroVelocityFactor<G>` (ZUPT) | 3D | `G: HasVelocity` (`SE23`, `SGal3`) | the platform is at rest |
+| `ZeroAngularRateFactor` (ZARU) | 3D | bias (`Rn(6)`) | a stationary gyro reads its own bias |
+| `NonholonomicFactor<G>` | 2D | `G: HasVelocity` (`SE23`, `SGal3`) | no lateral or vertical body velocity |
+| `NonholonomicExtrinsicFactor<G>` | 4D | `G: HasRotation` (default `SO3`), `R¹` | sensor-to-vehicle rotation + rear-axle lever under non-holonomic motion |
+| `PlanarMotionFactor<G>` | 3D | `G: HasRotation + HasTranslation3` (default `SE3`) | fixed height, no roll or pitch |
 
 ZUPT bounds inertial drift through a stop; ZARU makes the stop *observe* the
 gyro bias, so the two complement rather than duplicate each other. The planar
 constraint uses the world-z components of the body axes rather than roll/pitch
 angles — same zero set, no gimbal singularity.
 
-### Continuous-time B-spline (`src/factors/spline/`)
-| Factor | Residual | Blocks | Notes |
-|---|---|---|---|
-| `GyroFactor` | 3D | `SE3×4, R³` | spline body angular rate vs gyro measurement − bias |
-| `AccelFactor` | 3D | `SE3×4, R³, R³` | spline specific force + gravity vs accel measurement − bias |
-| `GravityNormFactor` | 1D | `R³` | anchors `‖g‖` around `g0` |
-| `GyroIntrinsicsFactor` | 3D | `SE3×4, R³, R⁹[, R⁹]` | raw gyro residual with bias, 3×3 scale/misalignment, optional g-sensitivity |
-| `AccelIntrinsicsFactor` | 3D | `SE3×4, R³, R³, R⁶` | raw accel residual with bias, gravity, lower-triangular scale |
-| `IntrinsicsPriorFactor` | `n`-D | `Rⁿ` | weak zero-mean Gaussian prior on intrinsics blocks |
-| `SplineReprojectionFactor<CAM>` | 2N-D | `SE3×5, SE3, R¹` | global-shutter fixed-landmark reprojection over continuous trajectory |
-| `RollingShutterReprojectionFactor<CAM>` | 2N-D | `SE3×k, SE3, R¹, R¹` | rolling-shutter reprojection with per-row readout offset |
-| `PointToPlaneSplineFactor` | 1D | `SE3×5, SE3, R¹` | continuous-time LiDAR point-to-plane with `T_i_l` and `t_d` |
-
 ### Range / bearing (`src/factors/ranging/`)
 | Factor | GTSAM analogue | Notes |
 |---|---|---|
-| `PosePoseRangeFactor` | `RangeFactor<Pose3,Pose3>` | |
-| `PosePointRangeFactor` | `RangeFactor<Pose3,Point3>` | |
-| `BearingRangeFactor` | `BearingRangeFactor` | 4D residual: 3 bearing + 1 range |
-| `BearingFactor` | `BearingFactor` | 2D, projected onto the tangent plane at the measurement |
+| `PosePoseRangeFactor<G>` | `RangeFactor<Pose3,Pose3>` | `G: HasTranslation3` (default `SE3`, also `SE23`/`Sim3`/`SGal3`) |
+| `PosePointRangeFactor<G>` | `RangeFactor<Pose3,Point3>` | `G: HasTranslation3` (default `SE3`, also `SE23`/`Sim3`/`SGal3`) |
+| `BearingRangeFactor<G>` | `BearingRangeFactor` | 4D residual: 3 bearing + 1 range (`G: ActsOnPoints3`) |
+| `BearingFactor<G>` | `BearingFactor` | 2D, projected onto tangent plane at measurement (`G: ActsOnPoints3`) |
 
 ### Marginalization (`src/factors/marginal/`)
 | Factor | Analogue | Notes |
