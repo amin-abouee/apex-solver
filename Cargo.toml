@@ -9,11 +9,10 @@ authors = ["Amin Abouee <amin.abouee@gmail.com>"]
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/amin-abouee/apex-solver"
-homepage = "https://github.com/amin-abouee/apex-solver"
 rust-version = "1.95"
 
 [workspace.dependencies]
-apex-manifolds = { path = "crates/apex-manifolds", version = "0.5.0" }
+apex-manifolds = { path = "crates/apex-manifolds", version = "0.5.1" }
 # apex-sensor-models lives in its own repository (sibling ../apex-sensor-models for local work).
 apex-sensor-models = "0.6.0"
 
@@ -66,7 +65,6 @@ authors.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 documentation = "https://docs.rs/apex-solver"
 rust-version.workspace = true
 description = "High-performance nonlinear least squares optimization with Lie group support for SLAM and bundle adjustment"
@@ -274,8 +272,3 @@ harness = false
 [[bench]]
 name = "window_kernels"
 harness = false
-
-# apex-io and apex-sensor-models depend on apex-manifolds from crates.io; point it at this
-# workspace so every crate in the graph shares one set of manifold types.
-[patch.crates-io]
-apex-manifolds = { path = "crates/apex-manifolds" }

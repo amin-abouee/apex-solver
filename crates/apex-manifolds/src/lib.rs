@@ -90,6 +90,9 @@ pub mod so2;
 pub mod so3;
 pub mod util;
 
+pub use capability::{
+    ActsOnPoints3, ConstDoF, HasRotation, HasTranslation3, HasVelocity, RigidPose,
+};
 pub use error::{
     ElementError, ElementResult, ManifoldError, ManifoldResult, ManifoldTypeError,
     ManifoldTypeResult, RnError, RnResult, TangentError, TangentResult,
@@ -195,12 +198,9 @@ pub trait LieGroup: Clone + PartialEq {
     /// * `jacobian` - Optional Jacobian ∂log(g)^∨/∂g
     fn log(&self, jacobian: Option<&mut Self::JacobianMatrix>) -> Self::TangentVector;
 
-    /// Vee operator: log(g)^∨.
+    /// Vee operator: `log(g)^∨`.
     ///
-    /// Maps a group element g ∈ G to its tangent vector log(g)^∨ ∈ 𝔤.
-    ///
-    /// # Arguments
-    /// * `jacobian` - Optional Jacobian ∂log(g)^∨/∂g
+    /// Maps a group element `g ∈ G` to its tangent vector `log(g)^∨ ∈ 𝔤`.
     fn vee(&self) -> Self::TangentVector;
 
     /// Act on a vector v: g ⊙ v.
@@ -581,11 +581,11 @@ pub trait Tangent<Group: LieGroup>: Clone + PartialEq {
     /// For SE(3): 6×1 vector → 4×4 transformation matrix
     fn hat(&self) -> Group::LieAlgebra;
 
-    /// Small adjugate operator: adj(φ) = φ^∧.
+    /// Small adjoint operator: `ad(φ)` (`n × n` matrix on the tangent space `𝔤`).
     ///
-    /// Maps the tangent vector to its matrix representation in the Lie algebra.
-    /// For SO(3): 3×1 vector → 3×3 skew-symmetric matrix
-    /// For SE(3): 6×1 vector → 4×4 transformation matrix
+    /// Linearizes the Lie bracket: `ad(φ) · ψ = [φ, ψ]`.
+    /// For `SO(3)`: `3×3` skew-symmetric matrix `[θ]ₓ`.
+    /// For `SE(3)`: `6×6` matrix `[[θ]ₓ, [ρ]ₓ; 0, [θ]ₓ]`.
     fn small_adj(&self) -> Group::JacobianMatrix;
 
     /// Lie bracket: [φ, ψ] = φ ∘ ψ - ψ ∘ φ.

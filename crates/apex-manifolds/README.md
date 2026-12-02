@@ -10,6 +10,16 @@
   </tr>
 </table>
 
+## What's new in 0.5.1
+
+- **Capability traits expanded** — `HasRotation` (`SO3`, `SE3`, `SE23`, `Sim3`, `SGal3`) and
+  `HasTranslation3` (`SE3`, `SE23`, `Sim3`, `SGal3`) join `ActsOnPoints3`, `RigidPose`,
+  `HasVelocity`, and `ConstDoF`, enabling generic priors and factors across manifolds.
+- **`Debug` derived on all Lie group and tangent structs**.
+- **Calculus & Jacobian fixes** — zero-allocation `SGal3Tangent` Jacobians, `SE2::act` rotation
+  Jacobian columns fixed, `SO2::act` populates `jacobian_vector`, and `Rn::normalize` is a no-op.
+  See the [changelog](CHANGELOG.md).
+
 ## What's new in 0.5.0
 
 - **Hierarchical errors** — `ManifoldError` wraps `ElementError`, `TangentError`, `RnError`
@@ -67,13 +77,13 @@ The library provides:
 
 | Manifold | Description | DOF | Rep Size | Use Case |
 |----------|-------------|-----|----------|----------|
-| **SE(3)** | 3D rigid transformations | 6 | 7 (quat + translation) | 3D SLAM, visual odometry, bundle adjustment |
-| **SO(3)** | 3D rotations | 3 | 4 (unit quaternion) | Orientation tracking, IMU integration |
-| **SE(2)** | 2D rigid transformations | 3 | 4 (angle + translation) | 2D SLAM, mobile robotics |
-| **SO(2)** | 2D rotations | 1 | 2 (cos, sin) | 2D orientation, bearing-only SLAM |
-| **SE_2(3)** | 3D pose + velocity | 9 | 10 (quat + translation + velocity) | Visual-inertial odometry, IMU preintegration |
-| **SGal(3)** | Galilean group (pose + vel + time) | 10 | 11 | Inertial navigation, time-coupled kinematics |
-| **Sim(3)** | Similarity transforms (pose + scale) | 7 | 8 (quat + translation + scale) | Monocular SLAM, SfM with unknown scale |
+| **SE(3)** | 3D rigid transformations | 6 | 7 (`tx, ty, tz, qw, qx, qy, qz`) | 3D SLAM, visual odometry, bundle adjustment |
+| **SO(3)** | 3D rotations | 3 | 4 (`qw, qx, qy, qz`) | Orientation tracking, IMU integration |
+| **SE(2)** | 2D rigid transformations | 3 | 3 (`tx, ty, θ`) | 2D SLAM, mobile robotics |
+| **SO(2)** | 2D rotations | 1 | 1 (`θ`) | 2D orientation, bearing-only SLAM |
+| **SE_2(3)** | 3D pose + velocity | 9 | 10 (`tx, ty, tz, qw, qx, qy, qz, vx, vy, vz`) | Visual-inertial odometry, IMU preintegration |
+| **SGal(3)** | Galilean group (pose + vel + time) | 10 | 11 (`tx..tz, qw..qz, vx..vz, t`) | Inertial navigation, time-coupled kinematics |
+| **Sim(3)** | Similarity transforms (pose + scale) | 7 | 8 (`tx, ty, tz, qw, qx, qy, qz, s`) | Monocular SLAM, SfM with unknown scale |
 | **Rⁿ** | Euclidean vector space | n | n | Landmarks, camera intrinsics, calibration |
 
 ### Mathematical Summary
@@ -81,21 +91,21 @@ The library provides:
 ```
 Lie group   | DOF | Rep | X ∈ M                         | Tangent space     | Comp.   | Action
 ----------- | --- | --- | ----------------------------- | ----------------- | ------- | ------
-Rⁿ          | n   | n   | v ∈ Rⁿ                       | v ∈ Rⁿ            | v₁+v₂  | v + x
-SO(2)       | 1   | 2   | R ∈ ℝ²ˣ²  (RᵀR=I)           | θ ∈ ℝ             | R₁R₂   | Rx
-SE(2)       | 3   | 4   | (R,t), R∈SO(2), t∈ℝ²        | ξ ∈ ℝ³            | M₁M₂   | Rx+t
-SO(3)       | 3   | 4   | R ∈ ℝ³ˣ³  (RᵀR=I)           | ω ∈ ℝ³            | R₁R₂   | Rx
-SE(3)       | 6   | 7   | (R,t), R∈SO(3), t∈ℝ³        | ξ ∈ ℝ⁶            | M₁M₂   | Rx+t
-SE_2(3)     | 9   | 10  | (R,t,v), R∈SO(3), t,v∈ℝ³    | ξ ∈ ℝ⁹            | M₁M₂   | Rx+t
-SGal(3)     | 10  | 11  | (R,t,v,s), s∈ℝ               | ξ ∈ ℝ¹⁰           | M₁M₂   | Rx+t
-Sim(3)      | 7   | 8   | (R,t,λ), R∈SO(3), λ∈ℝ>0     | ξ ∈ ℝ⁷            | M₁M₂   | λRx+t
+Rⁿ          | n   | n   | v ∈ ℝⁿ                        | v ∈ ℝⁿ            | v₁+v₂   | v + x
+SO(2)       | 1   | 1   | θ ∈ ℝ (R ∈ SO(2))             | θ ∈ ℝ             | R₁R₂    | R x
+SE(2)       | 3   | 3   | (t,θ), t∈ℝ²                   | [x, y, θ] ∈ ℝ³    | M₁M₂    | R p + t
+SO(3)       | 3   | 4   | q ∈ S³ (R ∈ SO(3))            | ω ∈ ℝ³            | R₁R₂    | R x
+SE(3)       | 6   | 7   | (t,q), q∈S³, t∈ℝ³             | [ρ, θ] ∈ ℝ⁶       | M₁M₂    | R x + t
+SE_2(3)     | 9   | 10  | (t,q,v), t,v∈ℝ³               | [ρ, θ, ν] ∈ ℝ⁹    | M₁M₂    | R x + t
+SGal(3)     | 10  | 11  | (t,q,v,s), s∈ℝ                | [ρ, ν, θ, s] ∈ ℝ¹⁰| M₁M₂    | R x + t + v s
+Sim(3)      | 7   | 8   | (t,q,λ), λ∈ℝ>0                | [ρ, θ, σ] ∈ ℝ⁷    | M₁M₂    | λ R x + t
 ```
 
 ## Installation
 
 ```toml
 [dependencies]
-apex-manifolds = "0.5.0"
+apex-manifolds = "0.5.1"
 ```
 
 ## Usage
@@ -106,18 +116,18 @@ SE(3) represents 3D rigid body transformations (rotation + translation), commonl
 for camera poses and robot configurations.
 
 ```rust
-use apex_manifolds::se3::SE3;
+use apex_manifolds::se3::{SE3, SE3Tangent};
 use apex_manifolds::LieGroup;
-use nalgebra::{Vector3, Vector6};
+use nalgebra::{UnitQuaternion, Vector3};
 
-// Create an SE3 pose from translation
-let pose = SE3::from_translation(Vector3::new(1.0, 2.0, 3.0));
+// Create an SE3 pose from translation and identity rotation
+let pose = SE3::new(Vector3::new(1.0, 2.0, 3.0), UnitQuaternion::identity());
 
 // Compose two transformations
 let composed = pose.compose(&SE3::identity(), None, None);
 
-// Apply tangent space perturbation (right plus)
-let delta = Vector6::new(0.1, 0.0, 0.0, 0.0, 0.0, 0.01);  // [vx, vy, vz, ωx, ωy, ωz]
+// Apply tangent space perturbation (right plus): [ρ, θ]
+let delta = SE3Tangent::new(Vector3::new(0.1, 0.0, 0.0), Vector3::new(0.0, 0.0, 0.01));
 let perturbed = pose.plus(&delta, None, None);
 
 // Compute relative transformation (right minus)
@@ -150,7 +160,7 @@ let double = rotation.compose(&rotation, None, None);  // 90° rotation
 // Rotate a vector
 let rotated = rotation.act(&Vector3::new(1.0, 0.0, 0.0), None, None);
 
-// Logarithmic map (rotation → axis-angle vector)
+// Logarithmic map (rotation → axis-angle tangent vector)
 let log_vec = rotation.log(None);
 ```
 
@@ -159,26 +169,24 @@ let log_vec = rotation.log(None);
 SE(2) represents 2D rigid body transformations for planar robotics.
 
 ```rust
-use apex_manifolds::se2::SE2;
+use apex_manifolds::se2::{SE2, SE2Tangent};
 use apex_manifolds::LieGroup;
-use nalgebra::{Vector2, Vector3};
+use nalgebra::{UnitComplex, Vector2};
 use std::f64::consts::PI;
 
 // Create SE2 from position and angle
-let pose = SE2::new(1.0, 2.0, PI / 4.0);  // x=1, y=2, θ=45°
+let pose = SE2::new(Vector2::new(1.0, 2.0), UnitComplex::new(PI / 4.0));
+let translation = SE2::from_xy_angle(5.0, 3.0, 0.0);
 
-// Create from translation only
-let translation = SE2::from_translation(Vector2::new(5.0, 3.0));
-
-// Compose and perturb
+// Compose and perturb: [dx, dy, dθ]
 let composed = pose.compose(&translation, None, None);
-let delta = Vector3::new(0.1, 0.0, 0.01);  // [dx, dy, dθ]
+let delta = SE2Tangent::new(0.1, 0.0, 0.01);
 let perturbed = pose.plus(&delta, None, None);
 ```
 
 ### SO(2) - 2D Rotations
 
-SO(2) represents 2D rotations (unit complex numbers).
+SO(2) represents 2D rotations parameterized by angle `θ`.
 
 ```rust
 use apex_manifolds::so2::SO2;
@@ -197,12 +205,11 @@ SE_2(3) is the "extended special Euclidean group" that augments SE(3) with a vel
 vector. It is the natural state manifold for IMU preintegration in visual-inertial
 odometry (Barrau & Bonnabel, 2017).
 
-Internal representation: `[tx, ty, tz, vx, vy, vz, qw, qx, qy, qz]` (10 scalars).
+Internal representation: `[tx, ty, tz, qw, qx, qy, qz, vx, vy, vz]` (10 scalars).
 
 ```rust
-use apex_manifolds::se23::SE23;
-use apex_manifolds::LieGroup;
-use nalgebra::{Vector3, SVector};
+use apex_manifolds::se23::{SE23, SE23Tangent};
+use apex_manifolds::{LieGroup, Tangent};
 
 // Identity: zero pose and zero velocity
 let identity = SE23::identity();
@@ -211,8 +218,8 @@ let state = SE23::random();
 // Compose two extended poses
 let composed = state.compose(&identity, None, None);
 
-// Apply 9-DOF tangent perturbation [δtranslation, δvelocity, δrotation]
-let delta: SVector<f64, 9> = SVector::zeros();
+// Apply 9-DOF tangent perturbation [δρ, δθ, δν]
+let delta = SE23Tangent::zero();
 let perturbed = state.plus(&delta, None, None);
 
 // Compute relative state
@@ -225,12 +232,11 @@ SGal(3) extends SE_2(3) with a scalar time parameter, forming the special Galile
 It captures the symmetry of Newtonian kinematics and is used in inertial navigation
 systems where time is part of the state.
 
-Internal representation: `[tx, ty, tz, vx, vy, vz, s, qw, qx, qy, qz]` (11 scalars).
+Internal representation: `[tx, ty, tz, qw, qx, qy, qz, vx, vy, vz, time]` (11 scalars).
 
 ```rust
-use apex_manifolds::sgal3::SGal3;
-use apex_manifolds::LieGroup;
-use nalgebra::SVector;
+use apex_manifolds::sgal3::{SGal3, SGal3Tangent};
+use apex_manifolds::{LieGroup, Tangent};
 
 let state = SGal3::random();
 let identity = SGal3::identity();
@@ -238,8 +244,8 @@ let identity = SGal3::identity();
 // Compose two Galilean states
 let composed = state.compose(&identity, None, None);
 
-// Apply 10-DOF tangent perturbation
-let delta: SVector<f64, 10> = SVector::zeros();
+// Apply 10-DOF tangent perturbation [δρ, δν, δθ, δs]
+let delta = SGal3Tangent::zero();
 let perturbed = state.plus(&delta, None, None);
 ```
 
@@ -247,14 +253,14 @@ let perturbed = state.plus(&delta, None, None);
 
 Sim(3) extends SE(3) with a positive scale factor λ, making it the natural state space
 for monocular SLAM and structure-from-motion where metric scale is unobservable. The
-group action is g ⊙ x = λ R x + t.
+group action is `g ⊙ x = λ R x + t`.
 
-Internal representation: `[tx, ty, tz, qw, qx, qy, qz, λ]` (8 scalars).
+Internal representation: `[tx, ty, tz, qw, qx, qy, qz, scale]` (8 scalars).
 
 ```rust
-use apex_manifolds::sim3::Sim3;
-use apex_manifolds::LieGroup;
-use nalgebra::{Vector3, SVector};
+use apex_manifolds::sim3::{Sim3, Sim3Tangent};
+use apex_manifolds::{LieGroup, Tangent};
+use nalgebra::Vector3;
 
 // Identity: unit scale, zero pose
 let identity = Sim3::identity();
@@ -267,8 +273,8 @@ let composed = a.compose(&b, None, None);
 // Transform a 3D point: result = λ · R · x + t
 let transformed = a.act(&Vector3::new(1.0, 0.0, 0.0), None, None);
 
-// Apply 7-DOF perturbation [δt, δω, δσ]  (σ = log-scale)
-let delta: SVector<f64, 7> = SVector::zeros();
+// Apply 7-DOF perturbation [δρ, δθ, δσ]  (σ = log-scale)
+let delta = Sim3Tangent::zero();
 let perturbed = a.plus(&delta, None, None);
 ```
 
@@ -278,14 +284,13 @@ Rⁿ represents Euclidean vector spaces with dynamic dimension, useful for landm
 calibration parameters.
 
 ```rust
-use apex_manifolds::rn::Rn;
+use apex_manifolds::rn::{Rn, RnTangent};
 use apex_manifolds::LieGroup;
-use nalgebra::DVector;
 
-let point = Rn::from_vector(DVector::from_vec(vec![1.0, 2.0, 3.0]));
+let point = Rn::from_vec(vec![1.0, 2.0, 3.0]);
 let landmark = Rn::from_slice(&[4.0, 5.0, 6.0]);
 
-let delta = DVector::from_vec(vec![0.1, 0.2, 0.3]);
+let delta = RnTangent::from_vec(vec![0.1, 0.2, 0.3]);
 let updated = point.plus(&delta, None, None);
 let diff = updated.minus(&point, None, None);
 ```
@@ -295,12 +300,12 @@ let diff = updated.minus(&point, None, None);
 All manifold operations accept optional mutable Jacobian references:
 
 ```rust
-use apex_manifolds::se3::SE3;
+use apex_manifolds::se3::{SE3, SE3Tangent};
 use apex_manifolds::LieGroup;
-use nalgebra::{Matrix6, Vector6};
+use nalgebra::{Matrix6, Vector3};
 
 let pose = SE3::random();
-let delta = Vector6::new(0.1, 0.0, 0.0, 0.0, 0.0, 0.01);
+let delta = SE3Tangent::new(Vector3::new(0.1, 0.0, 0.0), Vector3::new(0.0, 0.0, 0.01));
 
 // Jacobians of plus w.r.t. pose and delta
 let mut jac_pose = Matrix6::zeros();
@@ -352,7 +357,6 @@ to prevent catastrophic cancellation in sin(θ)/θ and (1−cos θ)/θ² near θ
 
 | Method | Description | Jacobians |
 |--------|-------------|-----------|
-| `identity()` | Identity element | - |
 | `random()` | Random element | - |
 | `inverse(jac)` | Group inverse g⁻¹ | ∂g⁻¹/∂g |
 | `compose(other, jl, jr)` | Composition g₁ ∘ g₂ | ∂/∂g₁, ∂/∂g₂ |
@@ -383,6 +387,7 @@ to prevent catastrophic cancellation in sin(θ)/θ and (1−cos θ)/θ² near θ
 - **[nalgebra](https://nalgebra.org/)**: Linear algebra (vectors, matrices, quaternions)
 - **[rand](https://docs.rs/rand/)**: Random number generation
 - **[thiserror](https://docs.rs/thiserror/)**: Error handling
+- **[tracing](https://docs.rs/tracing/)**: Structured diagnostics for manifold errors and regularizations
 
 ## Design Philosophy
 

@@ -1,11 +1,10 @@
 [package]
 name = "apex-manifolds"
-version = "0.5.0"
+version = "0.5.1"
 authors.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 rust-version.workspace = true
 documentation = "https://docs.rs/apex-manifolds"
 description = "Lie group manifolds (SO2, SO3, SE2, SE3, SE2(3), SGal(3), Sim(3), Rn) with analytic Jacobians for optimization"

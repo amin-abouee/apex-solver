@@ -5,6 +5,28 @@ All notable changes to `apex-manifolds` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.1] - 2026-12-02
+
+### Added
+- **Capability traits `HasRotation` and `HasTranslation3`** in `capability` (re-exported alongside
+  `ActsOnPoints3`, `RigidPose`, `HasVelocity`, and `ConstDoF`), enabling factors to accept any
+  manifold with a 3D rotation component (`SO3`, `SE3`, `SE23`, `Sim3`, `SGal3`) or 3D translation
+  component (`SE3`, `SE23`, `Sim3`, `SGal3`).
+- **`#[derive(Debug)]` on all Lie group and tangent structs** (`SO2`, `SO2Tangent`, `SE2`,
+  `SE2Tangent`, `SO3`, `SO3Tangent`, `SE3`, `SE3Tangent`, `SE23`, `SE23Tangent`, `SGal3`,
+  `SGal3Tangent`, `Sim3`, `Sim3Tangent`, `Rn`, `RnTangent`).
+
+### Fixed
+- **`SGal3Tangent::right_jacobian` / `left_jacobian`**: eliminated heap allocations and simplified
+  `left_jacobian` via the identity `Jl(ξ) = Jr(-ξ)`.
+- **`SE2::act` Jacobian wrt self**: fixed rotation column sign/components and set the bottom-right
+  corner to `0.0`.
+- **`SO2::act`**: now populates `jacobian_vector` (`R(θ)` embedded in 3D) when requested.
+- **`Rn::normalize`**: now a true no-op on unconstrained Euclidean space (while `RnTangent::normalize`
+  normalizes non-zero tangent vectors to unit norm).
+- Deduplicated shared `so3_q_matrix` and `skew` helpers across `SO3`, `SE3`, `SE23`, `SGal3`, and
+  `Sim3`, and unified `Sim3`'s regularized inverse helpers via `const N: usize`.
+
 ## [0.5.0] - 2026-11-04
 
 ### Breaking

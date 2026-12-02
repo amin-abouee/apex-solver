@@ -26,7 +26,7 @@ use std::{
 ///
 /// Stored as a flat `SVector<f64, 3>` = [tx, ty, θ] for contiguous memory
 /// compatible with zero-copy faer views.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SE2 {
     /// Flat parameter storage: [tx, ty, θ]
     params: SVector<f64, 3>,
@@ -52,6 +52,17 @@ impl Display for SE2 {
 /// there instead of NaN or infinity; away from those angles the gap is far above
 /// the floor and the formula is unchanged.
 const COS_GAP_FLOOR: f64 = 1e-12;
+
+/// Compute `(sin(θ)/θ, (1 - cos(θ))/θ)` with Taylor series fallback for small `|θ|`.
+#[inline]
+fn se2_taylor_ab(theta: f64) -> (f64, f64) {
+    let theta_sq = theta * theta;
+    if theta_sq < crate::SMALL_ANGLE_THRESHOLD {
+        (1.0 - theta_sq / 6.0, 0.5 * theta - theta * theta_sq / 24.0)
+    } else {
+        (theta.sin() / theta, (1.0 - theta.cos()) / theta)
+    }
+}
 
 impl SE2 {
     /// Space dimension - dimension of the ambient space that the group acts on
@@ -238,21 +249,7 @@ impl LieGroup for SE2 {
     /// Get the SE2 corresponding Lie algebra element in vector form.
     fn log(&self, jacobian: Option<&mut Self::JacobianMatrix>) -> Self::TangentVector {
         let theta = self.angle();
-        let cos_theta = theta.cos();
-        let sin_theta = theta.sin();
-        let theta_sq = theta * theta;
-
-        let (a, b) = if theta_sq < crate::SMALL_ANGLE_THRESHOLD {
-            // Taylor approximation
-            let a = 1.0 - theta_sq / 6.0;
-            let b = 0.5 * theta - theta * theta_sq / 24.0;
-            (a, b)
-        } else {
-            // Euler
-            let a = sin_theta / theta;
-            let b = (1.0 - cos_theta) / theta;
-            (a, b)
-        };
+        let (a, b) = se2_taylor_ab(theta);
 
         let den = 1.0 / (a * a + b * b);
         let a_scaled = a * den;
@@ -286,11 +283,13 @@ impl LieGroup for SE2 {
         if let Some(jac_self) = jacobian_self {
             let r = self.rotation_matrix();
             jac_self.fixed_view_mut::<2, 2>(0, 0).copy_from(&r);
-            jac_self[(0, 2)] = -point2d.y;
-            jac_self[(1, 2)] = point2d.x;
+            // Under g ⊞ δ = g ∘ Exp(δ), ∂(t + R(θ + δθ)·p)/∂δθ = R · [-p_y, p_x]ᵀ.
+            let d_rot = r * Vector2::new(-point2d.y, point2d.x);
+            jac_self[(0, 2)] = d_rot.x;
+            jac_self[(1, 2)] = d_rot.y;
             jac_self[(2, 0)] = 0.0;
             jac_self[(2, 1)] = 0.0;
-            jac_self[(2, 2)] = 1.0;
+            jac_self[(2, 2)] = 0.0;
         }
 
         if let Some(jac_vector) = jacobian_vector {
@@ -389,7 +388,7 @@ impl LieGroup for SE2 {
 /// Following manif conventions, internally represented as [x, y, theta] where:
 /// - x, y: translational components
 /// - theta: rotational component
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SE2Tangent {
     /// Internal data: [x, y, theta]
     data: Vector3<f64>,
@@ -456,19 +455,7 @@ impl Tangent<SE2> for SE2Tangent {
         let theta = self.angle();
         let cos_theta = theta.cos();
         let sin_theta = theta.sin();
-        let theta_sq = theta * theta;
-
-        let (a, b) = if theta_sq < crate::SMALL_ANGLE_THRESHOLD {
-            // Taylor approximation
-            let a = 1.0 - theta_sq / 6.0;
-            let b = 0.5 * theta - theta * theta_sq / 24.0;
-            (a, b)
-        } else {
-            // Euler
-            let a = sin_theta / theta;
-            let b = (1.0 - cos_theta) / theta;
-            (a, b)
-        };
+        let (a, b) = se2_taylor_ab(theta);
 
         let translation = Vector2::new(a * self.x() - b * self.y(), b * self.x() + a * self.y());
         let rotation = UnitComplex::from_cos_sin_unchecked(cos_theta, sin_theta);
@@ -486,18 +473,7 @@ impl Tangent<SE2> for SE2Tangent {
         let cos_theta = theta.cos();
         let sin_theta = theta.sin();
         let theta_sq = theta * theta;
-
-        let (a, b) = if theta_sq < crate::SMALL_ANGLE_THRESHOLD {
-            // Taylor approximation
-            let a = 1.0 - theta_sq / 6.0;
-            let b = 0.5 * theta - theta * theta_sq / 24.0;
-            (a, b)
-        } else {
-            // Euler
-            let a = sin_theta / theta;
-            let b = (1.0 - cos_theta) / theta;
-            (a, b)
-        };
+        let (a, b) = se2_taylor_ab(theta);
 
         let mut jac = Matrix3::identity();
         jac[(0, 0)] = a;
@@ -526,18 +502,7 @@ impl Tangent<SE2> for SE2Tangent {
         let cos_theta = theta.cos();
         let sin_theta = theta.sin();
         let theta_sq = theta * theta;
-
-        let (a, b) = if theta_sq < crate::SMALL_ANGLE_THRESHOLD {
-            // Taylor approximation
-            let a = 1.0 - theta_sq / 6.0;
-            let b = 0.5 * theta - theta * theta_sq / 24.0;
-            (a, b)
-        } else {
-            // Euler
-            let a = sin_theta / theta;
-            let b = (1.0 - cos_theta) / theta;
-            (a, b)
-        };
+        let (a, b) = se2_taylor_ab(theta);
 
         let mut jac = Matrix3::identity();
         jac[(0, 0)] = a;
@@ -1241,6 +1206,42 @@ mod tests {
 
         assert!((transformed_point.x - 1.0).abs() < TOLERANCE);
         assert!((transformed_point.y - 1.0).abs() < TOLERANCE);
+    }
+
+    #[test]
+    fn test_se2_act_jacobians_match_fd() {
+        let se2 = SE2::from_xy_angle(1.2, -0.7, 0.65);
+        let point = Vector3::new(0.8, -1.4, 2.5);
+        let mut j_self = Matrix3::zeros();
+        let mut j_vec = Matrix3::zeros();
+        let _ = se2.act(&point, Some(&mut j_self), Some(&mut j_vec));
+
+        let eps = 1e-6;
+        for col in 0..3 {
+            let mut d = [0.0; 3];
+            d[col] = eps;
+            let tp = SE2Tangent::from_slice(&d);
+            d[col] = -eps;
+            let tm = SE2Tangent::from_slice(&d);
+            let fp = se2.right_plus(&tp, None, None).act(&point, None, None);
+            let fm = se2.right_plus(&tm, None, None).act(&point, None, None);
+            let fd_self = (fp - fm) / (2.0 * eps);
+            assert!(
+                (fd_self - j_self.column(col)).norm() < 1e-7,
+                "SE2::act j_self col {col}: fd {fd_self:?} vs ana {:?}",
+                j_self.column(col)
+            );
+
+            let mut ev = Vector3::zeros();
+            ev[col] = eps;
+            let fd_vec = (se2.act(&(point + ev), None, None) - se2.act(&(point - ev), None, None))
+                / (2.0 * eps);
+            assert!(
+                (fd_vec - j_vec.column(col)).norm() < 1e-7,
+                "SE2::act j_vec col {col}: fd {fd_vec:?} vs ana {:?}",
+                j_vec.column(col)
+            );
+        }
     }
 
     #[test]

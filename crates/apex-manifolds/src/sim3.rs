@@ -30,7 +30,7 @@
 //! - Sophus library: sophus/sim3.hpp
 
 use crate::error::ErrorLogging;
-use crate::util::{WarnOnce, check_param_block};
+use crate::util::{WarnOnce, check_param_block, skew};
 use crate::{ElementError, ElementResult};
 use crate::{
     LieGroup, Tangent,
@@ -49,7 +49,7 @@ use std::{
 /// Sim(3) group element representing similarity transformations in 3D.
 ///
 /// Stored as a flat `SVector<f64, 8>` = [tx, ty, tz, qw, qx, qy, qz, scale].
-#[derive(Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Sim3 {
     /// Flat parameter storage: [tx, ty, tz, qw, qx, qy, qz, scale]
     params: SVector<f64, 8>,
@@ -76,20 +76,20 @@ impl Display for Sim3 {
 /// so the step degrades gracefully. This runs per residual per iteration, so
 /// the event is logged through [`WarnOnce`] (first hit, then every power of ten)
 /// rather than on every call.
-fn regularized_inverse_3(m: &Matrix3<f64>, what: &str) -> Matrix3<f64> {
+fn regularized_inverse<const N: usize>(m: &SMatrix<f64, N, N>, what: &str) -> SMatrix<f64, N, N> {
     static REGULARIZED: WarnOnce = WarnOnce::new();
     static IDENTITY: WarnOnce = WarnOnce::new();
     if let Some(inv) = m.try_inverse() {
         return inv;
     }
-    let eps = 1e-9 * (m.trace().abs() + 1.0) / 3.0;
+    let eps = 1e-9 * (m.trace().abs() + 1.0) / (N as f64);
     if let Some(count) = REGULARIZED.hit() {
         tracing::warn!(
             count,
             "Sim(3) {what} is numerically singular; using Tikhonov-regularized inverse (eps = {eps:.3e})"
         );
     }
-    (*m + Matrix3::identity() * eps)
+    (*m + SMatrix::<f64, N, N>::identity() * eps)
         .try_inverse()
         .unwrap_or_else(|| {
             if let Some(count) = IDENTITY.hit() {
@@ -98,33 +98,7 @@ fn regularized_inverse_3(m: &Matrix3<f64>, what: &str) -> Matrix3<f64> {
                     "Sim(3) {what}: regularized inverse also failed; using identity"
                 );
             }
-            Matrix3::identity()
-        })
-}
-
-fn regularized_inverse_7(m: &Matrix7<f64>, what: &str) -> Matrix7<f64> {
-    static REGULARIZED: WarnOnce = WarnOnce::new();
-    static IDENTITY: WarnOnce = WarnOnce::new();
-    if let Some(inv) = m.try_inverse() {
-        return inv;
-    }
-    let eps = 1e-9 * (m.trace().abs() + 1.0) / 7.0;
-    if let Some(count) = REGULARIZED.hit() {
-        tracing::warn!(
-            count,
-            "Sim(3) {what} is numerically singular; using Tikhonov-regularized inverse (eps = {eps:.3e})"
-        );
-    }
-    (*m + Matrix7::identity() * eps)
-        .try_inverse()
-        .unwrap_or_else(|| {
-            if let Some(count) = IDENTITY.hit() {
-                tracing::error!(
-                    count,
-                    "Sim(3) {what}: regularized inverse also failed; using identity"
-                );
-            }
-            Matrix7::identity()
+            SMatrix::<f64, N, N>::identity()
         })
 }
 
@@ -442,7 +416,7 @@ impl LieGroup for Sim3 {
 
             jac_self
                 .fixed_view_mut::<3, 3>(0, 3)
-                .copy_from(&(-scale * rotation_matrix * SO3Tangent::new(*vector).hat()));
+                .copy_from(&(-scale * rotation_matrix * skew(vector)));
 
             // d(sRp)/dσ = s·R·p (the exponential's scale term contributes a
             // factor of the already-scaled-and-rotated point, not R·p alone).
@@ -475,7 +449,7 @@ impl LieGroup for Sim3 {
             .copy_from(&(scale * rotation_matrix));
 
         // Top-middle: [t]× * R (the scale factors cancel against X⁻¹'s 1/s)
-        let top_middle = SO3Tangent::new(translation).hat() * rotation_matrix;
+        let top_middle = skew(&translation) * rotation_matrix;
         adjoint_matrix
             .fixed_view_mut::<3, 3>(0, 3)
             .copy_from(&top_middle);
@@ -588,7 +562,7 @@ impl Sim3 {
     /// Compute the inverse of the V matrix for Sim(3) logarithm.
     fn compute_v_inv(theta: &SO3Tangent, sigma: f64) -> Matrix3<f64> {
         let v = Sim3Tangent::v_matrix(theta, sigma);
-        regularized_inverse_3(&v, "V⁻¹")
+        regularized_inverse(&v, "V⁻¹")
     }
 }
 
@@ -598,7 +572,7 @@ impl Sim3 {
 /// - ρ: translational component
 /// - θ: rotational component (axis-angle)
 /// - σ: logarithmic scale
-#[derive(Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Sim3Tangent {
     /// Internal data: [ρ_x, ρ_y, ρ_z, θ_x, θ_y, θ_z, σ]
     data: Vector7<f64>,
@@ -779,19 +753,19 @@ impl Tangent<Sim3> for Sim3Tangent {
 
     /// Inverse of right Jacobian.
     fn right_jacobian_inv(&self) -> <Sim3 as LieGroup>::JacobianMatrix {
-        regularized_inverse_7(&self.right_jacobian(), "right-Jacobian⁻¹")
+        regularized_inverse(&self.right_jacobian(), "right-Jacobian⁻¹")
     }
 
     /// Inverse of left Jacobian.
     fn left_jacobian_inv(&self) -> <Sim3 as LieGroup>::JacobianMatrix {
-        regularized_inverse_7(&self.left_jacobian(), "left-Jacobian⁻¹")
+        regularized_inverse(&self.left_jacobian(), "left-Jacobian⁻¹")
     }
 
     /// Hat operator: maps tangent vector to Lie algebra matrix (4x4).
     fn hat(&self) -> <Sim3 as LieGroup>::LieAlgebra {
         let mut lie_alg = Matrix4::zeros();
 
-        let theta_hat = SO3Tangent::new(self.theta()).hat();
+        let theta_hat = skew(&self.theta());
 
         // Top-left 3x3: [θ]× + σ*I
         for i in 0..3 {
@@ -867,14 +841,14 @@ impl Tangent<Sim3> for Sim3Tangent {
 
     fn small_adj(&self) -> <Sim3 as LieGroup>::JacobianMatrix {
         let mut small_adj = Matrix7::zeros();
-        let rho_skew = SO3Tangent::new(self.rho()).hat();
-        let theta_skew = SO3Tangent::new(self.theta()).hat();
+        let rho_skew = skew(&self.rho());
+        let theta_skew = skew(&self.theta());
         let sigma = self.sigma();
 
         // Block structure for Sim(3):
-        // [θ× + σ*I   ρ×   ρ]
-        // [   0       θ×   0]
-        // [   0       0    0]
+        // [θ× + σ*I   ρ×   -ρ]
+        // [   0       θ×    0]
+        // [   0       0     0]
 
         for i in 0..3 {
             for j in 0..3 {
@@ -1809,7 +1783,7 @@ mod regularized_inverse_tests {
     #[test]
     fn regular_matrix_inverts_unchanged() {
         let m = Matrix3::new(2.0, 1.0, 0.0, 1.0, 3.0, 1.0, 0.0, 1.0, 2.0);
-        let inv = regularized_inverse_3(&m, "test");
+        let inv = regularized_inverse(&m, "test");
         let identity = m * inv;
         assert!((identity - Matrix3::identity()).norm() < 1e-12);
     }
@@ -1824,7 +1798,7 @@ mod regularized_inverse_tests {
             Vector3::new(2.0, 4.0, 6.0),
             Vector3::zeros(),
         ]);
-        let inv = regularized_inverse_3(&singular, "test");
+        let inv = regularized_inverse(&singular, "test");
         assert!(
             (inv - Matrix3::identity()).norm() > 1e-3,
             "regularized inverse must not silently fall back to identity"

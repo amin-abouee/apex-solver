@@ -27,7 +27,7 @@
 //! - "All About the Galilean Group SGal(3)" (arXiv:2312.07555)
 
 use crate::ElementResult;
-use crate::util::{WarnOnce, check_param_block};
+use crate::util::{WarnOnce, check_param_block, skew};
 use crate::{
     LieGroup, Tangent,
     so3::{SO3, SO3Tangent},
@@ -46,7 +46,7 @@ pub type Vector10<T> = SMatrix<T, 10, 1>;
 /// SGal(3) group element representing Galilean transformations.
 ///
 /// Stored as a flat `SVector<f64, 11>` = [tx, ty, tz, qw, qx, qy, qz, vx, vy, vz, time].
-#[derive(Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SGal3 {
     /// Flat parameter storage: [tx, ty, tz, qw, qx, qy, qz, vx, vy, vz, time]
     params: SVector<f64, 11>,
@@ -378,7 +378,7 @@ impl LieGroup for SGal3 {
                 .copy_from(&(time * rotation_matrix));
             jac_self
                 .fixed_view_mut::<3, 3>(0, 6)
-                .copy_from(&(-rotation_matrix * SO3Tangent::new(*vector).hat()));
+                .copy_from(&(-rotation_matrix * skew(vector)));
             // X·Exp(0,0,0,s) = (R, p + s·v, v, t + s): a time step moves the
             // point once through the translation and once through t·v.
             jac_self
@@ -419,12 +419,11 @@ impl LieGroup for SGal3 {
         adj.fixed_view_mut::<3, 3>(0, 0).copy_from(&r);
         adj.fixed_view_mut::<3, 3>(0, 3).copy_from(&(-t * r));
         adj.fixed_view_mut::<3, 3>(0, 6)
-            .copy_from(&((SO3Tangent::new(rho).hat() - t * SO3Tangent::new(nu).hat()) * r));
+            .copy_from(&((skew(&rho) - t * skew(&nu)) * r));
         adj.fixed_view_mut::<3, 1>(0, 9).copy_from(&nu);
 
         adj.fixed_view_mut::<3, 3>(3, 3).copy_from(&r);
-        adj.fixed_view_mut::<3, 3>(3, 6)
-            .copy_from(&(SO3Tangent::new(nu).hat() * r));
+        adj.fixed_view_mut::<3, 3>(3, 6).copy_from(&(skew(&nu) * r));
 
         adj.fixed_view_mut::<3, 3>(6, 6).copy_from(&r);
 
@@ -520,7 +519,7 @@ impl LieGroup for SGal3 {
 /// - s: time parameter
 ///
 /// **IMPORTANT**: Note the ordering - velocity ν comes BEFORE rotation θ!
-#[derive(Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SGal3Tangent {
     /// Internal data: [ρ_x, ρ_y, ρ_z, ν_x, ν_y, ν_z, θ_x, θ_y, θ_z, s]
     data: Vector10<f64>,
@@ -586,7 +585,7 @@ impl SGal3Tangent {
     pub(crate) fn s_nu_coupling(theta: &Vector3<f64>) -> Matrix3<f64> {
         let w_squared = theta.norm_squared();
         let w = w_squared.sqrt();
-        let theta_skew = SO3Tangent::new(*theta).hat();
+        let theta_skew = skew(theta);
 
         if w_squared <= crate::SMALL_ANGLE_THRESHOLD {
             // Series: ½I + (1/6 − w²/120)ω̂ + (1/24 − w²/720)ω̂²
@@ -649,58 +648,36 @@ impl Tangent<SGal3> for SGal3Tangent {
 
     /// Right Jacobian for SGal(3).
     fn right_jacobian(&self) -> <SGal3 as LieGroup>::JacobianMatrix {
-        // Jr(ξ) is defined by  Exp(ξ + δ) ≈ Exp(ξ) ∘ Exp(Jr(ξ)·δ), i.e.
+        // Jr(ξ) is defined by Exp(ξ + δ) ≈ Exp(ξ) ∘ Exp(Jr(ξ)·δ), i.e.
         //
         //     Jr(ξ)·δ = Log( Exp(ξ)⁻¹ ∘ Exp(ξ + δ) )
         //
         // evaluated here by central differences through the crate's own
-        // compose/log, so it tracks the group law by construction rather than
-        // a hand-written block table derived for the uncoupled exponential.
+        // compose/log, so it tracks the group law by construction.
         const EPS: f64 = 1e-6;
         let mut jac = Matrix10::zeros();
+        let element_inv = self.exp(None).inverse(None);
         for k in 0..10 {
-            let base = self.data.as_slice().to_vec();
-            let mut plus_k = base.clone();
-            let mut minus_k = base.clone();
-            plus_k[k] += EPS;
-            minus_k[k] -= EPS;
-            let tan_p = SGal3Tangent::from_slice(&plus_k);
-            let tan_m = SGal3Tangent::from_slice(&minus_k);
-            let element_inv = self.exp(None).inverse(None);
-            let rp = element_inv.compose(&tan_p.exp(None), None, None).log(None);
-            let rm = element_inv.compose(&tan_m.exp(None), None, None).log(None);
-            for r in 0..10 {
-                jac[(r, k)] = (rp.as_slice()[r] - rm.as_slice()[r]) / (2.0 * EPS);
-            }
+            let mut plus_data = self.data;
+            let mut minus_data = self.data;
+            plus_data[k] += EPS;
+            minus_data[k] -= EPS;
+            let rp = element_inv
+                .compose(&(SGal3Tangent { data: plus_data }).exp(None), None, None)
+                .log(None);
+            let rm = element_inv
+                .compose(&(SGal3Tangent { data: minus_data }).exp(None), None, None)
+                .log(None);
+            jac.column_mut(k)
+                .copy_from(&((rp.data - rm.data) / (2.0 * EPS)));
         }
         jac
     }
 
     /// Left Jacobian for SGal(3).
     fn left_jacobian(&self) -> <SGal3 as LieGroup>::JacobianMatrix {
-        // Jl(ξ) is defined by  Exp(ξ + δ) ≈ Exp(Jl(ξ)·δ) ∘ Exp(ξ), i.e.
-        //
-        //     Jl(ξ)·δ = Log( Exp(ξ + δ) ∘ Exp(ξ)⁻¹ )
-        //
-        // by central differences (same rationale as `right_jacobian`).
-        const EPS: f64 = 1e-6;
-        let mut jac = Matrix10::zeros();
-        for k in 0..10 {
-            let base = self.data.as_slice().to_vec();
-            let mut plus_k = base.clone();
-            let mut minus_k = base.clone();
-            plus_k[k] += EPS;
-            minus_k[k] -= EPS;
-            let tan_p = SGal3Tangent::from_slice(&plus_k);
-            let tan_m = SGal3Tangent::from_slice(&minus_k);
-            let element_inv = self.exp(None).inverse(None);
-            let lp = tan_p.exp(None).compose(&element_inv, None, None).log(None);
-            let lm = tan_m.exp(None).compose(&element_inv, None, None).log(None);
-            for r in 0..10 {
-                jac[(r, k)] = (lp.as_slice()[r] - lm.as_slice()[r]) / (2.0 * EPS);
-            }
-        }
-        jac
+        // For any Lie group, Jl(ξ) = Jr(-ξ).
+        SGal3Tangent { data: -self.data }.right_jacobian()
     }
 
     /// Inverse of right Jacobian.
@@ -735,8 +712,8 @@ impl Tangent<SGal3> for SGal3Tangent {
     fn hat(&self) -> <SGal3 as LieGroup>::LieAlgebra {
         let mut lie_alg = SMatrix::<f64, 6, 6>::zeros();
 
-        let theta_hat = SO3Tangent::new(self.theta()).hat();
-        lie_alg.view_mut((0, 0), (3, 3)).copy_from(&theta_hat);
+        let theta_hat = skew(&self.theta());
+        lie_alg.fixed_view_mut::<3, 3>(0, 0).copy_from(&theta_hat);
 
         let rho = self.rho();
         let nu = self.nu();
@@ -813,9 +790,9 @@ impl Tangent<SGal3> for SGal3Tangent {
 
     fn small_adj(&self) -> <SGal3 as LieGroup>::JacobianMatrix {
         let mut small_adj = Matrix10::zeros();
-        let rho_skew = SO3Tangent::new(self.rho()).hat();
-        let nu_skew = SO3Tangent::new(self.nu()).hat();
-        let theta_skew = SO3Tangent::new(self.theta()).hat();
+        let rho_skew = skew(&self.rho());
+        let nu_skew = skew(&self.nu());
+        let theta_skew = skew(&self.theta());
         let s = self.s();
 
         // Block structure for SGal(3) with ordering [ρ, ν, θ, s]:
@@ -1557,6 +1534,61 @@ mod tests {
         assert!((hat[(0, 4)] - 4.0).abs() < TOLERANCE);
         assert!((hat[(1, 4)] - 5.0).abs() < TOLERANCE);
         assert!((hat[(2, 4)] - 6.0).abs() < TOLERANCE);
+    }
+
+    #[test]
+    fn test_sgal3_generator_linear_combination_matches_hat() {
+        let xi = SGal3Tangent::new(
+            Vector3::new(1.1, -2.2, 0.3),
+            Vector3::new(-0.4, 5.5, -0.6),
+            Vector3::new(0.12, -0.23, 0.34),
+            -0.75,
+        );
+        let mut recon = SMatrix::<f64, 6, 6>::zeros();
+        for (i, &c) in xi.as_slice().iter().enumerate() {
+            recon += xi.generator(i) * c;
+        }
+        assert!(
+            (recon - xi.hat()).norm() < TOLERANCE,
+            "sum xi_i G_i != hat(xi): diff = {}",
+            (recon - xi.hat()).norm()
+        );
+    }
+
+    #[test]
+    fn test_sgal3_left_jacobian_matches_finite_differences() {
+        const EPS: f64 = 1e-6;
+        let xi = SGal3Tangent::new(
+            Vector3::new(0.25, -0.4, 0.15),
+            Vector3::new(-0.3, 0.2, 0.5),
+            Vector3::new(0.1, -0.2, 0.15),
+            0.35,
+        );
+        let jl = xi.left_jacobian();
+        let elem_inv = xi.exp(None).inverse(None);
+        let mut jl_fd = Matrix10::zeros();
+        for k in 0..10 {
+            let mut plus = xi.data;
+            let mut minus = xi.data;
+            plus[k] += EPS;
+            minus[k] -= EPS;
+            let lp = SGal3Tangent { data: plus }
+                .exp(None)
+                .compose(&elem_inv, None, None)
+                .log(None);
+            let lm = SGal3Tangent { data: minus }
+                .exp(None)
+                .compose(&elem_inv, None, None)
+                .log(None);
+            jl_fd
+                .column_mut(k)
+                .copy_from(&((lp.data - lm.data) / (2.0 * EPS)));
+        }
+        assert!(
+            (jl - jl_fd).norm() < 1e-6,
+            "left_jacobian FD mismatch: diff = {}",
+            (jl - jl_fd).norm()
+        );
     }
 
     #[test]

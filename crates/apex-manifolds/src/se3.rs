@@ -28,7 +28,7 @@
 //! re-project periodically for long chains.
 
 use crate::ElementResult;
-use crate::util::check_param_block;
+use crate::util::{check_param_block, skew, so3_q_matrix};
 use crate::{
     LieGroup, Tangent,
     so3::{SO3, SO3Tangent},
@@ -46,7 +46,7 @@ use std::{
 ///
 /// Stored as a flat `SVector<f64, 7>` = [tx, ty, tz, qw, qx, qy, qz] for
 /// contiguous memory compatible with zero-copy faer views.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SE3 {
     /// Flat parameter storage: [tx, ty, tz, qw, qx, qy, qz]
     params: SVector<f64, 7>,
@@ -325,7 +325,7 @@ impl LieGroup for SE3 {
             jac_self.fixed_view_mut::<3, 3>(0, 0).copy_from(&rot_mat);
             jac_self
                 .fixed_view_mut::<3, 3>(0, 3)
-                .copy_from(&(-rot_mat * SO3Tangent::new(*vector).hat()));
+                .copy_from(&(-rot_mat * skew(vector)));
         }
 
         if let Some(jac_vector) = jacobian_vector {
@@ -347,7 +347,7 @@ impl LieGroup for SE3 {
             .fixed_view_mut::<3, 3>(3, 3)
             .copy_from(&rotation_matrix);
 
-        let top_right = SO3Tangent::new(translation).hat() * rotation_matrix;
+        let top_right = skew(&translation) * rotation_matrix;
         adjoint_matrix
             .fixed_view_mut::<3, 3>(0, 3)
             .copy_from(&top_right);
@@ -457,7 +457,7 @@ impl LieGroup for SE3 {
 /// Following manif conventions, internally represented as [rho(3), theta(3)] where:
 /// - rho: translational component [rho_x, rho_y, rho_z]
 /// - theta: rotational component [theta_x, theta_y, theta_z]
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SE3Tangent {
     /// Internal data: [rho_x, rho_y, rho_z, theta_x, theta_y, theta_z]
     data: Vector6<f64>,
@@ -522,41 +522,7 @@ impl SE3Tangent {
     ///
     /// where `c = (1 - θ²/2 - cos θ)/θ⁴` and `e = (θ - sin θ - θ³/6)/θ⁵`.
     pub fn q_block_jacobian_matrix(rho: Vector3<f64>, theta: Vector3<f64>) -> Matrix3<f64> {
-        let rho_skew = SO3Tangent::new(rho).hat();
-        let theta_skew = SO3Tangent::new(theta).hat();
-        let theta_squared = theta.norm_squared();
-
-        let a = 0.5;
-        let mut b = 1.0 / 6.0 + 1.0 / 120.0 * theta_squared;
-        let mut c = -1.0 / 24.0 + 1.0 / 720.0 * theta_squared;
-        // d = (1/2)(c - 3e); Taylor series of that combination near θ = 0.
-        let mut d = -1.0 / 120.0 + theta_squared / 2520.0;
-
-        if theta_squared > crate::SMALL_ANGLE_THRESHOLD {
-            let theta_norm = theta_squared.sqrt();
-            let theta_norm_3 = theta_norm * theta_squared;
-            let theta_norm_4 = theta_squared * theta_squared;
-            let theta_norm_5 = theta_norm_3 * theta_squared;
-            let sin_theta = theta_norm.sin();
-            let cos_theta = theta_norm.cos();
-
-            b = (theta_norm - sin_theta) / theta_norm_3;
-            c = (1.0 - theta_squared / 2.0 - cos_theta) / theta_norm_4;
-            let e = (theta_norm - sin_theta - theta_norm_3 / 6.0) / theta_norm_5;
-            d = 0.5 * (c - 3.0 * e);
-        }
-
-        let tr = theta_skew * rho_skew;
-        let rt = rho_skew * theta_skew;
-        let trt = tr * theta_skew;
-        let rt_t2 = rt * theta_skew;
-        // The last term needs both θₓρₓθ²ₓ (= trt·θₓ) and θ²ₓρₓθₓ (= θₓ·trt).
-        let trt2 = trt * theta_skew;
-        let t2rt = theta_skew * trt;
-
-        rho_skew * a + (tr + rt + trt) * b
-            - (rt_t2 - rt_t2.transpose() - trt * 3.0) * c
-            - (trt2 + t2rt) * d
+        so3_q_matrix(&rho, &theta)
     }
 }
 
@@ -724,7 +690,7 @@ impl Tangent<SE3> for SE3Tangent {
         let mut lie_alg = Matrix4::zeros();
 
         // Top-left 3x3: skew-symmetric matrix of rotational part
-        let theta_hat = SO3Tangent::new(self.theta()).hat();
+        let theta_hat = skew(&self.theta());
         lie_alg.view_mut((0, 0), (3, 3)).copy_from(&theta_hat);
 
         // Top-right 3x1: translational part
@@ -830,8 +796,8 @@ impl Tangent<SE3> for SE3Tangent {
     /// and V is the skew-symmetric matrix of the linear part.
     fn small_adj(&self) -> <SE3 as LieGroup>::JacobianMatrix {
         let mut small_adj = Matrix6::zeros();
-        let rho_skew = SO3Tangent::new(self.rho()).hat();
-        let theta_skew = SO3Tangent::new(self.theta()).hat();
+        let rho_skew = skew(&self.rho());
+        let theta_skew = skew(&self.theta());
 
         // Top-left and bottom-right blocks: theta_skew (skew-symmetric of angular part)
         small_adj

@@ -15,8 +15,8 @@ after = ["links"]
 [output.html]
 default-theme = "rust"
 preferred-dark-theme = "ayu"
-git-repository-url = "https://github.com/your-org/apex-solver"
-edit-url-template = "https://github.com/your-org/apex-solver/edit/main/crates/apex-manifolds/doc/cookbook/{path}"
+git-repository-url = "https://github.com/amin-abouee/apex-solver"
+edit-url-template = "https://github.com/amin-abouee/apex-solver/edit/main/crates/apex-manifolds/doc/cookbook/{path}"
 
 [output.html.fold]
 enable = true
