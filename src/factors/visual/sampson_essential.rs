@@ -52,7 +52,9 @@
 //! ∂res     = ∂num/den − num ∂den/den²
 //! ```
 
-use apex_manifolds::LieGroup;
+use std::marker::PhantomData;
+
+use apex_manifolds::capability::{HasRotation, HasTranslation3};
 use apex_manifolds::se3::SE3;
 use faer::prelude::ReborrowMut;
 use nalgebra::{Matrix3, Vector3};
@@ -61,6 +63,8 @@ use crate::core::variable::ManifoldVariable;
 use crate::error::ErrorLogging;
 use crate::factors::common::math::skew;
 use crate::factors::{Factor, FactorError, FactorResult};
+
+const MAX_DOF: usize = 10;
 
 /// A translation norm below this is zero translation; a denominator below
 /// this times `‖t‖` is a pair at the epipole.
@@ -104,22 +108,24 @@ fn terms(e: &Matrix3<f64>, b1: &Vector3<f64>, b2: &Vector3<f64>) -> Terms {
     }
 }
 
-/// Signed Sampson residual per bearing pair, over the relative pose `T_21`.
+/// Signed Sampson residual per bearing pair, over the relative pose `T_21`
+/// (`HasRotation + HasTranslation3`, defaulting to [`SE3`]).
 ///
 /// The bearings are fixed at construction and must be **unit vectors** (the
 /// tangent projections `I − bbᵀ` and the analytic Jacobian assume it, so
 /// [`new`](Self::new) rejects any bearing whose norm is not within `1e-9` of
-/// one); the only variable is the relative `SE3` pose with `b₂ ∝ R·b₁ + t`.
+/// one); the only variable is the relative pose with `b₂ ∝ R·b₁ + t`.
 /// The fields are private so the unit invariant cannot be broken afterwards;
 /// read them through [`bearings_1`](Self::bearings_1) and
 /// [`bearings_2`](Self::bearings_2).
 #[derive(Clone)]
-pub struct SampsonEssentialFactor {
+pub struct SampsonEssentialFactor<G: HasRotation + HasTranslation3 = SE3> {
     bearings_1: Vec<Vector3<f64>>,
     bearings_2: Vec<Vector3<f64>>,
+    group: PhantomData<fn() -> G>,
 }
 
-impl SampsonEssentialFactor {
+impl<G: HasRotation + HasTranslation3> SampsonEssentialFactor<G> {
     /// Create the factor from matched bearing pairs, one residual row each.
     ///
     /// The residual does not depend on the length of `t`, so the Jacobian is
@@ -156,6 +162,7 @@ impl SampsonEssentialFactor {
         Ok(Self {
             bearings_1,
             bearings_2,
+            group: PhantomData,
         })
     }
 
@@ -175,19 +182,21 @@ impl SampsonEssentialFactor {
     }
 }
 
-impl Factor for SampsonEssentialFactor {
+impl<G: HasRotation + HasTranslation3 + Send + Sync + 'static> Factor
+    for SampsonEssentialFactor<G>
+{
     fn linearize(
         &self,
         params: &[&[f64]],
         residual: &mut [f64],
         mut jacobian: Option<faer::mat::MatMut<'_, f64>>,
     ) {
+        const { assert!(G::DOF <= MAX_DOF) };
         debug_assert_eq!(params.len(), 1, "SampsonEssentialFactor expects 1 pose");
-        debug_assert_eq!(params[0].len(), 7, "params[0] must be SE3 (7D)");
 
-        let pose = SE3::from_param_slice(params[0]);
-        let r = pose.rotation_so3().rotation_matrix();
-        let t = pose.translation();
+        let pose = G::from_param_slice(params[0]);
+        let r = pose.rotation_matrix();
+        let t = pose.translation_vec();
         let t_norm = t.norm();
         if t_norm < NEAR_ZERO {
             // Zero translation: `E = 0`, no epipolar geometry. A bounded
@@ -198,8 +207,13 @@ impl Factor for SampsonEssentialFactor {
             }
             return;
         }
+        let mut t_cols = [[0.0; 3]; MAX_DOF];
+        if jacobian.is_some() {
+            pose.write_translation_jacobian(&mut t_cols[..G::DOF]);
+        }
         let e = skew(&t) * r;
         let r_t = r.transpose();
+        let ra = G::ROTATION_AT;
 
         for (i, (b1, b2)) in self.bearings_1.iter().zip(&self.bearings_2).enumerate() {
             let tm = terms(&e, b1, b2);
@@ -210,30 +224,33 @@ impl Factor for SampsonEssentialFactor {
                 continue;
             };
             if at_epipole {
-                for c in 0..6 {
+                for c in 0..G::DOF {
                     *jac.rb_mut().get_mut(i, c) = 0.0;
                 }
                 continue;
             }
 
             let q1 = r * b1;
-            let d_gb_rho = -skew(&q1) * r;
+            let d_gb_t = -skew(&q1);
             let d_gb_theta = -e * skew(b1);
-            let d_ga_rho = r_t * skew(b2) * r;
+            let d_ga_t = r_t * skew(b2);
             let d_ga_theta = skew(&tm.g_a);
 
             let inv_den = 1.0 / tm.denom;
             let scale = tm.num * inv_den * inv_den;
-            let d_num_rho = b2.transpose() * d_gb_rho;
+            let d_num_t = b2.transpose() * d_gb_t;
             let d_num_theta = b2.transpose() * d_gb_theta;
-            let d_den_rho = (tm.g1.transpose() * d_ga_rho + tm.g2.transpose() * d_gb_rho) * inv_den;
+            let d_den_t = (tm.g1.transpose() * d_ga_t + tm.g2.transpose() * d_gb_t) * inv_den;
             let d_den_theta =
                 (tm.g1.transpose() * d_ga_theta + tm.g2.transpose() * d_gb_theta) * inv_den;
-            let row_rho = d_num_rho * inv_den - d_den_rho * scale;
+            let row_t = d_num_t * inv_den - d_den_t * scale;
             let row_theta = d_num_theta * inv_den - d_den_theta * scale;
-            for c in 0..3 {
-                *jac.rb_mut().get_mut(i, c) = row_rho[(0, c)];
-                *jac.rb_mut().get_mut(i, 3 + c) = row_theta[(0, c)];
+            for (c, axis) in t_cols[..G::DOF].iter().enumerate() {
+                *jac.rb_mut().get_mut(i, c) =
+                    row_t[(0, 0)] * axis[0] + row_t[(0, 1)] * axis[1] + row_t[(0, 2)] * axis[2];
+            }
+            for k in 0..3 {
+                *jac.rb_mut().get_mut(i, ra + k) += row_theta[(0, k)];
             }
         }
     }
@@ -243,13 +260,13 @@ impl Factor for SampsonEssentialFactor {
     }
 
     fn jacobian_shape(&self) -> (usize, usize) {
-        (self.bearings_1.len(), 6)
+        (self.bearings_1.len(), G::DOF)
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
         crate::factors::common::validate::expect_manifolds(
             variables,
-            &[SE3::NAME],
+            &[G::NAME],
             "SampsonEssentialFactor",
         )
     }
@@ -259,6 +276,7 @@ impl Factor for SampsonEssentialFactor {
 mod tests {
     use super::*;
     use crate::factors::common::conformance::{Block, finite_diff_jacobian_parity};
+    use apex_manifolds::LieGroup;
     use nalgebra::UnitQuaternion;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -295,7 +313,7 @@ mod tests {
     fn zero_on_the_epipolar_constraint() -> TestResult {
         let truth = pose(Vector3::new(0.5, 0.1, -0.2), (0.05, -0.1, 0.08));
         let (b1, b2) = exact_pairs(&truth);
-        let factor = SampsonEssentialFactor::new(b1, b2)?;
+        let factor = SampsonEssentialFactor::<SE3>::new(b1, b2)?;
         for r in residuals(&factor, &truth) {
             assert!(r.abs() < 1e-12, "residual {r:e}");
         }
@@ -311,7 +329,7 @@ mod tests {
         // An imperfect pose, so the residual is non-trivial.
         let probe = pose(Vector3::new(0.4, 0.2, -0.2), (0.07, -0.1, 0.08));
         let probe_scaled = pose(Vector3::new(2.0, 1.0, -1.0), (0.07, -0.1, 0.08));
-        let f = SampsonEssentialFactor::new(b1.clone(), b2.clone())?;
+        let f = SampsonEssentialFactor::<SE3>::new(b1.clone(), b2.clone())?;
         let a = residuals(&f, &probe);
         let b = residuals(&f, &probe_scaled);
         for (x, y) in a.iter().zip(&b) {
@@ -327,7 +345,7 @@ mod tests {
         let still = pose(Vector3::zeros(), (0.1, 0.2, 0.3));
         let b = Vector3::new(0.1, 0.2, 1.0).normalize();
         let c = Vector3::new(-0.3, 0.1, 1.0).normalize();
-        let factor = SampsonEssentialFactor::new(vec![b, c], vec![b, b])?;
+        let factor = SampsonEssentialFactor::<SE3>::new(vec![b, c], vec![b, b])?;
         let (residual, jacobian) =
             crate::factors::common::conformance::evaluate(&factor, &[still.as_param_slice()]);
         assert_eq!(residual, vec![DEGENERATE_RESIDUAL; 2]);
@@ -343,7 +361,7 @@ mod tests {
         let r = relative.rotation_so3().rotation_matrix();
         let b1 = (r.transpose() * t).normalize();
         let b2 = t.normalize();
-        let factor = SampsonEssentialFactor::new(vec![b1], vec![b2])?;
+        let factor = SampsonEssentialFactor::<SE3>::new(vec![b1], vec![b2])?;
         let (residual, jacobian) =
             crate::factors::common::conformance::evaluate(&factor, &[relative.as_param_slice()]);
         assert!(residual[0].abs() < 1e-12, "residual {:e}", residual[0]);
@@ -362,7 +380,7 @@ mod tests {
         // Off the epipole by about 0.05 rad in view 1 and 0.06 rad in view 2.
         let b1 = (r.transpose() * t.normalize() + Vector3::new(0.05, 0.0, 0.0)).normalize();
         let b2 = (t.normalize() + Vector3::new(0.0, 0.06, 0.0)).normalize();
-        let factor = SampsonEssentialFactor::new(vec![b1], vec![b2])?;
+        let factor = SampsonEssentialFactor::<SE3>::new(vec![b1], vec![b2])?;
         let tm = terms(&(skew(&t) * r), &b1, &b2);
         assert!(tm.denom < 0.1 * t.norm(), "probe must be near the epipole");
         finite_diff_jacobian_parity(&factor, &[Block::lie::<SE3>(&relative)], 1e-5)?;
@@ -370,7 +388,7 @@ mod tests {
         // A 1 mm baseline: well above the zero-translation threshold.
         let short = pose(Vector3::new(6e-4, -2e-4, 8e-4), (0.1, -0.2, 0.05));
         let (b1, b2) = exact_pairs(&pose(Vector3::new(0.5, 0.1, -0.2), (0.05, -0.1, 0.08)));
-        let factor = SampsonEssentialFactor::new(b1, b2)?;
+        let factor = SampsonEssentialFactor::<SE3>::new(b1, b2)?;
         // The ρ columns scale as 1/‖t‖; compare relative to that.
         let worst = crate::factors::common::conformance::max_jacobian_error(
             &factor,
@@ -389,18 +407,18 @@ mod tests {
             Vector3::new(f64::NAN, 0.0, 1.0),
             Vector3::new(f64::INFINITY, 0.0, 0.0),
         ] {
-            assert!(SampsonEssentialFactor::new(vec![bad], vec![unit]).is_err());
-            assert!(SampsonEssentialFactor::new(vec![unit], vec![bad]).is_err());
+            assert!(SampsonEssentialFactor::<SE3>::new(vec![bad], vec![unit]).is_err());
+            assert!(SampsonEssentialFactor::<SE3>::new(vec![unit], vec![bad]).is_err());
         }
         // A rounding-level deviation is fine.
         let almost = Vector3::new(0.0, 0.0, 1.0 + 1e-12);
-        assert!(SampsonEssentialFactor::new(vec![almost], vec![unit]).is_ok());
+        assert!(SampsonEssentialFactor::<SE3>::new(vec![almost], vec![unit]).is_ok());
     }
 
     #[test]
     fn getters_expose_the_bearings() -> TestResult {
         let (a, b) = (Vector3::x(), Vector3::y());
-        let factor = SampsonEssentialFactor::new(vec![a], vec![b])?;
+        let factor = SampsonEssentialFactor::<SE3>::new(vec![a], vec![b])?;
         assert_eq!(factor.bearings_1(), &[a]);
         assert_eq!(factor.bearings_2(), &[b]);
         Ok(())
@@ -408,10 +426,13 @@ mod tests {
 
     #[test]
     fn constructor_rejects_empty_and_mismatched_lists() {
-        assert!(SampsonEssentialFactor::new(vec![], vec![]).is_err());
+        assert!(SampsonEssentialFactor::<SE3>::new(vec![], vec![]).is_err());
         assert!(
-            SampsonEssentialFactor::new(vec![Vector3::z()], vec![Vector3::z(), Vector3::x()])
-                .is_err()
+            SampsonEssentialFactor::<SE3>::new(
+                vec![Vector3::z()],
+                vec![Vector3::z(), Vector3::x()]
+            )
+            .is_err()
         );
     }
 
@@ -419,7 +440,7 @@ mod tests {
     fn analytic_jacobian_matches_finite_differences() -> TestResult {
         let truth = pose(Vector3::new(0.5, 0.1, -0.2), (0.05, -0.1, 0.08));
         let (b1, b2) = exact_pairs(&truth);
-        let factor = SampsonEssentialFactor::new(b1, b2)?;
+        let factor = SampsonEssentialFactor::<SE3>::new(b1, b2)?;
         for probe in [
             truth.clone(),
             pose(Vector3::new(0.4, 0.3, 0.2), (0.2, 0.1, -0.15)),

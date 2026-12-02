@@ -12,10 +12,12 @@
 //!   `Log(R_Eᵀ R)` plus translation-direction rows `t/‖t‖ − u_E`
 //!   (effectively rank-5: the direction difference is rank-2).
 
-use apex_manifolds::LieGroup;
-use apex_manifolds::Tangent;
+use std::marker::PhantomData;
+
+use apex_manifolds::capability::{HasRotation, HasTranslation3};
 use apex_manifolds::se3::SE3;
 use apex_manifolds::so3::{SO3, SO3Tangent};
+use apex_manifolds::{LieGroup, Tangent};
 use faer::prelude::ReborrowMut;
 use nalgebra::{Matrix3, Vector3};
 
@@ -25,20 +27,24 @@ use crate::factors::common::math::skew;
 use crate::factors::common::validate::expect_manifolds;
 use crate::factors::{Factor, FactorError, FactorResult};
 
-/// Scalar epipolar residual per 2D–2D point pair, over the relative pose.
+const MAX_DOF: usize = 10;
+
+/// Scalar epipolar residual per 2D–2D point pair, over the relative pose
+/// (`HasRotation + HasTranslation3`, defaulting to [`SE3`]).
 ///
 /// The point pairs are **normalized** camera coordinates (from
 /// `CameraModel::unproject`), fixed at construction; the only variable is
 /// the relative pose `T_21` with `p₂ = R·p₁ + t`.
 #[derive(Clone)]
-pub struct EssentialMatrixFactor {
+pub struct EssentialMatrixFactor<G: HasRotation + HasTranslation3 = SE3> {
     /// Normalized coordinates of points in camera 1.
     pub points_1: Vec<Vector3<f64>>,
     /// Normalized coordinates of the matched points in camera 2.
     pub points_2: Vec<Vector3<f64>>,
+    group: PhantomData<fn() -> G>,
 }
 
-impl EssentialMatrixFactor {
+impl<G: HasRotation + HasTranslation3> EssentialMatrixFactor<G> {
     /// Create the factor from matched normalized point pairs.
     ///
     /// Returns an error when the pair lists disagree or are empty.
@@ -54,7 +60,11 @@ impl EssentialMatrixFactor {
             }
             .log());
         }
-        Ok(Self { points_1, points_2 })
+        Ok(Self {
+            points_1,
+            points_2,
+            group: PhantomData,
+        })
     }
 
     /// Number of point pairs.
@@ -63,24 +73,29 @@ impl EssentialMatrixFactor {
     }
 }
 
-impl Factor for EssentialMatrixFactor {
+impl<G: HasRotation + HasTranslation3 + Send + Sync + 'static> Factor for EssentialMatrixFactor<G> {
     fn linearize(
         &self,
         params: &[&[f64]],
         residual: &mut [f64],
         mut jacobian: Option<faer::mat::MatMut<'_, f64>>,
     ) {
+        const { assert!(G::DOF <= MAX_DOF) };
         debug_assert_eq!(
             params.len(),
             1,
             "EssentialMatrixFactor expects 1 pose block"
         );
-        debug_assert_eq!(params[0].len(), 7, "params[0] must be SE3 (7D)");
 
-        let pose = SE3::from_param_slice(params[0]);
-        let rotation = pose.rotation_so3().rotation_matrix();
-        let translation = pose.translation();
+        let pose = G::from_param_slice(params[0]);
+        let rotation = pose.rotation_matrix();
+        let translation = pose.translation_vec();
         let t_norm = translation.norm();
+
+        let mut t_cols = [[0.0; 3]; MAX_DOF];
+        if jacobian.is_some() && t_norm >= f64::EPSILON {
+            pose.write_translation_jacobian(&mut t_cols[..G::DOF]);
+        }
 
         for (i, (p1, p2)) in self.points_1.iter().zip(&self.points_2).enumerate() {
             if t_norm < f64::EPSILON {
@@ -89,7 +104,7 @@ impl Factor for EssentialMatrixFactor {
                 // becoming a free cost reduction.
                 residual[i] = 1.0;
                 if let Some(jac) = jacobian.as_mut() {
-                    for c in 0..6 {
+                    for c in 0..G::DOF {
                         *jac.rb_mut().get_mut(i, c) = 0.0;
                     }
                 }
@@ -105,17 +120,20 @@ impl Factor for EssentialMatrixFactor {
                 continue;
             };
 
-            // ∂r/∂δρ: ((I − uuᵀ)(m×p2))ᵀ R / ‖t‖
+            // ∂r/∂t = ((I − uuᵀ)(m × p2)) / ‖t‖, then compose with ∂t/∂δ.
             let cross_mp2 = m.cross(p2);
-            let proj = cross_mp2 - u * cross_mp2.dot(&u);
-            let d_rho = (proj.transpose() * rotation) / t_norm;
+            let proj = (cross_mp2 - u * cross_mp2.dot(&u)) / t_norm;
 
-            // ∂r/∂δθ: −(p2ᵀ[u]×R)·p̂₁
+            // ∂r/∂δθ = −(p2ᵀ[u]×R)·p̂₁
             let d_theta = -(e_row * skew(p1));
 
-            for c in 0..3 {
-                *jac.rb_mut().get_mut(i, c) = d_rho[(0, c)];
-                *jac.rb_mut().get_mut(i, 3 + c) = d_theta[(0, c)];
+            for (c, axis) in t_cols[..G::DOF].iter().enumerate() {
+                *jac.rb_mut().get_mut(i, c) =
+                    proj.x * axis[0] + proj.y * axis[1] + proj.z * axis[2];
+            }
+            let ra = G::ROTATION_AT;
+            for k in 0..3 {
+                *jac.rb_mut().get_mut(i, ra + k) += d_theta[(0, k)];
             }
         }
     }
@@ -125,27 +143,29 @@ impl Factor for EssentialMatrixFactor {
     }
 
     fn jacobian_shape(&self) -> (usize, usize) {
-        (self.points_1.len(), 6)
+        (self.points_1.len(), G::DOF)
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
-        expect_manifolds(variables, &["SE3"], "EssentialMatrixFactor")
+        expect_manifolds(variables, &[G::NAME], "EssentialMatrixFactor")
     }
 }
 
-/// Measured-essential-matrix constraint on a relative pose.
+/// Measured-essential-matrix constraint on a relative pose
+/// (`HasRotation + HasTranslation3`, defaulting to [`SE3`]).
 ///
 /// Residual (6D): `[Log(R_Eᵀ·R); t/‖t‖ − u_E]` — zero when the pose realizes
 /// the measured essential matrix up to translation scale.
 #[derive(Clone)]
-pub struct EssentialMatrixConstraint {
+pub struct EssentialMatrixConstraint<G: HasRotation + HasTranslation3 = SE3> {
     /// Measured rotation between the frames.
     pub rotation_e: SO3,
-    /// Measured unit translation direction (world→? convention of T_21).
+    /// Measured unit translation direction.
     pub direction_e: Vector3<f64>,
+    group: PhantomData<fn() -> G>,
 }
 
-impl EssentialMatrixConstraint {
+impl<G: HasRotation + HasTranslation3> EssentialMatrixConstraint<G> {
     /// Create the constraint from a measured rotation and translation
     /// direction. The direction is normalized; a near-zero direction is
     /// rejected.
@@ -161,27 +181,30 @@ impl EssentialMatrixConstraint {
         Ok(Self {
             rotation_e,
             direction_e: direction_e / norm,
+            group: PhantomData,
         })
     }
 }
 
-impl Factor for EssentialMatrixConstraint {
+impl<G: HasRotation + HasTranslation3 + Send + Sync + 'static> Factor
+    for EssentialMatrixConstraint<G>
+{
     fn linearize(
         &self,
         params: &[&[f64]],
         residual: &mut [f64],
         jacobian: Option<faer::mat::MatMut<'_, f64>>,
     ) {
+        const { assert!(G::DOF <= MAX_DOF) };
         debug_assert_eq!(
             params.len(),
             1,
             "EssentialMatrixConstraint expects 1 pose block"
         );
-        debug_assert_eq!(params[0].len(), 7, "params[0] must be SE3 (7D)");
 
-        let pose = SE3::from_param_slice(params[0]);
+        let pose = G::from_param_slice(params[0]);
         let rotation = pose.rotation_so3();
-        let translation = pose.translation();
+        let translation = pose.translation_vec();
         let t_norm = translation.norm();
 
         // Rotation rows: Log(R_Eᵀ R)
@@ -207,24 +230,25 @@ impl Factor for EssentialMatrixConstraint {
         let Some(mut jac) = jacobian else { return };
         jac.rb_mut().fill(0.0);
 
-        // ∂Log(R_Eᵀ R exp(δθ))/∂δθ = Jr⁻¹(θ); translation perturbation does
-        // not affect the rotation.
+        // ∂Log(R_Eᵀ R exp(δθ))/∂δθ = Jr⁻¹(θ)
         let jr_inv = SO3Tangent::new(theta.coeffs()).right_jacobian_inv();
+        let ra = G::ROTATION_AT;
         for r in 0..3 {
             for c in 0..3 {
-                *jac.rb_mut().get_mut(r, 3 + c) = jr_inv[(r, c)];
+                *jac.rb_mut().get_mut(r, ra + c) = jr_inv[(r, c)];
             }
         }
 
-        // ∂(t/‖t‖)/∂δρ = (I − uuᵀ)·R/‖t‖; rotation does not affect t.
+        // ∂(t/‖t‖)/∂t = (I − uuᵀ)/‖t‖, composed with ∂t/∂δ.
         if t_norm > f64::EPSILON {
             let u = translation / t_norm;
-            let rotation_m = pose.rotation_so3().rotation_matrix();
-            let proj_u = Matrix3::identity() - u * u.transpose();
-            let d_dir = (proj_u * rotation_m) / t_norm;
-            for r in 0..3 {
-                for c in 0..3 {
-                    *jac.rb_mut().get_mut(3 + r, c) = d_dir[(r, c)];
+            let proj_over_norm = (Matrix3::identity() - u * u.transpose()) / t_norm;
+            let mut t_cols = [[0.0; 3]; MAX_DOF];
+            pose.write_translation_jacobian(&mut t_cols[..G::DOF]);
+            for (c, axis) in t_cols[..G::DOF].iter().enumerate() {
+                let d_dir = proj_over_norm * Vector3::new(axis[0], axis[1], axis[2]);
+                for r in 0..3 {
+                    *jac.rb_mut().get_mut(3 + r, c) = d_dir[r];
                 }
             }
         }
@@ -235,18 +259,18 @@ impl Factor for EssentialMatrixConstraint {
     }
 
     fn jacobian_shape(&self) -> (usize, usize) {
-        (6, 6)
+        (6, G::DOF)
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
-        expect_manifolds(variables, &["SE3"], "EssentialMatrixConstraint")
+        expect_manifolds(variables, &[G::NAME], "EssentialMatrixConstraint")
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use apex_manifolds::Tangent;
+    use apex_manifolds::LieGroup;
     use apex_manifolds::se3::SE3Tangent;
 
     type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
@@ -276,7 +300,7 @@ mod tests {
     #[test]
     fn zero_residual_at_truth_pose() -> TestResult<()> {
         let (p1s, p2s, pose) = sample_points();
-        let factor = EssentialMatrixFactor::new(p1s, p2s)?;
+        let factor = EssentialMatrixFactor::<SE3>::new(p1s, p2s)?;
         let mut residual = vec![0.0; factor.residual_dim()];
         factor.linearize(&[pose.as_param_slice()], &mut residual, None);
         for (i, r) in residual.iter().enumerate() {
@@ -289,7 +313,7 @@ mod tests {
     fn scale_invariance() -> TestResult<()> {
         // Doubling the translation must not change the residual.
         let (p1s, p2s, pose) = sample_points();
-        let factor = EssentialMatrixFactor::new(p1s, p2s)?;
+        let factor = EssentialMatrixFactor::<SE3>::new(p1s, p2s)?;
         let t = pose.translation();
         let scaled = SE3::new(t * 2.0, pose.rotation_quaternion());
         let mut r1 = vec![0.0; factor.residual_dim()];
@@ -310,7 +334,7 @@ mod tests {
     #[test]
     fn finite_difference_jacobians() -> TestResult<()> {
         let (p1s, p2s, pose) = sample_points();
-        let factor = EssentialMatrixFactor::new(p1s, p2s)?;
+        let factor = EssentialMatrixFactor::<SE3>::new(p1s, p2s)?;
         let pose_vec: Vec<f64> = pose.as_param_slice().to_vec();
 
         let (rows, cols) = factor.jacobian_shape();
@@ -347,7 +371,7 @@ mod tests {
         let pose = truth_pose();
         let r_e = pose.rotation_so3();
         let u_e = pose.translation().normalize();
-        let constraint = EssentialMatrixConstraint::new(r_e, u_e)?;
+        let constraint = EssentialMatrixConstraint::<SE3>::new(r_e, u_e)?;
 
         let mut residual = vec![0.0; 6];
         constraint.linearize(&[pose.as_param_slice()], &mut residual, None);
@@ -362,7 +386,7 @@ mod tests {
         let pose = truth_pose();
         let r_e = pose.rotation_so3();
         let u_e = pose.translation().normalize();
-        let constraint = EssentialMatrixConstraint::new(r_e, u_e)?;
+        let constraint = EssentialMatrixConstraint::<SE3>::new(r_e, u_e)?;
         let pose_vec: Vec<f64> = pose.as_param_slice().to_vec();
 
         let mut r0 = vec![0.0; 6];
@@ -395,18 +419,18 @@ mod tests {
 
     #[test]
     fn rejects_bad_construction() -> TestResult<()> {
-        assert!(EssentialMatrixFactor::new(vec![], vec![]).is_err());
-        assert!(EssentialMatrixFactor::new(vec![Vector3::zeros()], vec![]).is_err());
-        assert!(EssentialMatrixConstraint::new(SO3::identity(), Vector3::zeros()).is_err());
+        assert!(EssentialMatrixFactor::<SE3>::new(vec![], vec![]).is_err());
+        assert!(EssentialMatrixFactor::<SE3>::new(vec![Vector3::zeros()], vec![]).is_err());
+        assert!(EssentialMatrixConstraint::<SE3>::new(SO3::identity(), Vector3::zeros()).is_err());
 
-        let factor = EssentialMatrixFactor::new(vec![Vector3::z()], vec![Vector3::z()])?;
+        let factor = EssentialMatrixFactor::<SE3>::new(vec![Vector3::z()], vec![Vector3::z()])?;
         let mut r = [0.0; 1];
         let mut j_buf = [999.0; 6];
         let j = faer::mat::MatMut::from_column_major_slice_mut(&mut j_buf, 1, 6);
         factor.linearize(&[SE3::identity().as_param_slice()], &mut r, Some(j));
         assert!(j_buf.iter().all(|v| *v == 0.0));
 
-        let constraint = EssentialMatrixConstraint::new(SO3::identity(), Vector3::z())?;
+        let constraint = EssentialMatrixConstraint::<SE3>::new(SO3::identity(), Vector3::z())?;
         let mut rc = [0.0; 6];
         let mut jc_buf = [999.0; 36];
         let jc = faer::mat::MatMut::from_column_major_slice_mut(&mut jc_buf, 6, 6);

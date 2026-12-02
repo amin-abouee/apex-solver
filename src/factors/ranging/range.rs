@@ -7,7 +7,8 @@
 
 use std::marker::PhantomData;
 
-use apex_manifolds::capability::ActsOnPoints3;
+use apex_manifolds::capability::{ActsOnPoints3, HasTranslation3};
+use apex_manifolds::se3::SE3;
 use faer::prelude::ReborrowMut;
 use nalgebra::{Matrix3, Vector3};
 
@@ -18,18 +19,20 @@ use crate::factors::common::group_point::{
 };
 use crate::factors::{Factor, FactorError, FactorResult};
 
+const MAX_DOF: usize = 10;
+
 /// 1D range constraint between the origins (translations) of two states.
 ///
-/// Residual: `‖p_i − p_j‖ − d_measured`. Jacobians act on the origin's
-/// derivative in each state's tangent (rotation does not move the origin).
+/// Residual: `‖p_i − p_j‖ − d_measured`. Works on any [`HasTranslation3`]
+/// group (`SE3`, `SE23`, `Sim3`, `SGal3`), defaulting to [`SE3`].
 #[derive(Clone)]
-pub struct PosePoseRangeFactor<G: ActsOnPoints3> {
+pub struct PosePoseRangeFactor<G: HasTranslation3 = SE3> {
     /// Measured distance between the two frame origins [m].
     pub measured_range: f64,
     group: PhantomData<fn() -> G>,
 }
 
-impl<G: ActsOnPoints3> PosePoseRangeFactor<G> {
+impl<G: HasTranslation3> PosePoseRangeFactor<G> {
     /// Create the factor from the measured range.
     #[must_use]
     pub fn new(measured_range: f64) -> Self {
@@ -40,17 +43,17 @@ impl<G: ActsOnPoints3> PosePoseRangeFactor<G> {
     }
 }
 
-impl<G: ActsOnPoints3 + Send + Sync + 'static> Factor for PosePoseRangeFactor<G> {
+impl<G: HasTranslation3 + Send + Sync + 'static> Factor for PosePoseRangeFactor<G> {
     fn linearize(
         &self,
         params: &[&[f64]],
         residual: &mut [f64],
         jacobian: Option<faer::mat::MatMut<'_, f64>>,
     ) {
-        let origin = Vector3::zeros();
-        let ti = act_point(&G::from_param_slice(params[0]), &origin);
-        let tj = act_point(&G::from_param_slice(params[1]), &origin);
-        let delta = ti.world - tj.world;
+        const { assert!(G::DOF <= MAX_DOF) };
+        let ti = G::from_param_slice(params[0]);
+        let tj = G::from_param_slice(params[1]);
+        let delta = ti.translation_vec() - tj.translation_vec();
         let dist = delta.norm();
 
         if dist < 1e-12 {
@@ -61,16 +64,24 @@ impl<G: ActsOnPoints3 + Send + Sync + 'static> Factor for PosePoseRangeFactor<G>
 
         let Some(mut jac) = jacobian else { return };
 
-        // ∂dist/∂p_i = (p_i−p_j)ᵀ/d, carried through each state's origin chain.
+        // ∂dist/∂p_i = (p_i−p_j)ᵀ/d, carried through each state's translation Jacobian.
         if dist < 1e-12 {
             for c in 0..2 * G::DOF {
                 *jac.rb_mut().get_mut(0, c) = 0.0;
             }
             return;
         }
+        let mut cols_i = [[0.0; 3]; MAX_DOF];
+        let mut cols_j = [[0.0; 3]; MAX_DOF];
+        ti.write_translation_jacobian(&mut cols_i[..G::DOF]);
+        tj.write_translation_jacobian(&mut cols_j[..G::DOF]);
         for col in 0..G::DOF {
-            *jac.rb_mut().get_mut(0, col) = delta.dot(&ti.d_state.column(col)) / dist;
-            *jac.rb_mut().get_mut(0, G::DOF + col) = -delta.dot(&tj.d_state.column(col)) / dist;
+            let ci = cols_i[col];
+            let cj = cols_j[col];
+            *jac.rb_mut().get_mut(0, col) =
+                (delta.x * ci[0] + delta.y * ci[1] + delta.z * ci[2]) / dist;
+            *jac.rb_mut().get_mut(0, G::DOF + col) =
+                -(delta.x * cj[0] + delta.y * cj[1] + delta.z * cj[2]) / dist;
         }
     }
 
@@ -89,13 +100,13 @@ impl<G: ActsOnPoints3 + Send + Sync + 'static> Factor for PosePoseRangeFactor<G>
 
 /// 1D range constraint between a state origin and a 3D point.
 #[derive(Clone)]
-pub struct PosePointRangeFactor<G: ActsOnPoints3> {
+pub struct PosePointRangeFactor<G: HasTranslation3 = SE3> {
     /// Measured distance between the state origin and the point [m].
     pub measured_range: f64,
     group: PhantomData<fn() -> G>,
 }
 
-impl<G: ActsOnPoints3> PosePointRangeFactor<G> {
+impl<G: HasTranslation3> PosePointRangeFactor<G> {
     /// Create the factor from the measured range.
     #[must_use]
     pub fn new(measured_range: f64) -> Self {
@@ -106,16 +117,17 @@ impl<G: ActsOnPoints3> PosePointRangeFactor<G> {
     }
 }
 
-impl<G: ActsOnPoints3 + Send + Sync + 'static> Factor for PosePointRangeFactor<G> {
+impl<G: HasTranslation3 + Send + Sync + 'static> Factor for PosePointRangeFactor<G> {
     fn linearize(
         &self,
         params: &[&[f64]],
         residual: &mut [f64],
         jacobian: Option<faer::mat::MatMut<'_, f64>>,
     ) {
-        let origin = act_point(&G::from_param_slice(params[0]), &Vector3::zeros());
+        const { assert!(G::DOF <= MAX_DOF) };
+        let state = G::from_param_slice(params[0]);
         let point = Vector3::new(params[1][0], params[1][1], params[1][2]);
-        let delta = origin.world - point;
+        let delta = state.translation_vec() - point;
         let dist = delta.norm();
 
         if dist < 1e-12 {
@@ -131,8 +143,11 @@ impl<G: ActsOnPoints3 + Send + Sync + 'static> Factor for PosePointRangeFactor<G
             }
             return;
         }
-        for col in 0..G::DOF {
-            *jac.rb_mut().get_mut(0, col) = delta.dot(&origin.d_state.column(col)) / dist;
+        let mut cols = [[0.0; 3]; MAX_DOF];
+        state.write_translation_jacobian(&mut cols[..G::DOF]);
+        for (col, axis) in cols[..G::DOF].iter().enumerate() {
+            *jac.rb_mut().get_mut(0, col) =
+                (delta.x * axis[0] + delta.y * axis[1] + delta.z * axis[2]) / dist;
         }
         for col in 0..3 {
             *jac.rb_mut().get_mut(0, G::DOF + col) = -delta[col] / dist;

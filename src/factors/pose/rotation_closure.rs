@@ -12,10 +12,12 @@
 //! frame, `b_g` (`ℝ³`) is constant gyroscope bias, and `t_d` (`ℝ¹`) is the
 //! clock offset (`t_gyro = t_sensor + t_d`).
 
+use std::marker::PhantomData;
 use std::sync::Arc;
 
+use apex_manifolds::Tangent;
+use apex_manifolds::capability::HasRotation;
 use apex_manifolds::so3::{SO3, SO3Tangent};
-use apex_manifolds::{LieGroup, Tangent};
 use faer::prelude::ReborrowMut;
 use nalgebra::{Matrix3, UnitQuaternion, Vector3};
 
@@ -27,9 +29,7 @@ use crate::factors::common::validate::{
 use crate::factors::imu::gyro_series::GyroSeries;
 use crate::factors::{Factor, FactorError, FactorResult};
 
-const PARAMS: usize = 7;
-
-/// Whitened 3D rotation-closure factor over `[R_sg (SO3), b_g (R³), t_d (R¹)]`.
+/// Whitened 3D rotation-closure factor over `[R_sg (HasRotation, default SO3), b_g (R³), t_d (R¹)]`.
 ///
 /// An interval that falls outside the gyroscope recording or crosses a gap at
 /// the current `t_d` evaluates to zero residual and zero Jacobian so it drops
@@ -37,15 +37,16 @@ const PARAMS: usize = 7;
 ///
 /// Zero heap allocations per [`Factor::linearize`].
 #[derive(Clone)]
-pub struct RotationClosureFactor {
+pub struct RotationClosureFactor<G: HasRotation = SO3> {
     gyro: Arc<GyroSeries>,
     t0_s: f64,
     t1_s: f64,
     measured_inverse: UnitQuaternion<f64>,
     weight: f64,
+    group: PhantomData<fn() -> G>,
 }
 
-impl RotationClosureFactor {
+impl<G: HasRotation> RotationClosureFactor<G> {
     /// Construct a rotation closure factor over `[t0_s, t1_s]` comparing `gyro`
     /// against `measured_rotation`, whitened by `sigma_rot_rad`.
     ///
@@ -82,29 +83,26 @@ impl RotationClosureFactor {
             t1_s,
             measured_inverse: measured_rotation.inverse(),
             weight: 1.0 / sigma_rot_rad,
+            group: PhantomData,
         })
     }
 }
 
-impl Factor for RotationClosureFactor {
+impl<G: HasRotation + Send + Sync + 'static> Factor for RotationClosureFactor<G> {
     fn linearize(
         &self,
         params: &[&[f64]],
         residual: &mut [f64],
         jacobian: Option<faer::mat::MatMut<'_, f64>>,
     ) {
-        let r_sg = SO3::from_param_slice(params[0]).quaternion();
+        let r_sg = G::from_param_slice(params[0]).rotation_so3().quaternion();
         let bias = Vector3::new(params[1][0], params[1][1], params[1][2]);
         let t_d = params[2][0];
 
         let Some(delta) = self.gyro.delta(self.t0_s + t_d, self.t1_s + t_d) else {
             residual.iter_mut().for_each(|r| *r = 0.0);
             if let Some(mut jac) = jacobian {
-                for row in 0..3 {
-                    for col in 0..PARAMS {
-                        *jac.rb_mut().get_mut(row, col) = 0.0;
-                    }
-                }
+                jac.rb_mut().fill(0.0);
             }
             return;
         };
@@ -117,6 +115,7 @@ impl Factor for RotationClosureFactor {
         }
 
         if let Some(mut jac) = jacobian {
+            jac.rb_mut().fill(0.0);
             let rotation = r_sg.to_rotation_matrix().into_inner();
             let g = increment.to_rotation_matrix().into_inner();
             let jr_inv = SO3Tangent::new(res_vec).right_jacobian_inv();
@@ -130,10 +129,11 @@ impl Factor for RotationClosureFactor {
             let d_td = base * (w1 - g.transpose() * w0);
             for row in 0..3 {
                 for col in 0..3 {
-                    *jac.rb_mut().get_mut(row, col) = d_theta[(row, col)] * self.weight;
-                    *jac.rb_mut().get_mut(row, 3 + col) = d_bias[(row, col)] * self.weight;
+                    *jac.rb_mut().get_mut(row, G::ROTATION_AT + col) =
+                        d_theta[(row, col)] * self.weight;
+                    *jac.rb_mut().get_mut(row, G::DOF + col) = d_bias[(row, col)] * self.weight;
                 }
-                *jac.rb_mut().get_mut(row, 6) = d_td[row] * self.weight;
+                *jac.rb_mut().get_mut(row, G::DOF + 3) = d_td[row] * self.weight;
             }
         }
     }
@@ -143,7 +143,7 @@ impl Factor for RotationClosureFactor {
     }
 
     fn jacobian_shape(&self) -> (usize, usize) {
-        (3, PARAMS)
+        (3, G::DOF + 4)
     }
 
     fn whitens_internally(&self) -> bool {
@@ -152,8 +152,10 @@ impl Factor for RotationClosureFactor {
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
         expect_count(variables, 3, "RotationClosureFactor")?;
-        expect_manifold(variables[0], 0, "SO3", "RotationClosureFactor")?;
+        expect_manifold(variables[0], 0, G::NAME, "RotationClosureFactor")?;
+        expect_manifold(variables[1], 1, "Rn", "RotationClosureFactor")?;
         expect_size(variables[1], 1, 3, "RotationClosureFactor")?;
+        expect_manifold(variables[2], 2, "Rn", "RotationClosureFactor")?;
         expect_size(variables[2], 2, 1, "RotationClosureFactor")?;
         Ok(())
     }
@@ -164,6 +166,7 @@ mod tests {
     use super::*;
     use crate::core::variable::Variable;
     use crate::factors::imu::gyro_series::GyroOptions;
+    use apex_manifolds::LieGroup;
     use apex_manifolds::rn::Rn;
     use nalgebra::{DVector, SMatrix};
 
@@ -203,7 +206,7 @@ mod tests {
             .ok_or("delta inside range")?;
         let measured = r_truth * delta.rotation * r_truth.inverse();
 
-        let factor = RotationClosureFactor::new(gyro, t0, t1, measured, 0.002)?;
+        let factor = RotationClosureFactor::<SO3>::new(gyro, t0, t1, measured, 0.002)?;
         let r_sg = r_truth * UnitQuaternion::from_scaled_axis(Vector3::new(0.02, 0.01, -0.03));
         let bias = Vector3::new(0.02, 0.01, -0.01);
         let t_d = 0.011;
@@ -259,7 +262,7 @@ mod tests {
     fn rejects_bad_inputs_and_validates_variables() -> TestResult {
         let gyro = Arc::new(test_gyro(&Vector3::zeros())?);
         assert!(
-            RotationClosureFactor::new(
+            RotationClosureFactor::<SO3>::new(
                 Arc::clone(&gyro),
                 1.0,
                 1.0,
@@ -269,7 +272,7 @@ mod tests {
             .is_err()
         );
         assert!(
-            RotationClosureFactor::new(
+            RotationClosureFactor::<SO3>::new(
                 Arc::clone(&gyro),
                 1.0,
                 1.1,
@@ -279,7 +282,8 @@ mod tests {
             .is_err()
         );
 
-        let factor = RotationClosureFactor::new(gyro, 1.0, 1.1, UnitQuaternion::identity(), 0.01)?;
+        let factor =
+            RotationClosureFactor::<SO3>::new(gyro, 1.0, 1.1, UnitQuaternion::identity(), 0.01)?;
         let v0 = Variable::new(SO3::identity());
         let v1 = Variable::new(Rn::new(DVector::zeros(3)));
         let v2 = Variable::new(Rn::new(DVector::zeros(1)));

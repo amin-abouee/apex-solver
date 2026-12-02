@@ -1238,7 +1238,7 @@ fn essential_matrix_factors_recover_rotation_and_direction()
 
     problem.add_residual_block_with_noise(
         &[key],
-        Box::new(EssentialMatrixFactor::new(p1, p2).unwrap_or_else(|e| panic!("{e}"))),
+        Box::new(EssentialMatrixFactor::<SE3>::new(p1, p2).unwrap_or_else(|e| panic!("{e}"))),
         None,
         NoiseModel::from_sigmas(&[1e-3; 12]).unwrap_or_else(|e| panic!("{e}")),
     )?;
@@ -1246,7 +1246,7 @@ fn essential_matrix_factors_recover_rotation_and_direction()
     problem.add_residual_block_with_noise(
         &[key],
         Box::new(
-            EssentialMatrixConstraint::new(t_21.rotation_so3(), trans / trans.norm())
+            EssentialMatrixConstraint::<SE3>::new(t_21.rotation_so3(), trans / trans.norm())
                 .unwrap_or_else(|e| panic!("{e}")),
         ),
         None,
@@ -2859,7 +2859,7 @@ fn sampson_essential_factor_recovers_rotation_and_direction()
     );
     problem.add_residual_block_with_noise(
         &[key],
-        Box::new(SampsonEssentialFactor::new(b1, b2)?),
+        Box::new(SampsonEssentialFactor::<SE3>::new(b1, b2)?),
         None,
         NoiseModel::from_sigmas(&[1e-3; 12])?,
     )?;
@@ -3006,7 +3006,7 @@ fn rotation_closure_factor_recovers_rotation_and_offset() -> Result<(), Box<dyn 
         let meas = r_true * delta.rotation * r_true.inverse();
         problem.add_residual_block(
             &[r_key, b_key, td_key],
-            Box::new(RotationClosureFactor::new(
+            Box::new(RotationClosureFactor::<SO3>::new(
                 Arc::clone(&gyro),
                 t0,
                 t1,
@@ -3044,7 +3044,9 @@ fn nonholonomic_extrinsic_factor_recovers_rotation() -> Result<(), Box<dyn std::
         let w_s = r_mat.transpose() * Vector3::new(0.0, 0.0, wz);
         problem.add_residual_block(
             &[r_key, l_key],
-            Box::new(NonholonomicExtrinsicFactor::new(v_s, w_s, 0.05, 0.01)?),
+            Box::new(NonholonomicExtrinsicFactor::<SO3>::new(
+                v_s, w_s, 0.05, 0.01,
+            )?),
             None,
         )?;
     }

@@ -1,6 +1,6 @@
 //! Barometric altimeter factor (GTSAM `BarometricFactor` analogue).
 //!
-//! Constrains an SE(3) pose's altitude against a pressure-derived height,
+//! Constrains a pose's altitude against a pressure-derived height,
 //! together with a slowly-varying R¹ altimeter bias:
 //!
 //! ```text
@@ -9,30 +9,28 @@
 
 use std::marker::PhantomData;
 
-use apex_manifolds::capability::ActsOnPoints3;
+use apex_manifolds::capability::HasTranslation3;
+use apex_manifolds::se3::SE3;
 use faer::prelude::ReborrowMut;
-use nalgebra::Vector3;
 
 use crate::core::variable::ManifoldVariable;
-use crate::factors::Factor;
-use crate::factors::FactorResult;
-use crate::factors::common::group_point::act_point;
+use crate::factors::{Factor, FactorResult};
 
-/// Barometric altitude factor over `[pose (7), baro bias (1)]`
-/// (GTSAM `BarometricFactor` layout).
+const MAX_DOF: usize = 10;
+
+/// Barometric altitude factor over `[pose (HasTranslation3), baro bias (Rn(1))]`
+/// (GTSAM `BarometricFactor` layout, defaulting to [`SE3`]).
 ///
 /// Residual: `r = z + bias − h_measured` — the bias absorbs slow drift of
 /// the pressure reference so consecutive height measurements stay unbiased.
-/// The z-Jacobian follows the world-to-body pose retraction:
-/// `∂z/∂δρ = R[2,:]`, `∂z/∂δθ = −(R·p̂_w)[2,:]`.
 #[derive(Clone)]
-pub struct BarometricFactor<G: ActsOnPoints3> {
+pub struct BarometricFactor<G: HasTranslation3 = SE3> {
     /// Measured altitude [m].
     pub measured_height: f64,
     group: PhantomData<fn() -> G>,
 }
 
-impl<G: ActsOnPoints3> BarometricFactor<G> {
+impl<G: HasTranslation3> BarometricFactor<G> {
     /// Create the factor from the pressure-derived altitude.
     #[must_use]
     pub fn new(measured_height: f64) -> Self {
@@ -43,21 +41,23 @@ impl<G: ActsOnPoints3> BarometricFactor<G> {
     }
 }
 
-impl<G: ActsOnPoints3 + Send + Sync + 'static> Factor for BarometricFactor<G> {
+impl<G: HasTranslation3 + Send + Sync + 'static> Factor for BarometricFactor<G> {
     fn linearize(
         &self,
         params: &[&[f64]],
         residual: &mut [f64],
         jacobian: Option<faer::mat::MatMut<'_, f64>>,
     ) {
-        let origin = act_point(&G::from_param_slice(params[0]), &Vector3::zeros());
+        const { assert!(G::DOF <= MAX_DOF) };
+        let state = G::from_param_slice(params[0]);
         let bias = params[1][0];
-        residual[0] = origin.world.z + bias - self.measured_height;
+        residual[0] = state.translation_vec().z + bias - self.measured_height;
 
         let Some(mut jac) = jacobian else { return };
-        // ∂z/∂state is the z row of the origin's chain; ∂z/∂bias = 1.
-        for col in 0..G::DOF {
-            *jac.rb_mut().get_mut(0, col) = origin.d_state[(2, col)];
+        let mut cols = [[0.0; 3]; MAX_DOF];
+        state.write_translation_jacobian(&mut cols[..G::DOF]);
+        for (col, axis) in cols[..G::DOF].iter().enumerate() {
+            *jac.rb_mut().get_mut(0, col) = axis[2];
         }
         *jac.rb_mut().get_mut(0, G::DOF) = 1.0;
     }
@@ -75,6 +75,7 @@ impl<G: ActsOnPoints3 + Send + Sync + 'static> Factor for BarometricFactor<G> {
         const FACTOR: &str = "BarometricFactor";
         expect_count(variables, 2, FACTOR)?;
         expect_manifold(variables[0], 0, G::NAME, FACTOR)?;
+        expect_manifold(variables[1], 1, "Rn", FACTOR)?;
         expect_size(variables[1], 1, 1, FACTOR)
     }
 }

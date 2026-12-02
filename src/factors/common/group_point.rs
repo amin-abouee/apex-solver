@@ -104,7 +104,7 @@ pub fn relative_point<G: ActsOnPoints3>(a: &G, b: &G, point_b: &Vector3<f64>) ->
 }
 
 /// Registration check for a `[state, 3-D point]` factor.
-pub(crate) fn expect_state_and_point<G: ActsOnPoints3>(
+pub(crate) fn expect_state_and_point<G: LieGroup>(
     variables: &[&dyn crate::core::variable::ManifoldVariable],
     factor: &'static str,
 ) -> crate::factors::FactorResult<()> {
@@ -116,7 +116,7 @@ pub(crate) fn expect_state_and_point<G: ActsOnPoints3>(
 }
 
 /// Registration check for a `[state, state]` factor.
-pub(crate) fn expect_two_states<G: ActsOnPoints3>(
+pub(crate) fn expect_two_states<G: LieGroup>(
     variables: &[&dyn crate::core::variable::ManifoldVariable],
     factor: &'static str,
 ) -> crate::factors::FactorResult<()> {

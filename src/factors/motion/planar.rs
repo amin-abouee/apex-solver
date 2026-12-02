@@ -2,14 +2,14 @@
 
 use std::marker::PhantomData;
 
-use apex_manifolds::capability::ActsOnPoints3;
+use apex_manifolds::capability::{HasRotation, HasTranslation3};
+use apex_manifolds::se3::SE3;
 use faer::prelude::ReborrowMut;
-use nalgebra::{Matrix3, Vector3};
 
 use crate::core::variable::ManifoldVariable;
-use crate::factors::Factor;
-use crate::factors::FactorResult;
-use crate::factors::common::group_point::act_point;
+use crate::factors::{Factor, FactorResult};
+
+const MAX_DOF: usize = 10;
 
 /// A vehicle confined to a horizontal plane: fixed height, no roll, no pitch.
 ///
@@ -31,16 +31,16 @@ use crate::factors::common::group_point::act_point;
 /// # Parameter layout (1 block)
 ///
 /// ```text
-/// params[0]: a state that moves 3-D points (`SE3`, `SE23`, `Sim3`, `SO3`)
+/// params[0]: a state with 3-D rotation and translation (`SE3`, `SE23`, `Sim3`, `SGal3`)
 /// ```
 #[derive(Debug, Clone)]
-pub struct PlanarMotionFactor<G: ActsOnPoints3> {
+pub struct PlanarMotionFactor<G: HasRotation + HasTranslation3 = SE3> {
     /// World height of the plane the vehicle travels on [m].
     height: f64,
     group: PhantomData<fn() -> G>,
 }
 
-impl<G: ActsOnPoints3> PlanarMotionFactor<G> {
+impl<G: HasRotation + HasTranslation3> PlanarMotionFactor<G> {
     /// Constrain the pose to the plane `z = height`.
     #[must_use]
     pub fn new(height: f64) -> Self {
@@ -57,49 +57,35 @@ impl<G: ActsOnPoints3> PlanarMotionFactor<G> {
     }
 }
 
-impl<G: ActsOnPoints3 + Send + Sync + 'static> Factor for PlanarMotionFactor<G> {
+impl<G: HasRotation + HasTranslation3 + Send + Sync + 'static> Factor for PlanarMotionFactor<G> {
     fn linearize(
         &self,
         params: &[&[f64]],
         residual: &mut [f64],
         jacobian: Option<faer::mat::MatMut<'_, f64>>,
     ) {
+        const { assert!(G::DOF <= MAX_DOF) };
         let state = G::from_param_slice(params[0]);
-        let origin = act_point(&state, &Vector3::zeros());
-        residual[0] = origin.world.z - self.height;
+        let r = state.rotation_matrix();
+        residual[0] = state.translation_vec().z - self.height;
+        residual[1] = r[(2, 0)];
+        residual[2] = r[(2, 1)];
 
-        let mut jac = jacobian;
-        if let Some(jac) = jac.as_mut() {
-            for row in 0..3 {
-                for col in 0..G::DOF {
-                    *jac.rb_mut().get_mut(row, col) = 0.0;
-                }
-            }
-            // Height: the z row of the origin's chain.
-            for col in 0..G::DOF {
-                *jac.rb_mut().get_mut(0, col) = origin.d_state[(2, col)];
-            }
+        let Some(mut jac) = jacobian else { return };
+        jac.rb_mut().fill(0.0);
+
+        let mut t_cols = [[0.0; 3]; MAX_DOF];
+        state.write_translation_jacobian(&mut t_cols[..G::DOF]);
+        for (col, axis) in t_cols[..G::DOF].iter().enumerate() {
+            *jac.rb_mut().get_mut(0, col) = axis[2];
         }
 
-        // World-z component of each rotated body axis, normalized so a scale
-        // (`Sim3`) does not leak in: the rotation part of the action is the
-        // difference of the action on the axis and on the origin.
-        for (row, axis) in [Vector3::x(), Vector3::y()].iter().enumerate() {
-            let at_axis = act_point(&state, axis);
-            let rotated = at_axis.world - origin.world;
-            let norm = rotated.norm();
-            let unit = rotated / norm;
-            residual[1 + row] = unit.z;
-
-            if let Some(jac) = jac.as_mut() {
-                // ∂n = (I − nnᵀ)/‖v‖ · ∂v, ∂v the axis chain minus the origin's.
-                let projector = (Matrix3::identity() - unit * unit.transpose()) / norm;
-                let d_n = projector * (at_axis.d_state - origin.d_state);
-                for col in 0..G::DOF {
-                    *jac.rb_mut().get_mut(row + 1, col) = d_n[(2, col)];
-                }
-            }
-        }
+        // Under R <- R Exp(dtheta): d(e_z^T R a)/dtheta = -(R [a]_x)[2, :].
+        let ra = G::ROTATION_AT;
+        *jac.rb_mut().get_mut(1, ra + 1) = -r[(2, 2)];
+        *jac.rb_mut().get_mut(1, ra + 2) = r[(2, 1)];
+        *jac.rb_mut().get_mut(2, ra) = r[(2, 2)];
+        *jac.rb_mut().get_mut(2, ra + 2) = -r[(2, 0)];
     }
 
     fn residual_dim(&self) -> usize {

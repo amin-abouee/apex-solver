@@ -342,10 +342,10 @@ mod tests {
         use crate::factors::ranging::range::{
             BearingRangeFactor, PosePointRangeFactor, PosePoseRangeFactor,
         };
-        use apex_manifolds::capability::ActsOnPoints3;
+        use apex_manifolds::capability::{ActsOnPoints3, HasTranslation3};
         use nalgebra::Vector3;
 
-        fn conforms<G: ActsOnPoints3 + Send + Sync + 'static>() -> Result<(), String> {
+        fn range_conforms<G: HasTranslation3 + Send + Sync + 'static>() -> Result<(), String> {
             let name = |e: String| format!("{}: {e}", G::NAME);
             let landmark = [3.0, -2.0, 5.0];
             finite_diff_jacobian_parity(
@@ -359,7 +359,12 @@ mod tests {
                 &[Block::lie(&G::random()), Block::euclidean(&landmark)],
                 TOL,
             )
-            .map_err(name)?;
+            .map_err(name)
+        }
+
+        fn bearing_range_conforms<G: ActsOnPoints3 + Send + Sync + 'static>() -> Result<(), String>
+        {
+            let landmark = [3.0, -2.0, 5.0];
             let both = BearingRangeFactor::<G>::new(Vector3::new(0.2, 0.1, 1.0), 4.0)
                 .map_err(|e| e.to_string())?;
             finite_diff_jacobian_parity(
@@ -367,39 +372,48 @@ mod tests {
                 &[Block::lie(&G::random()), Block::euclidean(&landmark)],
                 TOL,
             )
-            .map_err(name)
+            .map_err(|e| format!("{}: {e}", G::NAME))
         }
 
         #[test]
         fn the_range_factors_conform_on_every_admitted_group() -> Result<(), String> {
-            conforms::<SO3>()?;
-            conforms::<SE3>()?;
-            conforms::<SE23>()?;
-            conforms::<Sim3>()
+            range_conforms::<SE3>()?;
+            range_conforms::<SE23>()?;
+            range_conforms::<Sim3>()?;
+            range_conforms::<SGal3>()?;
+            bearing_range_conforms::<SO3>()?;
+            bearing_range_conforms::<SE3>()?;
+            bearing_range_conforms::<SE23>()?;
+            bearing_range_conforms::<Sim3>()
         }
     }
 
     mod navigation {
         use super::*;
         use crate::factors::navigation::{AttitudeFactor, BarometricFactor, GpsFactor};
-        use apex_manifolds::capability::ActsOnPoints3;
+        use apex_manifolds::capability::{ActsOnPoints3, HasRotation, HasTranslation3};
         use nalgebra::Vector3;
 
-        fn conforms<G: ActsOnPoints3 + Send + Sync + 'static>() -> Result<(), String> {
-            let name = |e: String| format!("{}: {e}", G::NAME);
+        fn barometric_conforms<G: HasTranslation3 + Send + Sync + 'static>() -> Result<(), String> {
             finite_diff_jacobian_parity(
                 &BarometricFactor::<G>::new(3.0),
                 &[Block::lie(&G::random()), Block::euclidean(&[0.4])],
                 TOL,
             )
-            .map_err(name)?;
+            .map_err(|e| format!("{}: {e}", G::NAME))
+        }
+
+        fn attitude_conforms<G: HasRotation + Send + Sync + 'static>() -> Result<(), String> {
             let attitude = AttitudeFactor::<G>::new(
                 Vector3::new(0.0, 0.0, -1.0),
                 Vector3::new(0.1, 0.2, -1.0),
             )
             .map_err(|e| e.to_string())?;
             finite_diff_jacobian_parity(&attitude, &[Block::lie(&G::random())], TOL)
-                .map_err(name)?;
+                .map_err(|e| format!("{}: {e}", G::NAME))
+        }
+
+        fn gps_conforms<G: ActsOnPoints3 + Send + Sync + 'static>() -> Result<(), String> {
             let gps = GpsFactor::<G>::new_isotropic(
                 Vector3::new(3.0, 1.0, -2.0),
                 Vector3::new(0.1, 0.0, 0.2),
@@ -410,22 +424,34 @@ mod tests {
                 &[Block::lie(&G::random()), Block::lie(&G::random())],
                 TOL,
             )
-            .map_err(name)
+            .map_err(|e| format!("{}: {e}", G::NAME))
         }
 
         #[test]
         fn the_navigation_factors_conform_on_every_admitted_group() -> Result<(), String> {
-            conforms::<SO3>()?;
-            conforms::<SE3>()?;
-            conforms::<SE23>()?;
-            conforms::<Sim3>()
+            barometric_conforms::<SE3>()?;
+            barometric_conforms::<SE23>()?;
+            barometric_conforms::<Sim3>()?;
+            barometric_conforms::<SGal3>()?;
+            attitude_conforms::<SO3>()?;
+            attitude_conforms::<SE3>()?;
+            attitude_conforms::<SE23>()?;
+            attitude_conforms::<Sim3>()?;
+            attitude_conforms::<SGal3>()?;
+            gps_conforms::<SO3>()?;
+            gps_conforms::<SE3>()?;
+            gps_conforms::<SE23>()?;
+            gps_conforms::<Sim3>()
         }
     }
 
     mod motion {
         use super::*;
-        use crate::factors::motion::{NonholonomicFactor, PlanarMotionFactor, ZeroVelocityFactor};
-        use apex_manifolds::capability::{ActsOnPoints3, HasVelocity};
+        use crate::factors::motion::{
+            NonholonomicExtrinsicFactor, NonholonomicFactor, PlanarMotionFactor, ZeroVelocityFactor,
+        };
+        use apex_manifolds::capability::{HasRotation, HasTranslation3, HasVelocity};
+        use nalgebra::Vector3;
 
         fn velocity_conforms<G: HasVelocity + Send + Sync + 'static>() -> Result<(), String> {
             let name = |e: String| format!("{}: {e}", G::NAME);
@@ -443,10 +469,27 @@ mod tests {
             .map_err(name)
         }
 
-        fn planar_conforms<G: ActsOnPoints3 + Send + Sync + 'static>() -> Result<(), String> {
+        fn planar_conforms<G: HasRotation + HasTranslation3 + Send + Sync + 'static>()
+        -> Result<(), String> {
             finite_diff_jacobian_parity(
                 &PlanarMotionFactor::<G>::new(0.3),
                 &[Block::lie(&G::random())],
+                TOL,
+            )
+            .map_err(|e| format!("{}: {e}", G::NAME))
+        }
+
+        fn extrinsic_conforms<G: HasRotation + Send + Sync + 'static>() -> Result<(), String> {
+            let factor = NonholonomicExtrinsicFactor::<G>::new(
+                Vector3::new(3.2, -0.4, 0.2),
+                Vector3::new(0.05, -0.08, 0.35),
+                0.05,
+                0.01,
+            )
+            .map_err(|e| e.to_string())?;
+            finite_diff_jacobian_parity(
+                &factor,
+                &[Block::lie(&G::random()), Block::euclidean(&[0.75])],
                 TOL,
             )
             .map_err(|e| format!("{}: {e}", G::NAME))
@@ -462,10 +505,114 @@ mod tests {
 
         #[test]
         fn planar_motion_conforms_on_every_admitted_group() -> Result<(), String> {
-            planar_conforms::<SO3>()?;
             planar_conforms::<SE3>()?;
             planar_conforms::<SE23>()?;
-            planar_conforms::<Sim3>()
+            planar_conforms::<Sim3>()?;
+            planar_conforms::<SGal3>()
+        }
+
+        #[test]
+        fn nonholonomic_extrinsic_conforms_on_every_admitted_group() -> Result<(), String> {
+            extrinsic_conforms::<SO3>()?;
+            extrinsic_conforms::<SE3>()?;
+            extrinsic_conforms::<SE23>()?;
+            extrinsic_conforms::<Sim3>()?;
+            extrinsic_conforms::<SGal3>()
+        }
+    }
+
+    mod rotation_and_epipolar {
+        use super::*;
+        use crate::factors::imu::{GyroOptions, GyroSeries};
+        use crate::factors::pose::RotationClosureFactor;
+        use crate::factors::visual::{
+            EssentialMatrixConstraint, EssentialMatrixFactor, SampsonEssentialFactor,
+        };
+        use apex_manifolds::capability::{HasRotation, HasTranslation3};
+        use nalgebra::{UnitQuaternion, Vector3};
+        use std::sync::Arc;
+
+        fn epipolar_conforms<G: HasRotation + HasTranslation3 + Send + Sync + 'static>()
+        -> Result<(), String> {
+            let name = |e: String| format!("{}: {e}", G::NAME);
+            let pose = near_identity::<G>(0.25);
+            let p1 = vec![
+                Vector3::new(0.1, -0.2, 2.0),
+                Vector3::new(-0.3, 0.25, 2.5),
+                Vector3::new(0.2, 0.15, 3.0),
+            ];
+            let p2 = vec![
+                Vector3::new(0.2, -0.1, 2.2),
+                Vector3::new(-0.2, 0.3, 2.4),
+                Vector3::new(0.3, 0.2, 3.1),
+            ];
+            let b1: Vec<Vector3<f64>> = p1.iter().map(|v| v.normalize()).collect();
+            let b2: Vec<Vector3<f64>> = p2.iter().map(|v| v.normalize()).collect();
+
+            let algebraic = EssentialMatrixFactor::<G>::new(p1, p2).map_err(|e| e.to_string())?;
+            finite_diff_jacobian_parity(&algebraic, &[Block::lie(&pose)], TOL).map_err(name)?;
+
+            let constraint =
+                EssentialMatrixConstraint::<G>::new(SO3::identity(), Vector3::new(0.6, 0.3, -0.4))
+                    .map_err(|e| e.to_string())?;
+            finite_diff_jacobian_parity(&constraint, &[Block::lie(&pose)], TOL).map_err(name)?;
+
+            let sampson = SampsonEssentialFactor::<G>::new(b1, b2).map_err(|e| e.to_string())?;
+            finite_diff_jacobian_parity(&sampson, &[Block::lie(&pose)], TOL).map_err(name)
+        }
+
+        fn closure_conforms<G: HasRotation + Send + Sync + 'static>() -> Result<(), String> {
+            let hz = 200.0;
+            let times: Vec<f64> = (0..600).map(|k| k as f64 / hz).collect();
+            let rates: Vec<Vector3<f64>> = times
+                .iter()
+                .map(|&t| {
+                    Vector3::new(
+                        0.8 * (1.2 * t).sin(),
+                        0.7 * (0.9 * t + 0.5).cos(),
+                        0.6 * (1.7 * t).sin(),
+                    )
+                })
+                .collect();
+            let gyro = Arc::new(
+                GyroSeries::from_rates(&times, &rates, GyroOptions::default())
+                    .map_err(|e| e.to_string())?,
+            );
+            let factor = RotationClosureFactor::<G>::new(
+                gyro,
+                1.0,
+                1.05,
+                UnitQuaternion::from_euler_angles(0.1, -0.15, 0.2),
+                0.05,
+            )
+            .map_err(|e| e.to_string())?;
+            finite_diff_jacobian_parity(
+                &factor,
+                &[
+                    Block::lie(&near_identity::<G>(0.15)),
+                    Block::euclidean(&[0.01, -0.02, 0.015]),
+                    Block::euclidean(&[0.01]),
+                ],
+                1e-4,
+            )
+            .map_err(|e| format!("{}: {e}", G::NAME))
+        }
+
+        #[test]
+        fn epipolar_factors_conform_on_every_admitted_group() -> Result<(), String> {
+            epipolar_conforms::<SE3>()?;
+            epipolar_conforms::<SE23>()?;
+            epipolar_conforms::<Sim3>()?;
+            epipolar_conforms::<SGal3>()
+        }
+
+        #[test]
+        fn rotation_closure_conforms_on_every_admitted_group() -> Result<(), String> {
+            closure_conforms::<SO3>()?;
+            closure_conforms::<SE3>()?;
+            closure_conforms::<SE23>()?;
+            closure_conforms::<Sim3>()?;
+            closure_conforms::<SGal3>()
         }
     }
     mod camera {
