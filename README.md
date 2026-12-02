@@ -57,7 +57,7 @@ Apex Solver is a comprehensive optimization library that bridges the gap between
   [amin-abouee/apex-sensor-models](https://github.com/amin-abouee/apex-sensor-models)) and are
   consumed as external crates (re-exported at `apex_solver::apex_io` and
   `apex_solver::apex_sensor_models`). Continuous-time B-splines and spline factors moved to
-  `apex-cv` so `apex-manifolds` (`0.5.1`) and `apex-solver` stay independent of `apex-cv`.
+  `apex-cv` so `apex-manifolds` (`0.6.0`) and `apex-solver` stay independent of `apex-cv`.
 - **Capability-generic, zero-allocation factors.** Visual, epipolar, navigation, motion, ranging,
   LiDAR, and calibration factors accept capability traits (`HasRotation`, `HasTranslation3`,
   `ActsOnPoints3`, `RigidPose`, `HasVelocity`, `Position3`, `Velocity3`) across `SO3`, `SE3`,
@@ -264,7 +264,7 @@ apex-solver/                # workspace root = apex-solver crate
 - **`observers/`**: Optimization observers and callbacks (Rerun visualization, custom hooks)
 
 **Workspace & Companion Crates**:
-- **`apex-manifolds`** (`crates/apex-manifolds`, `0.5.1`): Lie group implementations (SE2, SE3, SO2, SO3, SE_2(3), SGal(3), Sim(3), Rn) with analytic Jacobians and capability traits
+- **`apex-manifolds`** (`crates/apex-manifolds`, `0.6.0`): Lie group implementations (SE2, SE3, SO2, SO3, SE_2(3), SGal(3), Sim(3), Rn) with analytic Jacobians and capability traits
 - **`apex-io`** ([separate repo](https://github.com/amin-abouee/apex-io), `0.6.0`): Pose graphs (G2O, TORO, BAL), ROS1/ROS2 bags (SQLite3, MCAP), Meta VRS, trajectories (TUM, ASL, LaMAria) and the dataset downloader
 - **`apex-sensor-models`** ([separate repo](https://github.com/amin-abouee/apex-sensor-models), `0.6.0`): Camera projection models with analytic Jacobians, IMU math, and LiDAR moments
 
@@ -368,7 +368,7 @@ mdbook build crates/apex-manifolds/doc/cookbook      # then open book/index.html
 
 ```toml
 [dependencies]
-apex-manifolds = "0.5.1"
+apex-manifolds = "0.6.0"
 
 [dependencies]
 apex-sensor-models = "0.6.0"

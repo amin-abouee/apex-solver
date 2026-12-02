@@ -10,7 +10,7 @@
   </tr>
 </table>
 
-## What's new in 0.5.1
+## What's new in 0.6.0
 
 - **Capability traits expanded** — `HasRotation` (`SO3`, `SE3`, `SE23`, `Sim3`, `SGal3`) and
   `HasTranslation3` (`SE3`, `SE23`, `Sim3`, `SGal3`) join `ActsOnPoints3`, `RigidPose`,
@@ -105,7 +105,7 @@ Sim(3)      | 7   | 8   | (t,q,λ), λ∈ℝ>0                | [ρ, θ, σ] ∈
 
 ```toml
 [dependencies]
-apex-manifolds = "0.5.1"
+apex-manifolds = "0.6.0"
 ```
 
 ## Usage

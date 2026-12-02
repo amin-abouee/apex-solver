@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.7.0] - 2026-12-02
 
-Released with `apex-manifolds 0.5.1`. Companion crates
+Released with `apex-manifolds 0.6.0`. Companion crates
 [apex-io](https://github.com/amin-abouee/apex-io) (`0.6.0`) and
 [apex-sensor-models](https://github.com/amin-abouee/apex-sensor-models) (`0.6.0`) now live in their
 own repositories and are consumed as external crates (re-exported at the root of `apex-solver`),
@@ -55,7 +55,7 @@ and continuous-time B-spline math and spline factors moved to `apex-cv` so `apex
   `LineExtrinsicFactor<G>`, `RigProjectionFactor<CAM, G>`, and `ReferenceProjectionFactor<CAM, G>`.
 - `factors::navigation::DopplerStateFactor<G: Position3 + Velocity3 = SE23>` sharing `evaluate_doppler_core`.
 - `factors::navigation::{Position3, Velocity3}` capability traits covering `Rn(3)` and 3-D Lie groups.
-- `apex-manifolds 0.5.1`: `HasRotation` and `HasTranslation3` capability traits, plus `SE2`, `SO2`,
+- `apex-manifolds 0.6.0`: `HasRotation` and `HasTranslation3` capability traits, plus `SE2`, `SO2`,
   `Rn`, and `SGal3` fixes.
 - Central finite-difference Jacobian conformance coverage across admitted groups (`SO3`, `SE3`,
   `SE23`, `Sim3`, `SGal3`) in `factors::common::conformance` and integration coverage in

@@ -110,7 +110,7 @@ the code.
 <span class="apx-title">Note — the version pins</span>
 
 This book describes the tree at `apex-solver` **1.7.0**. The companion
-crates are at `apex-manifolds` **0.5.1**, `apex-sensor-models` **0.6.0** and
+crates are at `apex-manifolds` **0.6.0**, `apex-sensor-models` **0.6.0** and
 `apex-io` **0.6.0**. The migration chapter lists what changed and when.
 
 </div>
