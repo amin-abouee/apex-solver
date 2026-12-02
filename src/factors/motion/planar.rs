@@ -2,9 +2,11 @@
 
 use std::marker::PhantomData;
 
+use apex_manifolds::LieGroup;
 use apex_manifolds::capability::{HasRotation, HasTranslation3};
 use apex_manifolds::se3::SE3;
 use faer::prelude::ReborrowMut;
+use nalgebra::{Matrix3, Vector3};
 
 use crate::core::variable::ManifoldVariable;
 use crate::factors::{Factor, FactorResult};
@@ -66,10 +68,15 @@ impl<G: HasRotation + HasTranslation3 + Send + Sync + 'static> Factor for Planar
     ) {
         const { assert!(G::DOF <= MAX_DOF) };
         let state = G::from_param_slice(params[0]);
-        let r = state.rotation_matrix();
+        // Roll and pitch are the world z components of the body x and y axes.
+        let rotation = state.rotation_so3();
+        let mut d_x = Matrix3::zeros();
+        let mut d_y = Matrix3::zeros();
+        let body_x = rotation.act(&Vector3::x(), Some(&mut d_x), None);
+        let body_y = rotation.act(&Vector3::y(), Some(&mut d_y), None);
         residual[0] = state.translation_vec().z - self.height;
-        residual[1] = r[(2, 0)];
-        residual[2] = r[(2, 1)];
+        residual[1] = body_x.z;
+        residual[2] = body_y.z;
 
         let Some(mut jac) = jacobian else { return };
         jac.rb_mut().fill(0.0);
@@ -80,12 +87,10 @@ impl<G: HasRotation + HasTranslation3 + Send + Sync + 'static> Factor for Planar
             *jac.rb_mut().get_mut(0, col) = axis[2];
         }
 
-        // Under R <- R Exp(dtheta): d(e_z^T R a)/dtheta = -(R [a]_x)[2, :].
-        let ra = G::ROTATION_OFFSET;
-        *jac.rb_mut().get_mut(1, ra + 1) = -r[(2, 2)];
-        *jac.rb_mut().get_mut(1, ra + 2) = r[(2, 1)];
-        *jac.rb_mut().get_mut(2, ra) = r[(2, 2)];
-        *jac.rb_mut().get_mut(2, ra + 2) = -r[(2, 0)];
+        for col in 0..3 {
+            *jac.rb_mut().get_mut(1, G::ROTATION_OFFSET + col) = d_x[(2, col)];
+            *jac.rb_mut().get_mut(2, G::ROTATION_OFFSET + col) = d_y[(2, col)];
+        }
     }
 
     fn residual_dim(&self) -> usize {

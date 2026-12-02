@@ -9,14 +9,14 @@
 
 use std::marker::PhantomData;
 
+use apex_manifolds::LieGroup;
 use apex_manifolds::capability::HasRotation;
 use apex_manifolds::se3::SE3;
 use faer::prelude::ReborrowMut;
-use nalgebra::Vector3;
+use nalgebra::{Matrix3, Vector3};
 
 use crate::core::variable::ManifoldVariable;
 use crate::error::ErrorLogging;
-use crate::factors::common::math::skew;
 use crate::factors::{Factor, FactorError, FactorResult};
 
 /// Attitude constraint from a measured reference direction (gravity via
@@ -79,16 +79,17 @@ impl<G: HasRotation + Send + Sync + 'static> Factor for AttitudeFactor<G> {
         jacobian: Option<faer::mat::MatMut<'_, f64>>,
     ) {
         let state = G::from_param_slice(params[0]);
-        let r = state.rotation_matrix();
-        let predicted = r * self.direction_world;
+        // The group's own action gives both R·d and ∂(R·d)/∂θ.
+        let mut d_theta = Matrix3::zeros();
+        let predicted = state
+            .rotation_so3()
+            .act(&self.direction_world, Some(&mut d_theta), None);
         let res = predicted - self.direction_body;
         residual[..3].copy_from_slice(res.as_slice());
 
         let Some(mut jac) = jacobian else { return };
         jac.rb_mut().fill(0.0);
 
-        // Under right perturbation R <- R·Exp(dtheta): d(R d)/dtheta = -R [d]_x.
-        let d_theta = -r * skew(&self.direction_world);
         for row in 0..3 {
             for col in 0..3 {
                 *jac.rb_mut().get_mut(row, G::ROTATION_OFFSET + col) = d_theta[(row, col)];

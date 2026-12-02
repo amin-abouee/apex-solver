@@ -16,13 +16,13 @@
 
 use std::marker::PhantomData;
 
+use apex_manifolds::LieGroup;
 use apex_manifolds::capability::HasRotation;
 use apex_manifolds::so3::SO3;
 use faer::prelude::ReborrowMut;
-use nalgebra::Vector3;
+use nalgebra::{Matrix3, Vector3};
 
 use crate::core::variable::ManifoldVariable;
-use crate::factors::common::math::skew;
 use crate::factors::common::validate::{
     expect_count, expect_finite, expect_manifold, expect_positive, expect_size,
 };
@@ -87,10 +87,12 @@ impl<G: HasRotation + Send + Sync + 'static> Factor for NonholonomicExtrinsicFac
         residual: &mut [f64],
         jacobian: Option<faer::mat::MatMut<'_, f64>>,
     ) {
-        let r_vs = G::from_param_slice(params[0]).rotation_matrix();
+        let r_vs = G::from_param_slice(params[0]).rotation_so3();
         let lever = params[1][0];
-        let v = r_vs * self.vel_s;
-        let w = r_vs * self.omega_s;
+        let mut dv = Matrix3::zeros();
+        let mut dw = Matrix3::zeros();
+        let v = r_vs.act(&self.vel_s, Some(&mut dv), None);
+        let w = r_vs.act(&self.omega_s, Some(&mut dw), None);
 
         residual[0] = (v.y - w.z * lever) * self.inv_sigma_v;
         residual[1] = v.z * self.inv_sigma_v;
@@ -99,9 +101,6 @@ impl<G: HasRotation + Send + Sync + 'static> Factor for NonholonomicExtrinsicFac
 
         if let Some(mut jac) = jacobian {
             jac.rb_mut().fill(0.0);
-            // Under right-plus R <- R Exp(theta): d(R x)/d(theta) = -R [x]_x.
-            let dv = -r_vs * skew(&self.vel_s);
-            let dw = -r_vs * skew(&self.omega_s);
             let ra = G::ROTATION_OFFSET;
             for c in 0..3 {
                 *jac.rb_mut().get_mut(0, ra + c) =
