@@ -5,17 +5,17 @@ use faer::{
     sparse::linalg::solvers::{Llt, SymbolicLlt},
 };
 
-use crate::error::ErrorLogging;
 use crate::linalg::sparse::normal_eq::{LazyNormalEquations, NormalEquations};
+use crate::linalg::sparse::pattern::{PatternFingerprint, get_or_build_symbolic};
 use crate::linalg::{Damping, LinAlgError, LinAlgResult, LinearSolver, SparseMode};
 
 #[derive(Debug, Clone)]
 pub struct SparseCholeskySolver {
-    /// Cached symbolic factorization for reuse across iterations.
+    /// Cached symbolic factorization keyed by Hessian sparsity pattern.
     ///
-    /// This is computed once and reused when the sparsity pattern doesn't change,
-    /// providing a 10-15% performance improvement for iterative optimization.
-    symbolic_factorization: Option<SymbolicLlt<usize>>,
+    /// Reused only when the sparsity fingerprint matches, avoiding stale
+    /// symbolic reuse if the solver is called across distinct graphs.
+    symbolic_factorization: Option<(PatternFingerprint, SymbolicLlt<usize>)>,
 
     /// Cached symbolic machinery for forming `JᵀJ` and `Jᵀr` in parallel.
     ne_cache: LazyNormalEquations,
@@ -65,25 +65,13 @@ impl LinearSolver<SparseMode> for SparseCholeskySolver {
         // symbolic product cached across iterations).
         let NormalEquations { hessian, gradient } = self.ne_cache.compute(residuals, jacobians)?;
 
-        let sym = if let Some(ref cached_sym) = self.symbolic_factorization {
-            // Reuse cached symbolic factorization
-            // Note: SymbolicLlt is reference-counted, so clone() is cheap (O(1))
-            // We assume the sparsity pattern is constant across iterations
-            // which is typical in iterative optimization
-            cached_sym.clone()
-        } else {
-            // Create new symbolic factorization and cache it
-            let new_sym = SymbolicLlt::try_new(hessian.symbolic(), Side::Lower).map_err(|e| {
-                LinAlgError::Symbolic {
-                    context: "the normal equations",
-                    source: e.into(),
-                }
-                .log()
-            })?;
-            // Cache it (clone is cheap due to reference counting)
-            self.symbolic_factorization = Some(new_sym.clone());
-            new_sym
-        };
+        let fp = self.ne_cache.product_fingerprint()?;
+        let sym = get_or_build_symbolic(
+            &mut self.symbolic_factorization,
+            fp,
+            || SymbolicLlt::try_new(hessian.symbolic(), Side::Lower),
+            "the normal equations",
+        )?;
 
         // Perform numeric factorization using the symbolic structure
         let cholesky = Llt::try_new_with_symbolic(sym, hessian.as_ref(), Side::Lower)
@@ -107,27 +95,13 @@ impl LinearSolver<SparseMode> for SparseCholeskySolver {
 
         // H_aug = H + λ·D — diagonal edit on the cached product pattern.
         let augmented_hessian = self.ne_cache.damped_hessian(damping)?;
-
-        let sym = if let Some(ref cached_sym) = self.symbolic_factorization {
-            // Reuse cached symbolic factorization
-            // Note: SymbolicLlt is reference-counted, so clone() is cheap (O(1))
-            // We assume the sparsity pattern is constant across iterations
-            // which is typical in iterative optimization
-            cached_sym.clone()
-        } else {
-            // Create new symbolic factorization and cache it
-            let new_sym =
-                SymbolicLlt::try_new(augmented_hessian.symbolic(), Side::Lower).map_err(|e| {
-                    LinAlgError::Symbolic {
-                        context: "the damped normal equations",
-                        source: e.into(),
-                    }
-                    .log()
-                })?;
-            // Cache it (clone is cheap due to reference counting)
-            self.symbolic_factorization = Some(new_sym.clone());
-            new_sym
-        };
+        let fp = PatternFingerprint::of(&augmented_hessian);
+        let sym = get_or_build_symbolic(
+            &mut self.symbolic_factorization,
+            fp,
+            || SymbolicLlt::try_new(augmented_hessian.symbolic(), Side::Lower),
+            "the damped normal equations",
+        )?;
 
         // Perform numeric factorization
         let cholesky = Llt::try_new_with_symbolic(sym, augmented_hessian.as_ref(), Side::Lower)
@@ -476,6 +450,37 @@ mod tests {
         LinearSolver::<SparseMode>::solve_normal_equation(&mut solver, &residuals, &jacobian)?;
 
         assert!(LinearSolver::<SparseMode>::get_gradient(&solver).is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn test_cholesky_rebuilds_symbolic_when_sparsity_changes() -> TestResult {
+        let mut solver = SparseCholeskySolver::new();
+        let (j1, r1) = create_test_data()?;
+        let _s1 = LinearSolver::<SparseMode>::solve_normal_equation(&mut solver, &r1, &j1)?;
+
+        // Different dimensions and sparsity pattern (5×4 instead of 4×3)
+        let triplets = vec![
+            Triplet::new(0, 0, 2.0),
+            Triplet::new(0, 3, 1.0),
+            Triplet::new(1, 1, 3.0),
+            Triplet::new(2, 2, 1.5),
+            Triplet::new(3, 2, 1.0),
+            Triplet::new(3, 3, 2.5),
+            Triplet::new(4, 0, 0.5),
+            Triplet::new(4, 1, 1.0),
+        ];
+        let j2 = SparseColMat::try_new_from_triplets(5, 4, &triplets)?;
+        let r2 = Mat::from_fn(5, 1, |i, _| (i + 1) as f64);
+        let reused = LinearSolver::<SparseMode>::solve_normal_equation(&mut solver, &r2, &j2)?;
+        let fresh = LinearSolver::<SparseMode>::solve_normal_equation(
+            &mut SparseCholeskySolver::new(),
+            &r2,
+            &j2,
+        )?;
+        for i in 0..4 {
+            assert!((reused[(i, 0)] - fresh[(i, 0)]).abs() < TOLERANCE);
+        }
         Ok(())
     }
 }

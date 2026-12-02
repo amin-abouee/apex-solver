@@ -197,10 +197,7 @@ use std::{fmt, time};
 use tracing::debug;
 
 use crate::linalg::{
-    CovarianceOptions, Damping, DenseCholeskySolver, DenseMode, DenseQRSolver, ExplicitDenseSchur,
-    ExplicitSchurVariant, ExplicitSparseSchur, ImplicitSparseSchur, JacobianMode, LinearSolver,
-    LinearSolverType, SchurPreconditioner, SparseCholeskySolver, SparseMode, SparseQRSolver,
-    StructureAware,
+    CovarianceOptions, Damping, ExplicitSchurVariant, LinearSolver, SchurPreconditioner,
 };
 use crate::optimizer::{AssemblyBackend, IterationStats};
 
@@ -1504,6 +1501,9 @@ impl DogLeg {
                     None
                 };
 
+                self.observers
+                    .notify_complete(&state.variables, iteration + 1);
+
                 return Ok(optimizer::build_solver_result(
                     status,
                     iteration + 1,
@@ -1524,114 +1524,27 @@ impl DogLeg {
     }
 
     /// Run optimization, automatically selecting sparse or dense path based on config.
-    ///
-    /// Only solver/mode combinations that match are dispatched; anything else
-    /// returns an error rather than silently substituting a different solver.
-    /// `ExplicitSparseSchur`/`ImplicitSparseSchur` group residual rows by
-    /// eliminated variable and initialize the Schur block structure from the
-    /// shared initial state, exactly like Levenberg-Marquardt. The dog-leg
-    /// construction itself is solver-agnostic: the Gauss-Newton step,
-    /// gradient and Hessian-vector
-    /// products all come through the [`LinearSolver`] trait, which every Schur
-    /// variant serves.
     pub fn optimize(&mut self, problem: &mut problem::Problem) -> optimizer::OptimizeResult {
-        // Chunk-wise elimination sweeps rows in chunk order, so each eliminated
-        // variable's rows must be adjacent. Regroup before any structure is
-        // built from the current layout — row order is a labelling, so this
-        // leaves the problem and its cost unchanged.
-        if matches!(
-            self.config.linear_solver_type,
-            LinearSolverType::ExplicitSparseSchur | LinearSolverType::ImplicitSparseSchur
-        ) {
-            problem.group_rows_for_elimination();
-        }
+        let dispatch = optimizer::DispatchLinearConfig {
+            linear_solver_type: self.config.linear_solver_type,
+            schur_variant: self.config.schur_variant,
+            schur_preconditioner: self.config.schur_preconditioner,
+            schur_cg_max_iterations: self.config.schur_cg_max_iterations,
+            schur_cg_tolerance: self.config.schur_cg_tolerance,
+            schur_cg_q_tolerance: self.config.schur_cg_q_tolerance,
+        };
+        optimizer::dispatch_optimize("Dog Leg", problem, &dispatch, self)
+    }
+}
 
-        // Built once here and moved into the chosen arm (see
-        // `optimize_with_mode`).
-        let state = optimizer::initialize_optimization_state(problem)?;
-
-        match problem.jacobian_mode {
-            JacobianMode::Dense => match self.config.linear_solver_type {
-                LinearSolverType::DenseQR => {
-                    let mut solver = DenseQRSolver::new();
-                    self.optimize_with_mode::<DenseMode>(problem, &mut solver, state)
-                }
-                LinearSolverType::DenseCholesky => {
-                    let mut solver = DenseCholeskySolver::new();
-                    self.optimize_with_mode::<DenseMode>(problem, &mut solver, state)
-                }
-                LinearSolverType::ExplicitDenseSchur => {
-                    let mut solver = ExplicitDenseSchur::new();
-                    solver
-                        .initialize_structure(
-                            &state.variables,
-                            &state.variable_index_map,
-                            &problem.schur_landmark_keys,
-                        )?;
-                    self.optimize_with_mode::<DenseMode>(problem, &mut solver, state)
-                }
-                other => Err(optimizer::OptimizerError::UnsupportedSolver {
- optimizer: "Dog Leg",
- mode: "dense",
- supported: "DenseCholesky, DenseQR and ExplicitDenseSchur",
- requested: other,
- }
- .log()),
-            },
-            JacobianMode::Sparse => match self.config.linear_solver_type {
-                linalg::LinearSolverType::SparseQR => {
-                    let mut solver = SparseQRSolver::new();
-                    self.optimize_with_mode::<SparseMode>(problem, &mut solver, state)
-                }
-                linalg::LinearSolverType::SparseCholesky => {
-                    let mut solver = SparseCholeskySolver::new();
-                    self.optimize_with_mode::<SparseMode>(problem, &mut solver, state)
-                }
-                LinearSolverType::ExplicitSparseSchur => {
-                    let mut solver = ExplicitSparseSchur::new()
-                        .with_variant(self.config.schur_variant)
-                        .with_preconditioner(self.config.schur_preconditioner)
-                        .with_cg_params(
-                            self.config.schur_cg_max_iterations,
-                            self.config.schur_cg_tolerance,
-                        )
-                        .with_cg_q_tolerance(self.config.schur_cg_q_tolerance);
-                    solver
-                        .initialize_structure(
-                            &state.variables,
-                            &state.variable_index_map,
-                            &problem.schur_landmark_keys,
-                        )?;
-                    self.optimize_with_mode::<SparseMode>(problem, &mut solver, state)
-                }
-                LinearSolverType::ImplicitSparseSchur => {
-                    // Never forms S, so it is a different solver type rather
-                    // than a mode of the explicit one — this is what keeps
-                    // both the O(kept_dof²) buffer and `JᵀJ` itself out of
-                    // the picture entirely.
-                    let mut solver = ImplicitSparseSchur::with_config(
-                        self.config.schur_cg_max_iterations,
-                        self.config.schur_cg_tolerance,
-                        self.config.schur_preconditioner,
-                    )
-                    .with_cg_q_tolerance(self.config.schur_cg_q_tolerance);
-                    solver
-                        .initialize_structure(
-                            &state.variables,
-                            &state.variable_index_map,
-                            &problem.schur_landmark_keys,
-                        )?;
-                    self.optimize_with_mode::<SparseMode>(problem, &mut solver, state)
-                }
-                other => Err(optimizer::OptimizerError::UnsupportedSolver {
- optimizer: "Dog Leg",
- mode: "sparse",
- supported: "SparseCholesky, SparseQR, ExplicitSparseSchur and ImplicitSparseSchur",
- requested: other,
- }
- .log()),
-            },
-        }
+impl optimizer::OptimizeRunner for DogLeg {
+    fn run_with_mode<M: AssemblyBackend>(
+        &mut self,
+        problem: &mut problem::Problem,
+        linear_solver: &mut dyn LinearSolver<M>,
+        state: optimizer::InitializedState,
+    ) -> optimizer::OptimizeResult {
+        self.optimize_with_mode::<M>(problem, linear_solver, state)
     }
 }
 
@@ -1645,6 +1558,7 @@ impl optimizer::Optimizer for DogLeg {
 mod tests {
     use super::*;
     use crate::factors;
+    use crate::linalg::{JacobianMode, SparseCholeskySolver, SparseMode};
     use apex_manifolds as manifold;
     use faer::prelude::ReborrowMut;
     use nalgebra;
@@ -2230,5 +2144,55 @@ mod tests {
     fn test_dl_timeout_config() {
         let cfg = DogLegConfig::new().with_timeout(time::Duration::from_secs(60));
         assert!(cfg.timeout.is_some());
+    }
+
+    #[test]
+    fn test_dl_add_observer_called_on_completion() -> TestResult {
+        use crate::core::VarKey;
+        use crate::core::variable::ManifoldVariable;
+        use crate::optimizer::OptObserver;
+        use slotmap::SlotMap;
+        use std::sync::{Arc, Mutex};
+
+        struct CountObserver {
+            steps: Arc<Mutex<usize>>,
+            complete: Arc<Mutex<usize>>,
+        }
+        impl OptObserver for CountObserver {
+            fn on_step(&self, _: &SlotMap<VarKey, Box<dyn ManifoldVariable>>, _: usize) {
+                if let Ok(mut g) = self.steps.lock() {
+                    *g += 1;
+                }
+            }
+            fn on_optimization_complete(
+                &self,
+                _: &SlotMap<VarKey, Box<dyn ManifoldVariable>>,
+                _: usize,
+            ) {
+                if let Ok(mut g) = self.complete.lock() {
+                    *g += 1;
+                }
+            }
+        }
+
+        let steps = Arc::new(Mutex::new(0usize));
+        let complete = Arc::new(Mutex::new(0usize));
+        let mut problem = rosenbrock_problem()?;
+        let mut solver = DogLeg::new();
+        solver.add_observer(CountObserver {
+            steps: Arc::clone(&steps),
+            complete: Arc::clone(&complete),
+        });
+        let _ = solver.optimize(&mut problem)?;
+        assert!(
+            *steps.lock().map_err(|e| format!("mutex: {e}"))? > 0,
+            "on_step must fire"
+        );
+        assert_eq!(
+            *complete.lock().map_err(|e| format!("mutex: {e}"))?,
+            1,
+            "on_optimization_complete must fire once"
+        );
+        Ok(())
     }
 }

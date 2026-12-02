@@ -170,12 +170,13 @@ impl Marginalizer {
             .collect();
 
         let mut blanket: Vec<VarKey> = Vec::new();
+        let mut blanket_set: HashSet<VarKey> = HashSet::new();
         for key in &absorbed {
             let Some(block) = problem.residual_blocks().get(*key) else {
                 continue;
             };
             for var in &block.variable_keys {
-                if !blanket.contains(var) {
+                if blanket_set.insert(*var) {
                     blanket.push(*var);
                 }
             }
@@ -334,9 +335,8 @@ impl Marginalizer {
             prior_information = 0.5 * (&prior_information + prior_information.transpose());
         }
 
-        let (sqrt_information, pseudo, numeric_rank) =
-            self.factor_information(&prior_information)?;
-        let offset = -(pseudo * &prior_gradient);
+        let (sqrt_information, offset, numeric_rank) =
+            self.factor_information(&prior_information, &prior_gradient)?;
 
         // A kept variable that is already frozen keeps its first estimate as
         // the new prior's linearization point; recording the current value
@@ -435,10 +435,21 @@ impl Marginalizer {
         let absorbed = marginal.absorbed.clone();
 
         let (keys, prior) = marginal.into_factor()?;
+        // Pre-validate factor registration before mutating `problem` so any
+        // rejection leaves the problem completely untouched.
+        problem.validate_residual_block_args(
+            &keys,
+            &prior,
+            &crate::core::noise::NoiseModel::null(),
+        )?;
 
+        // Deduplicate `marginalized` so repeated keys do not fail mid-removal.
+        let mut removed_set: HashSet<VarKey> = HashSet::with_capacity(marginalized.len());
         let removed_blocks = problem.remove_residual_blocks(&absorbed);
         for key in marginalized {
-            problem.try_remove_variable(*key)?;
+            if removed_set.insert(*key) {
+                problem.try_remove_variable(*key)?;
+            }
         }
         let prior_key = problem.add_residual_block(&keys, Box::new(prior), None)?;
 
@@ -451,11 +462,12 @@ impl Marginalizer {
         })
     }
 
-    /// `S` with `SᵀS = Λ_p`, the pseudo-inverse `Λ_p⁺`, and the numeric rank.
+    /// `S` with `SᵀS = Λ_p`, the offset `b = −Λ_p⁺g_p`, and the numeric rank.
     fn factor_information(
         &self,
         information: &DMatrix<f64>,
-    ) -> MarginalizationResult<(DMatrix<f64>, DMatrix<f64>, usize)> {
+        gradient: &DVector<f64>,
+    ) -> MarginalizationResult<(DMatrix<f64>, DVector<f64>, usize)> {
         let dim = information.nrows();
         match self.sqrt_information {
             SqrtInformation::Cholesky => {
@@ -463,10 +475,8 @@ impl Marginalizer {
                     return Err(MarginalizationError::RankDeficient { rank: 0, dim }.log());
                 };
                 let sqrt = chol.l().transpose();
-                let Some(pseudo) = pseudo_inverse(information, 1e-12) else {
-                    return Err(MarginalizationError::RankDeficient { rank: 0, dim }.log());
-                };
-                Ok((sqrt, pseudo, dim))
+                let offset = -chol.solve(gradient);
+                Ok((sqrt, offset, dim))
             }
             SqrtInformation::Eigen { rank_tolerance } => {
                 let eigen = SymmetricEigen::new(information.clone());
@@ -493,7 +503,8 @@ impl Marginalizer {
                 let vt = eigen.eigenvectors.transpose();
                 let sqrt = DMatrix::from_diagonal(&sqrt_diagonal) * &vt;
                 let pseudo = &eigen.eigenvectors * DMatrix::from_diagonal(&inverse_diagonal) * &vt;
-                Ok((sqrt, pseudo, rank))
+                let offset = -(pseudo * gradient);
+                Ok((sqrt, offset, rank))
             }
         }
     }
@@ -1102,7 +1113,7 @@ mod tests {
         let information = DMatrix::<f64>::zeros(3, 3);
         let marginalizer = Marginalizer::new().with_sqrt_information(SqrtInformation::Cholesky);
         let Err(MarginalizationError::RankDeficient { dim, .. }) =
-            marginalizer.factor_information(&information)
+            marginalizer.factor_information(&information, &DVector::zeros(3))
         else {
             panic!("expected RankDeficient on a zero information matrix");
         };
@@ -1238,6 +1249,25 @@ mod tests {
         assert_eq!(marginal.information[(1, 1)], 0.0);
         assert_eq!(marginal.information[(0, 1)], 0.0);
         assert_eq!(marginal.gradient[1], 0.0);
+        Ok(())
+    }
+
+    #[test]
+    fn apply_is_atomic_on_error_and_handles_duplicate_keys() -> TestResult {
+        // 1. Failing apply leaves problem completely untouched.
+        let (mut problem, keys, _blocks) = linear_chain([0.0, 1.0, 2.0])?;
+        let block_count = problem.residual_blocks().len();
+        let var_count = problem.variables().len();
+        assert!(Marginalizer::new().apply(&mut problem, &keys).is_err());
+        assert_eq!(problem.residual_blocks().len(), block_count);
+        assert_eq!(problem.variables().len(), var_count);
+
+        // 2. Duplicate key in `marginalized` succeeds without partial removal failure.
+        let applied = Marginalizer::new()
+            .with_sqrt_information(SqrtInformation::Cholesky)
+            .apply(&mut problem, &[keys[0], keys[0]])?;
+        assert_eq!(applied.kept, vec![keys[1]]);
+        assert!(problem.variable(keys[0]).is_none());
         Ok(())
     }
 }

@@ -306,7 +306,7 @@ impl NoiseModel {
             NoiseModel::Dense(m) => {
                 let n = m.nrows();
                 debug_assert_eq!(residual.len(), n);
-                let mut out = vec![0.0; n];
+                let mut out: smallvec::SmallVec<[f64; 16]> = smallvec::smallvec![0.0; n];
                 for (row, o) in out.iter_mut().enumerate() {
                     let mut sum = 0.0;
                     for (c, value) in residual.iter().enumerate() {
@@ -334,9 +334,11 @@ impl NoiseModel {
             }
             NoiseModel::Dense(m) => {
                 debug_assert_eq!(m.nrows(), rows);
+                let mut col: smallvec::SmallVec<[f64; 16]> = smallvec::smallvec![0.0; rows];
                 for c in 0..cols {
-                    let col = jacobian[c * rows..(c + 1) * rows].to_vec();
-                    for (row, o) in jacobian[c * rows..(c + 1) * rows].iter_mut().enumerate() {
+                    let dst = &mut jacobian[c * rows..(c + 1) * rows];
+                    col.copy_from_slice(dst);
+                    for (row, o) in dst.iter_mut().enumerate() {
                         let mut sum = 0.0;
                         for (j, value) in col.iter().enumerate() {
                             sum += m[(row, j)] * value;

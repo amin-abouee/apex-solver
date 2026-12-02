@@ -416,6 +416,9 @@ pub trait AssemblyBackend: LinearizationMode {
 
     /// Hessian-vector product: H * v (needed by DogLeg for Cauchy point)
     fn hessian_vec_product(hessian: &Self::Hessian, vec: &Mat<f64>) -> Mat<f64>;
+
+    /// Convert the assembled Hessian to sparse CSC format for observer diagnostics.
+    fn hessian_as_sparse(hessian: &Self::Hessian) -> Option<SparseColMat<usize, f64>>;
 }
 
 impl AssemblyBackend for SparseMode {
@@ -497,6 +500,10 @@ impl AssemblyBackend for SparseMode {
         use std::ops::Mul;
         hessian.as_ref().mul(vec)
     }
+
+    fn hessian_as_sparse(hessian: &SparseColMat<usize, f64>) -> Option<SparseColMat<usize, f64>> {
+        Some(hessian.clone())
+    }
 }
 
 impl AssemblyBackend for DenseMode {
@@ -551,6 +558,21 @@ impl AssemblyBackend for DenseMode {
 
     fn hessian_vec_product(hessian: &Mat<f64>, vec: &Mat<f64>) -> Mat<f64> {
         hessian * vec
+    }
+
+    fn hessian_as_sparse(hessian: &Mat<f64>) -> Option<SparseColMat<usize, f64>> {
+        use faer::sparse::Triplet;
+        let (nrows, ncols) = (hessian.nrows(), hessian.ncols());
+        let mut triplets = Vec::new();
+        for c in 0..ncols {
+            for r in 0..nrows {
+                let v = hessian[(r, c)];
+                if v != 0.0 {
+                    triplets.push(Triplet::new(r, c, v));
+                }
+            }
+        }
+        SparseColMat::try_new_from_triplets(nrows, ncols, &triplets).ok()
     }
 }
 

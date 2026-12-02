@@ -158,13 +158,13 @@ impl Problem {
     ///
     /// As [`Self::add_residual_block`], plus a noise model of the wrong
     /// dimension or one given to a factor that whitens internally.
-    pub fn add_residual_block_with_noise(
-        &mut self,
+    /// Validate residual-block arguments without mutating `self`.
+    pub(crate) fn validate_residual_block_args(
+        &self,
         variable_keys: &[VarKey],
-        factor: Box<dyn Factor + Send + Sync>,
-        loss_func: Option<Box<dyn LossFunction + Send + Sync>>,
-        noise: NoiseModel,
-    ) -> CoreResult<FactorKey> {
+        factor: &dyn Factor,
+        noise: &NoiseModel,
+    ) -> CoreResult<()> {
         if noise.dim() != 0 && noise.dim() != factor.residual_dim() {
             return Err(CoreError::DimensionMismatch {
                 what: "noise model",
@@ -212,8 +212,19 @@ impl Problem {
             }
             .log());
         }
+        Ok(())
+    }
 
-        let new_residual_dimension = residual_dim;
+    pub fn add_residual_block_with_noise(
+        &mut self,
+        variable_keys: &[VarKey],
+        factor: Box<dyn Factor + Send + Sync>,
+        loss_func: Option<Box<dyn LossFunction + Send + Sync>>,
+        noise: NoiseModel,
+    ) -> CoreResult<FactorKey> {
+        self.validate_residual_block_args(variable_keys, factor.as_ref(), &noise)?;
+
+        let new_residual_dimension = factor.residual_dim();
         let row_start = self.total_residual_dimension;
         let fk = self.residual_blocks.insert_with_key(|fk| {
             ResidualBlock::with_noise(fk, row_start, variable_keys, factor, loss_func, noise)
@@ -1178,8 +1189,8 @@ mod tests {
         let mut p = Problem::new(JacobianMode::Sparse);
         let a = p.add_variable(ManifoldType::SE2, dvector![0.1, 0.2, 0.05]);
         let b = p.add_variable(ManifoldType::SE2, dvector![1.0, 0.1, 0.02]);
-        let p0 = p.add_variable(ManifoldType::RN, dvector![0.3, 0.4, 0.5]);
-        let p1 = p.add_variable(ManifoldType::RN, dvector![0.6, 0.7, 0.8]);
+        let p0 = p.add_variable(ManifoldType::SE2, dvector![0.3, 0.4, 0.5]);
+        let p1 = p.add_variable(ManifoldType::SE2, dvector![0.6, 0.7, 0.8]);
 
         // Camera-major insertion: each landmark's rows end up scattered.
         for (x, y) in [(a, p0), (a, p1), (b, p0), (b, p1)] {
@@ -1252,8 +1263,8 @@ mod tests {
         let mut p = Problem::new(JacobianMode::Sparse);
         let a = p.add_variable(ManifoldType::SE2, dvector![0.1, 0.2, 0.05]);
         let b = p.add_variable(ManifoldType::SE2, dvector![1.0, 0.1, 0.02]);
-        let p0 = p.add_variable(ManifoldType::RN, dvector![0.3, 0.4, 0.5]);
-        let p1 = p.add_variable(ManifoldType::RN, dvector![0.6, 0.7, 0.8]);
+        let p0 = p.add_variable(ManifoldType::SE2, dvector![0.3, 0.4, 0.5]);
+        let p1 = p.add_variable(ManifoldType::SE2, dvector![0.6, 0.7, 0.8]);
 
         // Camera-major insertion: each landmark's rows end up scattered.
         for (x, y) in [(a, p0), (a, p1), (b, p0), (b, p1)] {

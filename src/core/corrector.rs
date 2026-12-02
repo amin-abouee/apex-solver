@@ -179,14 +179,15 @@ impl Corrector {
         //
         // Reference: Ceres Solver corrector.cc
         // https://github.com/ceres-solver/ceres-solver/blob/master/internal/ceres/corrector.cc
-        // Clamp to 0.0 to prevent NaN from sqrt when d is negative
-        // (matches Ceres Solver corrector.cc behavior)
+        // Floor at f64::EPSILON so `residual_scaling = sqrt_rho1 / (1 - alpha) = sqrt_rho1 / sqrt_d`
+        // cannot divide by zero when `d` clamps to zero on aggressive negative curvature.
         let d = (1.0 + 2.0 * sq_norm * rho_2 / rho_1).max(0.0);
-        let alpha = 1.0 - d.sqrt();
+        let sqrt_d = d.sqrt().max(f64::EPSILON);
+        let alpha = 1.0 - sqrt_d;
 
         Self {
             sqrt_rho1,
-            residual_scaling: sqrt_rho1 / (1.0 - alpha),
+            residual_scaling: sqrt_rho1 / sqrt_d,
             alpha_sq_norm: alpha / sq_norm,
             robust_cost,
         }
