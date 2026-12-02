@@ -85,7 +85,7 @@ use crate::factors::{Factor, FactorError, FactorResult};
 use super::inverse_depth_plane::{MAX_COLUMNS, columns, write_jacobian};
 use crate::factors::common::math::skew;
 
-/// Residual assigned to a landmark whose inverse range is not positive, in
+/// Residual assigned to a landmark whose inverse range is not finite, in
 /// tangent units **before** whitening.
 ///
 /// `‖n − m‖ ≤ 2` for two unit vectors, so 4.0 is twice the largest error an

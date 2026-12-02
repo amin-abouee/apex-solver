@@ -782,7 +782,7 @@ mod tests {
         .iter()
         .map(|t| Sim3Tangent::from_slice(t).exp(None))
         .collect();
-        // Offset one pixel so the Jacobian is checked away from a zero residual.
+        // Nudge one observation so the Jacobian is checked away from a zero residual.
         let mut obs: Vec<Vector2<f64>> = poses
             .iter()
             .map(|p| cam.project(&p.act(&point, None, None)))
