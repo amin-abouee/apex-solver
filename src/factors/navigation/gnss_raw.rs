@@ -40,6 +40,10 @@ use crate::factors::{Factor, FactorResult};
 
 const GNSS_DEGENERACY_PENALTY: f64 = 1.0e6;
 
+/// Widest position or velocity tangent block the stack Jacobian scratch holds;
+/// a wider [`Position3`] or [`Velocity3`] group fails to compile.
+const MAX_BLOCK_DOF: usize = 16;
+
 /// Type-system capability for variables carrying a 3D world-frame position:
 /// either a plain `Rn(3)` point or a Lie group implementing [`HasTranslation3`].
 pub trait Position3: LieGroup {
@@ -121,7 +125,7 @@ impl<P: Position3 + Send + Sync + 'static> Factor for PseudorangeFactor<P> {
             2,
             "PseudorangeFactor expects [position, clock bias]"
         );
-        debug_assert!(P::BLOCK_DOF <= 16, "Position3 BLOCK_DOF exceeds scratch");
+        const { assert!(P::BLOCK_DOF <= MAX_BLOCK_DOF) };
         debug_assert_eq!(params[1].len(), 1, "params[1] must be a scalar clock bias");
 
         let pos = P::extract_position(params[0]);
@@ -143,7 +147,7 @@ impl<P: Position3 + Send + Sync + 'static> Factor for PseudorangeFactor<P> {
 
         let Some(mut jac) = jacobian else { return };
         let d_dist_d_pos = delta / dist; // 1×3
-        let mut cols = [[0.0; 3]; 16];
+        let mut cols = [[0.0; 3]; MAX_BLOCK_DOF];
         P::write_position_jacobian(params[0], &mut cols[..P::BLOCK_DOF]);
         for (col, col_vec) in cols[..P::BLOCK_DOF].iter().enumerate() {
             let dot = d_dist_d_pos.x * col_vec[0]
@@ -256,7 +260,7 @@ impl<P: Position3 + Send + Sync + 'static, V: Velocity3 + Send + Sync + 'static>
             2,
             "DopplerFactor expects [position, velocity]"
         );
-        debug_assert!(P::BLOCK_DOF <= 16 && V::BLOCK_DOF <= 16);
+        const { assert!(P::BLOCK_DOF <= MAX_BLOCK_DOF && V::BLOCK_DOF <= MAX_BLOCK_DOF) };
 
         let core = evaluate_doppler_core(
             &self.satellite_position,
@@ -273,7 +277,7 @@ impl<P: Position3 + Send + Sync + 'static, V: Velocity3 + Send + Sync + 'static>
             return;
         }
 
-        let mut pos_cols = [[0.0; 3]; 16];
+        let mut pos_cols = [[0.0; 3]; MAX_BLOCK_DOF];
         P::write_position_jacobian(params[0], &mut pos_cols[..P::BLOCK_DOF]);
         for (col, col_vec) in pos_cols[..P::BLOCK_DOF].iter().enumerate() {
             *jac.rb_mut().get_mut(0, col) = core.pos_grad.x * col_vec[0]
@@ -281,7 +285,7 @@ impl<P: Position3 + Send + Sync + 'static, V: Velocity3 + Send + Sync + 'static>
                 + core.pos_grad.z * col_vec[2];
         }
 
-        let mut vel_cols = [[0.0; 3]; 16];
+        let mut vel_cols = [[0.0; 3]; MAX_BLOCK_DOF];
         V::write_velocity_jacobian(params[1], &mut vel_cols[..V::BLOCK_DOF]);
         for (col, col_vec) in vel_cols[..V::BLOCK_DOF].iter().enumerate() {
             *jac.rb_mut().get_mut(0, P::BLOCK_DOF + col) = core.vel_grad.x * col_vec[0]
@@ -350,10 +354,7 @@ impl<G: Position3 + Velocity3 + Send + Sync + 'static> Factor for DopplerStateFa
         jacobian: Option<faer::mat::MatMut<'_, f64>>,
     ) {
         debug_assert_eq!(params.len(), 1, "DopplerStateFactor expects 1 variable");
-        debug_assert!(
-            <G as Position3>::BLOCK_DOF <= 16,
-            "DopplerStateFactor BLOCK_DOF exceeds scratch"
-        );
+        const { assert!(<G as Position3>::BLOCK_DOF <= MAX_BLOCK_DOF) };
         let dof = <G as Position3>::BLOCK_DOF;
 
         let core = evaluate_doppler_core(
@@ -371,8 +372,8 @@ impl<G: Position3 + Velocity3 + Send + Sync + 'static> Factor for DopplerStateFa
             return;
         }
 
-        let mut pos_cols = [[0.0; 3]; 16];
-        let mut vel_cols = [[0.0; 3]; 16];
+        let mut pos_cols = [[0.0; 3]; MAX_BLOCK_DOF];
+        let mut vel_cols = [[0.0; 3]; MAX_BLOCK_DOF];
         G::write_position_jacobian(params[0], &mut pos_cols[..dof]);
         G::write_velocity_jacobian(params[0], &mut vel_cols[..dof]);
         for col in 0..dof {
