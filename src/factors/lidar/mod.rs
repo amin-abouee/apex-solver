@@ -19,7 +19,6 @@ pub mod plane_moments;
 pub mod point_to_point;
 pub mod submap_field;
 
-pub use crate::factors::spline::{LIDAR_SPLINE_WINDOW_KNOTS, PointToPlaneSplineFactor};
 pub use apex_sensor_models::lidar::{Moments, fit_plane_pca};
 pub use distance_field::{DistanceField, IcpFactor};
 pub use edge::LidarEdgeFactor;

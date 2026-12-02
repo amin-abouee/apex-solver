@@ -62,7 +62,6 @@ pub mod offset;
 pub mod pose;
 pub mod projected;
 pub mod ranging;
-pub mod spline;
 pub mod visual;
 
 // Optimization configuration types

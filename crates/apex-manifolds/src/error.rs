@@ -10,7 +10,6 @@
 //!   space.
 //! - [`RnError`]: operands of `Rn` with different dimensions.
 //! - [`ManifoldTypeError`]: a manifold name that is not known.
-//! - [`SplineError`](crate::spline::SplineError): B-spline construction and evaluation errors.
 //!
 //! The checked constructors build and log these errors once, where the bad
 //! input is found. The group operations on the optimization hot path are
@@ -31,9 +30,6 @@ pub type RnResult<T> = Result<T, RnError>;
 /// Result of resolving a manifold name.
 pub type ManifoldTypeResult<T> = Result<T, ManifoldTypeError>;
 
-/// Result of a B-spline construction or evaluation.
-pub type SplineResult<T> = Result<T, crate::spline::SplineError>;
-
 /// Root error of the manifold crate.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 #[non_exhaustive]
@@ -49,9 +45,6 @@ pub enum ManifoldError {
 
     #[error(transparent)]
     ManifoldType(#[from] ManifoldTypeError),
-
-    #[error(transparent)]
-    Spline(#[from] crate::spline::SplineError),
 }
 
 /// A value that is not a valid element of its group.
@@ -319,7 +312,7 @@ mod tests {
 
     #[test]
     fn every_root_variant_is_transparent() {
-        let errors: [ManifoldError; 5] = [
+        let errors: [ManifoldError; 4] = [
             ElementError::ZeroAxis.into(),
             TangentError::GeneratorIndex {
                 group: "SO3",
@@ -336,7 +329,6 @@ mod tests {
                 name: "SE4".to_string(),
             }
             .into(),
-            crate::spline::SplineError::NonPositiveInterval { dt_ns: 0 }.into(),
         ];
         let messages: Vec<String> = errors.iter().map(|e| e.to_string()).collect();
         assert_eq!(
@@ -346,7 +338,6 @@ mod tests {
                 "SO3 has no generator 5, its tangent space has 3 dimensions",
                 "Rn dimension mismatch, expected 3 but got 2",
                 "unknown manifold SE4",
-                "knot interval must be positive, got 0 ns",
             ]
         );
     }

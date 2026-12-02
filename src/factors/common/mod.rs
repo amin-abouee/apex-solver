@@ -17,7 +17,7 @@ pub mod cheirality;
 pub(crate) mod conformance;
 pub mod group_point;
 pub mod math;
-pub(crate) mod validate;
+pub mod validate;
 
 #[cfg(test)]
 pub(crate) mod test_utils;
