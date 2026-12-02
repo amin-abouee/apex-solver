@@ -14,7 +14,7 @@ rust-version = "1.95"
 [workspace.dependencies]
 apex-manifolds = { path = "crates/apex-manifolds", version = "0.6.0" }
 # apex-sensor-models lives in its own repository (sibling ../apex-sensor-models for local work).
-apex-sensor-models = "0.6.0"
+apex-sensor-models = "0.7.0"
 
 # External dependencies (shared versions)
 slotmap = "1.1"
@@ -198,7 +198,7 @@ smallvec.workspace = true
 # apex-io lives in its own repository (sibling ../apex-io for local work).
 # `default-features = false` keeps `--no-default-features` lean (no ureq/clap unless asked).
 [dependencies.apex-io]
-version = "0.6.0"
+version = "0.7.0"
 default-features = false
 
 [dependencies.rerun]
@@ -269,3 +269,8 @@ harness = false
 [[bench]]
 name = "window_kernels"
 harness = false
+
+# apex-io and apex-sensor-models depend on apex-manifolds from crates.io; point it at this
+# workspace so every crate in the graph shares one set of manifold types.
+[patch.crates-io]
+apex-manifolds = { path = "crates/apex-manifolds" }

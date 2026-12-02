@@ -10,8 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [1.7.0] - 2026-12-02
 
 Released with `apex-manifolds 0.6.0`. Companion crates
-[apex-io](https://github.com/amin-abouee/apex-io) (`0.6.0`) and
-[apex-sensor-models](https://github.com/amin-abouee/apex-sensor-models) (`0.6.0`) now live in their
+[apex-io](https://github.com/amin-abouee/apex-io) (`0.7.0`) and
+[apex-sensor-models](https://github.com/amin-abouee/apex-sensor-models) (`0.7.0`) now live in their
 own repositories and are consumed as external crates (re-exported at the root of `apex-solver`),
 and continuous-time B-spline math and spline factors moved to `apex-cv` so `apex-manifolds` and
 `apex-solver` remain independent of `apex-cv`.

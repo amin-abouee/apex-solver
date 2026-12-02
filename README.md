@@ -51,7 +51,7 @@ Apex Solver is a comprehensive optimization library that bridges the gap between
 
 ## What's new in 1.7.0
 
-- **Separate companion repositories.** `apex-io` (`0.6.0`) and `apex-sensor-models` (`0.6.0`,
+- **Separate companion repositories.** `apex-io` (`0.7.0`) and `apex-sensor-models` (`0.7.0`,
   replacing `apex-camera-models`) now live in their own repositories
   ([amin-abouee/apex-io](https://github.com/amin-abouee/apex-io) and
   [amin-abouee/apex-sensor-models](https://github.com/amin-abouee/apex-sensor-models)) and are
@@ -265,8 +265,8 @@ apex-solver/                # workspace root = apex-solver crate
 
 **Workspace & Companion Crates**:
 - **`apex-manifolds`** (`crates/apex-manifolds`, `0.6.0`): Lie group implementations (SE2, SE3, SO2, SO3, SE_2(3), SGal(3), Sim(3), Rn) with analytic Jacobians and capability traits
-- **`apex-io`** ([separate repo](https://github.com/amin-abouee/apex-io), `0.6.0`): Pose graphs (G2O, TORO, BAL), ROS1/ROS2 bags (SQLite3, MCAP), Meta VRS, trajectories (TUM, ASL, LaMAria) and the dataset downloader
-- **`apex-sensor-models`** ([separate repo](https://github.com/amin-abouee/apex-sensor-models), `0.6.0`): Camera projection models with analytic Jacobians, IMU math, and LiDAR moments
+- **`apex-io`** ([separate repo](https://github.com/amin-abouee/apex-io), `0.7.0`): Pose graphs (G2O, TORO, BAL), ROS1/ROS2 bags (SQLite3, MCAP), Meta VRS, trajectories (TUM, ASL, LaMAria) and the dataset downloader
+- **`apex-sensor-models`** ([separate repo](https://github.com/amin-abouee/apex-sensor-models), `0.7.0`): Camera projection models with analytic Jacobians, IMU math, and LiDAR moments
 
 **Low-level Dependencies**:
 - **`faer`** / **`nalgebra`**: High-performance linear algebra backends
@@ -371,10 +371,10 @@ mdbook build crates/apex-manifolds/doc/cookbook      # then open book/index.html
 apex-manifolds = "0.6.0"
 
 [dependencies]
-apex-sensor-models = "0.6.0"
+apex-sensor-models = "0.7.0"
 
 [dependencies]
-apex-io = "0.6.0"
+apex-io = "0.7.0"
 ```
 
 ---
