@@ -947,3 +947,59 @@ fn se23_imu_factors_whiten_internally_and_reject_external_noise()
     );
     Ok(())
 }
+
+/// The optimizer accepts a step by comparing a residual-only cost with the cost it
+/// linearized, so both evaluations must agree to the last bit.
+#[test]
+fn residual_is_bit_identical_with_and_without_a_jacobian() {
+    let (_, pose_j, sb_j) = scenario();
+    let (si, sj, bias_i) = perturbed(&pose_j, &sb_j);
+    let bias_j = DVector::from_vec(vec![-5e-4, 1e-3, 2e-3, -8e-3, 4e-3, 1e-3]);
+    let calib = DVector::from_fn(26, |k, _| 1e-4 * ((k as f64) * 1.7).sin());
+    let gravity = DVector::from_vec(vec![0.35, -0.45, 9.76]);
+    for trial in 0..50 {
+        let bias = bias_i.map(|v| v * (1.0 + 0.137 * trial as f64));
+        let combined = CombinedImuFactor::new(scenario().0);
+        let plain = ImuFactor::new(scenario().0);
+        let calibrated = CalibratedCombinedImuFactor::new(scenario().0);
+        let cases: [(&dyn Factor, Vec<&[f64]>); 3] = [
+            (
+                &combined,
+                vec![
+                    si.as_slice(),
+                    bias.as_slice(),
+                    sj.as_slice(),
+                    bias_j.as_slice(),
+                ],
+            ),
+            (&plain, vec![si.as_slice(), sj.as_slice(), bias.as_slice()]),
+            (
+                &calibrated,
+                vec![
+                    si.as_slice(),
+                    bias.as_slice(),
+                    sj.as_slice(),
+                    bias_j.as_slice(),
+                    calib.as_slice(),
+                    gravity.as_slice(),
+                ],
+            ),
+        ];
+        for (factor, params) in cases {
+            let (rows, cols) = factor.jacobian_shape();
+            let mut alone = vec![0.0; rows];
+            factor.linearize(&params, &mut alone, None);
+            let mut with = vec![0.0; rows];
+            let mut buf = vec![0.0; rows * cols];
+            let jacobian = faer::mat::MatMut::from_column_major_slice_mut(&mut buf, rows, cols);
+            factor.linearize(&params, &mut with, Some(jacobian));
+            let bits = |r: &[f64]| r.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+            assert_eq!(
+                bits(&alone),
+                bits(&with),
+                "{} trial {trial}",
+                factor.type_name()
+            );
+        }
+    }
+}

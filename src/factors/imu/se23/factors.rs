@@ -88,12 +88,20 @@ fn evaluate(
     let rt = preint.delta_q().inverse().to_rotation_matrix().into_inner();
     let dtheta_dbg = preint.dtheta_db_g();
 
+    let dp_dbg_local = rt * preint.dp_db_g();
+    let dp_dba_local = -(rt * preint.dp_db_a());
+    let dv_dbg_local = rt * preint.dv_db_g();
+    let dv_dba_local = -(rt * preint.dv_db_a());
+
+    // One expression for both paths: the cost the optimizer evaluates without
+    // Jacobians has to be bit for bit the cost it linearized.
+    let correction = SE23Tangent::new(
+        dp_dbg_local * db_g + dp_dba_local * db_a,
+        dtheta_dbg * db_g,
+        dv_dbg_local * db_g + dv_dba_local * db_a,
+    );
+
     if !compute_jacobian {
-        let correction = SE23Tangent::new(
-            rt * (preint.dp_db_g() * db_g - preint.dp_db_a() * db_a),
-            dtheta_dbg * db_g,
-            rt * (preint.dv_db_g() * db_g - preint.dv_db_a() * db_a),
-        );
         let delta = preint.delta_se23().right_plus(&correction, None, None);
         let tangent = predicted.right_minus(&delta, None, None);
         return (
@@ -101,17 +109,6 @@ fn evaluate(
             None,
         );
     }
-
-    let dp_dbg_local = rt * preint.dp_db_g();
-    let dp_dba_local = -(rt * preint.dp_db_a());
-    let dv_dbg_local = rt * preint.dv_db_g();
-    let dv_dba_local = -(rt * preint.dv_db_a());
-
-    let correction = SE23Tangent::new(
-        dp_dbg_local * db_g + dp_dba_local * db_a,
-        dtheta_dbg * db_g,
-        dv_dbg_local * db_g + dv_dba_local * db_a,
-    );
 
     let mut d_delta_d_correction = Matrix9::zeros();
     let delta = preint
@@ -468,96 +465,51 @@ impl Factor for CalibratedCombinedImuFactor {
         let sqrt_info = preint.square_root_information();
         let want_jac = jacobian.is_some();
 
-        let (correction, calib_locals) = if want_jac {
-            // Map frame-t0 position/velocity bias & calibration perturbations into
-            // SE23 right-tangent coordinates at `delta_q` via `ΔRᵀ`.
-            let dp_dbg_local = rt * preint.dp_db_g();
-            let dp_dba_local = -(rt * preint.dp_db_a());
-            let dv_dbg_local = rt * preint.dv_db_g();
-            let dv_dba_local = -(rt * preint.dv_db_a());
+        // Map frame-t0 position/velocity bias & calibration perturbations into
+        // SE23 right-tangent coordinates at `delta_q` via `ΔRᵀ`.
+        let dp_dbg_local = rt * preint.dp_db_g();
+        let dp_dba_local = -(rt * preint.dp_db_a());
+        let dv_dbg_local = rt * preint.dv_db_g();
+        let dv_dba_local = -(rt * preint.dv_db_a());
 
-            let dp_dgm_local = rt * preint.dp_dgm();
-            let dp_dsa_local = rt * preint.dp_dsa();
-            let dp_dcross_local = rt * preint.dp_dacc_cross();
-            let dp_dalign_local = rt * preint.dp_dacc_align();
-            let dp_dgt_local = rt * preint.dp_dgt();
-            let dp_dtm_local = rt * preint.dp_dtm();
+        let dp_dgm_local = rt * preint.dp_dgm();
+        let dp_dsa_local = rt * preint.dp_dsa();
+        let dp_dcross_local = rt * preint.dp_dacc_cross();
+        let dp_dalign_local = rt * preint.dp_dacc_align();
+        let dp_dgt_local = rt * preint.dp_dgt();
+        let dp_dtm_local = rt * preint.dp_dtm();
 
-            let dv_dgm_local = rt * preint.dv_dgm();
-            let dv_dsa_local = rt * preint.dv_dsa();
-            let dv_dcross_local = rt * preint.dv_dacc_cross();
-            let dv_dalign_local = rt * preint.dv_dacc_align();
-            let dv_dgt_local = rt * preint.dv_dgt();
-            let dv_dtm_local = rt * preint.dv_dtm();
+        let dv_dgm_local = rt * preint.dv_dgm();
+        let dv_dsa_local = rt * preint.dv_dsa();
+        let dv_dcross_local = rt * preint.dv_dacc_cross();
+        let dv_dalign_local = rt * preint.dv_dacc_align();
+        let dv_dgt_local = rt * preint.dv_dgt();
+        let dv_dtm_local = rt * preint.dv_dtm();
 
-            let corr = SE23Tangent::new(
-                dp_dbg_local * db_g
-                    + dp_dba_local * db_a
-                    + dp_dgm_local * dgm
-                    + dp_dsa_local * dsa
-                    + dp_dcross_local * dcross
-                    + dp_dalign_local * dalign
-                    + dp_dgt_local * dgt
-                    + dp_dtm_local * dtm,
-                dtheta_dbg * db_g
-                    + preint.dtheta_dgm() * dgm
-                    + preint.dtheta_dgt() * dgt
-                    + preint.dtheta_dtm() * dtm,
-                dv_dbg_local * db_g
-                    + dv_dba_local * db_a
-                    + dv_dgm_local * dgm
-                    + dv_dsa_local * dsa
-                    + dv_dcross_local * dcross
-                    + dv_dalign_local * dalign
-                    + dv_dgt_local * dgt
-                    + dv_dtm_local * dtm,
-            );
-            (
-                corr,
-                Some((
-                    dp_dbg_local,
-                    dp_dba_local,
-                    dv_dbg_local,
-                    dv_dba_local,
-                    dp_dgm_local,
-                    dp_dsa_local,
-                    dp_dcross_local,
-                    dp_dalign_local,
-                    dp_dgt_local,
-                    dp_dtm_local,
-                    dv_dgm_local,
-                    dv_dsa_local,
-                    dv_dcross_local,
-                    dv_dalign_local,
-                    dv_dgt_local,
-                    dv_dtm_local,
-                )),
-            )
-        } else {
-            let dp_t0 = preint.dp_db_g() * db_g - preint.dp_db_a() * db_a
-                + preint.dp_dgm() * dgm
-                + preint.dp_dsa() * dsa
-                + preint.dp_dacc_cross() * dcross
-                + preint.dp_dacc_align() * dalign
-                + preint.dp_dgt() * dgt
-                + preint.dp_dtm() * dtm;
-            let dv_t0 = preint.dv_db_g() * db_g - preint.dv_db_a() * db_a
-                + preint.dv_dgm() * dgm
-                + preint.dv_dsa() * dsa
-                + preint.dv_dacc_cross() * dcross
-                + preint.dv_dacc_align() * dalign
-                + preint.dv_dgt() * dgt
-                + preint.dv_dtm() * dtm;
-            let corr = SE23Tangent::new(
-                rt * dp_t0,
-                dtheta_dbg * db_g
-                    + preint.dtheta_dgm() * dgm
-                    + preint.dtheta_dgt() * dgt
-                    + preint.dtheta_dtm() * dtm,
-                rt * dv_t0,
-            );
-            (corr, None)
-        };
+        // One expression for both paths: the cost the optimizer evaluates without
+        // Jacobians has to be bit for bit the cost it linearized.
+        let correction = SE23Tangent::new(
+            dp_dbg_local * db_g
+                + dp_dba_local * db_a
+                + dp_dgm_local * dgm
+                + dp_dsa_local * dsa
+                + dp_dcross_local * dcross
+                + dp_dalign_local * dalign
+                + dp_dgt_local * dgt
+                + dp_dtm_local * dtm,
+            dtheta_dbg * db_g
+                + preint.dtheta_dgm() * dgm
+                + preint.dtheta_dgt() * dgt
+                + preint.dtheta_dtm() * dtm,
+            dv_dbg_local * db_g
+                + dv_dba_local * db_a
+                + dv_dgm_local * dgm
+                + dv_dsa_local * dsa
+                + dv_dcross_local * dcross
+                + dv_dalign_local * dalign
+                + dv_dgt_local * dgt
+                + dv_dtm_local * dtm,
+        );
 
         let mut d_delta_d_correction = Matrix9::zeros();
         let delta = preint.delta_se23().right_plus(
@@ -583,30 +535,7 @@ impl Factor for CalibratedCombinedImuFactor {
 
         residual.copy_from_slice((sqrt_info * raw).as_slice());
 
-        let (
-            Some(mut jac),
-            Some((
-                dp_dbg_local,
-                dp_dba_local,
-                dv_dbg_local,
-                dv_dba_local,
-                dp_dgm_local,
-                dp_dsa_local,
-                dp_dcross_local,
-                dp_dalign_local,
-                dp_dgt_local,
-                dp_dtm_local,
-                dv_dgm_local,
-                dv_dsa_local,
-                dv_dcross_local,
-                dv_dalign_local,
-                dv_dgt_local,
-                dv_dtm_local,
-            )),
-        ) = (jacobian, calib_locals)
-        else {
-            return;
-        };
+        let Some(mut jac) = jacobian else { return };
 
         let d_predicted_d_gc = -predicted.inverse(None).adjoint();
         let mut d_gc_d_state_i = Matrix9::identity();
