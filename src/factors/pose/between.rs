@@ -177,8 +177,8 @@ where
         k0: &[f64],
         k1: &[f64],
         residual: &mut [f64],
-        mut jac_k0: Option<faer::mat::MatMut<'_, f64>>,
-        mut jac_k1: Option<faer::mat::MatMut<'_, f64>>,
+        jac_k0: Option<faer::mat::MatMut<'_, f64>>,
+        jac_k1: Option<faer::mat::MatMut<'_, f64>>,
     ) {
         let se3_origin_k0 = T::from_param_slice(k0);
         let se3_origin_k1 = T::from_param_slice(k1);
@@ -227,23 +227,16 @@ where
         let (Some(j_log), Some(j_diff)) = (j_log_wrt_diff, j_diff_wrt_k1_k0) else {
             return;
         };
-        let j_log_wrt_k1_k0 = j_log * j_diff;
-
-        if let (Some(out0), Some(j_k0)) = (jac_k0.as_mut(), j_k1_k0_wrt_k0.as_ref()) {
+        // Associated as J_log · (J_diff · J_k): the other order differs in the last
+        // bits and changes the trajectory of an optimizer built on these blocks.
+        for (out, j_k) in [(jac_k0, j_k1_k0_wrt_k0), (jac_k1, j_k1_k0_wrt_k1)] {
+            let (Some(mut out), Some(j_k)) = (out, j_k) else {
+                continue;
+            };
+            let block = j_log.clone() * (j_diff.clone() * j_k);
             for i in 0..dof {
                 for j in 0..dof {
-                    *out0.rb_mut().get_mut(i, j) = (0..dof)
-                        .map(|m| j_log_wrt_k1_k0[(i, m)] * j_k0[(m, j)])
-                        .sum();
-                }
-            }
-        }
-        if let (Some(out1), Some(j_k1)) = (jac_k1.as_mut(), j_k1_k0_wrt_k1.as_ref()) {
-            for i in 0..dof {
-                for j in 0..dof {
-                    *out1.rb_mut().get_mut(i, j) = (0..dof)
-                        .map(|m| j_log_wrt_k1_k0[(i, m)] * j_k1[(m, j)])
-                        .sum();
+                    *out.rb_mut().get_mut(i, j) = block[(i, j)];
                 }
             }
         }
