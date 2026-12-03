@@ -61,7 +61,7 @@ use apex_solver::init_logger;
 use apex_solver::linalg::{ExplicitSchurVariant, JacobianMode, LinearSolverType};
 use apex_solver::optimizer::OptimizationStatus;
 use apex_solver::optimizer::levenberg_marquardt::{LevenbergMarquardt, LevenbergMarquardtConfig};
-use nalgebra::{DVector, Matrix2xX, Vector2, Vector3};
+use nalgebra::{DVector, Matrix2xX, Quaternion, Vector2, Vector3};
 
 // CSV output
 use csv::{Reader, Writer};
@@ -123,8 +123,10 @@ struct BABenchmarkResult {
     num_cameras: usize,
     num_points: usize,
     num_observations: usize,
-    initial_rmse: String,
-    final_rmse: String,
+    initial_huber_rmse: String,
+    final_huber_rmse: String,
+    initial_l2_rmse: String,
+    final_l2_rmse: String,
     time_seconds: String,
     iterations: String,
     status: String,
@@ -138,13 +140,20 @@ struct Run<'a> {
     language: &'a str,
 }
 
+#[derive(Clone, Copy)]
+struct MetricsSummary {
+    initial_huber_rmse: f64,
+    final_huber_rmse: f64,
+    initial_l2_rmse: f64,
+    final_l2_rmse: f64,
+}
+
 impl BABenchmarkResult {
     /// Create a successful benchmark result.
     fn success(
         run: Run<'_>,
         size: ProblemSize,
-        initial_rmse: f64,
-        final_rmse: f64,
+        metrics: MetricsSummary,
         time_seconds: f64,
         iterations: usize,
         status: &str,
@@ -156,8 +165,10 @@ impl BABenchmarkResult {
             num_cameras: size.cameras,
             num_points: size.points,
             num_observations: size.observations,
-            initial_rmse: format!("{:.6}", initial_rmse),
-            final_rmse: format!("{:.6}", final_rmse),
+            initial_huber_rmse: format!("{:.6}", metrics.initial_huber_rmse),
+            final_huber_rmse: format!("{:.6}", metrics.final_huber_rmse),
+            initial_l2_rmse: format!("{:.6}", metrics.initial_l2_rmse),
+            final_l2_rmse: format!("{:.6}", metrics.final_l2_rmse),
             time_seconds: format!("{:.2}", time_seconds),
             iterations: iterations.to_string(),
             status: status.to_string(),
@@ -172,8 +183,10 @@ impl BABenchmarkResult {
             num_cameras: 0,
             num_points: 0,
             num_observations: 0,
-            initial_rmse: "-".to_string(),
-            final_rmse: "-".to_string(),
+            initial_huber_rmse: "-".to_string(),
+            final_huber_rmse: "-".to_string(),
+            initial_l2_rmse: "-".to_string(),
+            final_l2_rmse: "-".to_string(),
             time_seconds: "-".to_string(),
             iterations: format!("error: {}", error),
             status: "FAILED".to_string(),
@@ -271,13 +284,21 @@ fn is_dense_schur_bench() -> bool {
 
 /// The apex-solver rows `APEX_BENCH_SCHUR` asks for.
 ///
-/// Unset keeps `for_bundle_adjustment`'s default. `explicit-dense` yields two
-/// rows on the same truncated problem — the dense solver plus the sparse
-/// explicit solver as its accuracy reference — because a dense row has no
-/// counterpart in the full-dataset table to be compared against.
+/// Unset runs both `apex-solver (Implicit)` (`ImplicitSparseSchur`) and
+/// `apex-solver (Explicit)` (`ExplicitSparseSchur / Sparse`) under matching
+/// tolerances. `explicit-dense` yields two rows on the truncated problem.
 fn apex_runs() -> Vec<ApexRun> {
     let Ok(v) = std::env::var("APEX_BENCH_SCHUR") else {
-        return vec![ApexRun::library_default()];
+        return vec![
+            ApexRun {
+                solver: "apex-solver (Implicit)",
+                ..ApexRun::library_default()
+            },
+            ApexRun {
+                solver: "apex-solver (Explicit)",
+                ..ApexRun::explicit_sparse()
+            },
+        ];
     };
 
     let runs = match v.as_str() {
@@ -387,6 +408,63 @@ struct ProblemSize {
     observations: usize,
 }
 
+struct BaKeyMap {
+    num_cameras: usize,
+    pose_keys: Vec<apex_solver::core::VarKey>,
+    intr_keys: Vec<apex_solver::core::VarKey>,
+    pt_keys: HashMap<usize, apex_solver::core::VarKey>,
+}
+
+/// Evaluate both Huber-RMSE (δ = 1 px) and raw L2-RMSE over in-front observations (`p_cam.z < 0`),
+/// matching C++ `ba_cost::ComputeMetrics` exactly.
+fn compute_bal_metrics(
+    dataset: &BalDataset,
+    poses: &[SE3],
+    intrinsics: &[(f64, f64, f64)],
+    points: &HashMap<usize, Vector3<f64>>,
+    num_cameras: usize,
+    huber_delta: f64,
+) -> (f64, f64) {
+    let mut total_huber = 0.0;
+    let mut total_l2 = 0.0;
+    let mut valid_count = 0usize;
+    let delta2 = huber_delta * huber_delta;
+
+    for obs in &dataset.observations {
+        if obs.camera_index >= num_cameras {
+            continue;
+        }
+        let Some(&pt) = points.get(&obs.point_index) else {
+            continue;
+        };
+        let p_cam = poses[obs.camera_index].act(&pt, None, None);
+        if p_cam.z >= 0.0 {
+            continue;
+        }
+        let x = -p_cam.x / p_cam.z;
+        let y = -p_cam.y / p_cam.z;
+        let r2 = x * x + y * y;
+        let (f, k1, k2) = intrinsics[obs.camera_index];
+        let distortion = 1.0 + k1 * r2 + k2 * r2 * r2;
+        let dx = f * distortion * x - obs.x;
+        let dy = f * distortion * y - obs.y;
+        let s = dx * dx + dy * dy;
+        total_l2 += s;
+        total_huber += if s <= delta2 {
+            s
+        } else {
+            2.0 * huber_delta * s.sqrt() - delta2
+        };
+        valid_count += 1;
+    }
+
+    if valid_count == 0 {
+        return (0.0, 0.0);
+    }
+    let denom = valid_count as f64;
+    ((total_huber / denom).sqrt(), (total_l2 / denom).sqrt())
+}
+
 /// Build the SelfCalibration BA problem: an SE3 pose and 3-parameter
 /// intrinsics per camera, an eliminated `Rn` landmark per point, one
 /// Huber(1 px) projection factor per observation, camera 0 fixed for gauge
@@ -397,7 +475,10 @@ struct ProblemSize {
 /// `tests/schur_ba_agreement.rs` already uses — so a dense-mode row can run on
 /// a subset whose Hessian actually fits densely. `None` keeps the whole
 /// dataset, which is what every sparse row uses.
-fn build_ba_problem(dataset: &BalDataset, run: ApexRun) -> Result<(Problem, ProblemSize), String> {
+fn build_ba_problem(
+    dataset: &BalDataset,
+    run: ApexRun,
+) -> Result<(Problem, ProblemSize, BaKeyMap), String> {
     let num_cameras = run
         .max_cameras
         .unwrap_or(dataset.cameras.len())
@@ -501,7 +582,13 @@ fn build_ba_problem(dataset: &BalDataset, run: ApexRun) -> Result<(Problem, Prob
         points: pt_keys.len(),
         observations: observations.len(),
     };
-    Ok((problem, size))
+    let keys = BaKeyMap {
+        num_cameras,
+        pose_keys,
+        intr_keys,
+        pt_keys,
+    };
+    Ok((problem, size, keys))
 }
 
 /// Implementation of Apex Solver BA (runs in separate thread)
@@ -515,7 +602,7 @@ fn apex_solver_ba_impl(dataset_name: &str, dataset_path: &str, run: ApexRun) -> 
         }
     };
 
-    let (mut problem, size) = match build_ba_problem(&dataset, run) {
+    let (mut problem, size, keys) = match build_ba_problem(&dataset, run) {
         Ok(built) => built,
         Err(e) => {
             error!("Failed to build BA problem: {}", e);
@@ -527,11 +614,47 @@ fn apex_solver_ba_impl(dataset_name: &str, dataset_path: &str, run: ApexRun) -> 
         dataset_name, size.cameras, size.points, size.observations, run.jacobian_mode
     );
 
-    // Use the same tuned config as bin/bundle_adjustment.rs for consistent
-    // results; `run` overrides only which Schur solver it uses.
+    let init_poses: Vec<SE3> = dataset
+        .cameras
+        .iter()
+        .take(keys.num_cameras)
+        .map(|cam| {
+            let axis_angle = Vector3::new(cam.rotation.x, cam.rotation.y, cam.rotation.z);
+            let translation = Vector3::new(cam.translation.x, cam.translation.y, cam.translation.z);
+            SE3::from_translation_so3(translation, axis_angle_to_so3(&axis_angle))
+        })
+        .collect();
+    let init_intr: Vec<(f64, f64, f64)> = dataset
+        .cameras
+        .iter()
+        .take(keys.num_cameras)
+        .map(|cam| (cam.focal_length, cam.k1, cam.k2))
+        .collect();
+    let init_points: HashMap<usize, Vector3<f64>> = keys
+        .pt_keys
+        .keys()
+        .map(|&idx| {
+            let p = &dataset.points[idx].position;
+            (idx, Vector3::new(p.x, p.y, p.z))
+        })
+        .collect();
+    let (initial_huber_rmse, initial_l2_rmse) = compute_bal_metrics(
+        &dataset,
+        &init_poses,
+        &init_intr,
+        &init_points,
+        keys.num_cameras,
+        1.0,
+    );
+
+    // Fair shared BA budget & tolerances across solvers; disable parameter_tolerance
+    // because degenerate BAL focal lengths (~1e9..1e11) inflate global ||x||.
     let mut config = LevenbergMarquardtConfig::for_bundle_adjustment()
         .with_linear_solver_type(run.linear_solver_type)
-        .with_schur_variant(run.schur_variant);
+        .with_schur_variant(run.schur_variant)
+        .with_max_iterations(20)
+        .with_cost_tolerance(1e-6)
+        .with_parameter_tolerance(0.0);
 
     // `APEX_BENCH_MAX_ITERS` raises the optimizer's iteration cap. A solver
     // whose steps are cheaper but less exact trades iteration count for time,
@@ -567,15 +690,59 @@ fn apex_solver_ba_impl(dataset_name: &str, dataset_path: &str, run: ApexRun) -> 
     };
     let elapsed_seconds = start.elapsed().as_secs_f64();
 
-    // Compute initial and final RMSE from solver costs.
-    // Solver cost = 0.5 * sum ||r_i||², so MSE = mean ||r_i||² = 2 * cost / n.
-    let num_obs = size.observations as f64;
-    let initial_mse = 2.0 * result.initial_cost / num_obs;
-    let initial_rmse = initial_mse.sqrt();
-    let final_mse = 2.0 * result.final_cost / num_obs;
-    let final_rmse = final_mse.sqrt();
+    let final_poses: Vec<SE3> = keys
+        .pose_keys
+        .iter()
+        .map(|&k| {
+            let v = result.parameters[k].to_dvector();
+            SE3::from_translation_quaternion(
+                Vector3::new(v[0], v[1], v[2]),
+                Quaternion::new(v[3], v[4], v[5], v[6]),
+            )
+        })
+        .collect();
+    let final_intr: Vec<(f64, f64, f64)> = keys
+        .intr_keys
+        .iter()
+        .map(|&k| {
+            let v = result.parameters[k].to_dvector();
+            (v[0], v[1], v[2])
+        })
+        .collect();
+    let final_points: HashMap<usize, Vector3<f64>> = keys
+        .pt_keys
+        .iter()
+        .map(|(&idx, &k)| {
+            let v = result.parameters[k].to_dvector();
+            (idx, Vector3::new(v[0], v[1], v[2]))
+        })
+        .collect();
+    let (final_huber_rmse, final_l2_rmse) = compute_bal_metrics(
+        &dataset,
+        &final_poses,
+        &final_intr,
+        &final_points,
+        keys.num_cameras,
+        1.0,
+    );
 
     let converged = is_converged(&result.status);
+    info!(
+        "  {} [{}]: huber {:.4}->{:.4}, l2 {:.4}->{:.4}, {:.2}s, {} iters ({})",
+        dataset_name,
+        run.solver,
+        initial_huber_rmse,
+        final_huber_rmse,
+        initial_l2_rmse,
+        final_l2_rmse,
+        elapsed_seconds,
+        result.iterations,
+        if converged {
+            "CONVERGED"
+        } else {
+            "NOT_CONVERGED"
+        }
+    );
 
     BABenchmarkResult::success(
         Run {
@@ -588,8 +755,12 @@ fn apex_solver_ba_impl(dataset_name: &str, dataset_path: &str, run: ApexRun) -> 
             points: size.points,
             observations: size.observations,
         },
-        initial_rmse,
-        final_rmse,
+        MetricsSummary {
+            initial_huber_rmse,
+            final_huber_rmse,
+            initial_l2_rmse,
+            final_l2_rmse,
+        },
         elapsed_seconds,
         result.iterations,
         if converged {
@@ -609,8 +780,10 @@ struct CppBAResult {
     num_cameras: usize,
     num_points: usize,
     num_observations: usize,
-    initial_rmse: f64,
-    final_rmse: f64,
+    initial_huber_rmse: f64,
+    final_huber_rmse: f64,
+    initial_l2_rmse: f64,
+    final_l2_rmse: f64,
     time_ms: f64,
     iterations: usize,
     status: String,
@@ -798,8 +971,12 @@ fn parse_cpp_ba_results(
                 points: cpp_result.num_points,
                 observations: cpp_result.num_observations,
             },
-            cpp_result.initial_rmse,
-            cpp_result.final_rmse,
+            MetricsSummary {
+                initial_huber_rmse: cpp_result.initial_huber_rmse,
+                final_huber_rmse: cpp_result.final_huber_rmse,
+                initial_l2_rmse: cpp_result.initial_l2_rmse,
+                final_l2_rmse: cpp_result.final_l2_rmse,
+            },
             cpp_result.time_ms / 1000.0, // Convert ms to seconds
             cpp_result.iterations,
             &cpp_result.status,
@@ -847,6 +1024,20 @@ fn run_cpp_ba_benchmarks(dataset_name: &str, dataset_path: &str) -> Vec<BABenchm
         match run_cpp_benchmark(exe_name, &build_dir, &abs_dataset_path, extra_env) {
             Ok(csv_path) => match parse_cpp_ba_results(&csv_path, dataset_name) {
                 Ok(results) => {
+                    for r in &results {
+                        info!(
+                            "  {} [{}]: huber {}->{}, l2 {}->{}, {}s, {} iters ({})",
+                            r.dataset,
+                            r.solver,
+                            r.initial_huber_rmse,
+                            r.final_huber_rmse,
+                            r.initial_l2_rmse,
+                            r.final_l2_rmse,
+                            r.time_seconds,
+                            r.iterations,
+                            r.status
+                        );
+                    }
                     all_results.extend(results);
                 }
                 Err(e) => {
@@ -931,20 +1122,30 @@ fn print_comparison_table(results: &[BABenchmarkResult]) {
                 info_result.num_points,
                 info_result.num_observations
             );
-            info!("{}", "-".repeat(150));
+            info!("{}", "-".repeat(175));
             info!(
-                "{:<20} {:<10} {:<15} {:<15} {:<15} {:<10} {:<12}",
-                "Solver", "Language", "Initial RMSE", "Final RMSE", "Time (s)", "Iters", "Status"
+                "{:<24} {:<8} {:<15} {:<15} {:<15} {:<15} {:<12} {:<8} {:<12}",
+                "Solver",
+                "Lang",
+                "Init Huber",
+                "Final Huber",
+                "Init L2",
+                "Final L2",
+                "Time (s)",
+                "Iters",
+                "Status"
             );
-            info!("{}", "-".repeat(150));
+            info!("{}", "-".repeat(175));
 
             for result in dataset_results {
                 info!(
-                    "{:<20} {:<10} {:<15} {:<15} {:<15} {:<10} {:<12}",
+                    "{:<24} {:<8} {:<15} {:<15} {:<15} {:<15} {:<12} {:<8} {:<12}",
                     result.solver,
                     result.language,
-                    result.initial_rmse,
-                    result.final_rmse,
+                    result.initial_huber_rmse,
+                    result.final_huber_rmse,
+                    result.initial_l2_rmse,
+                    result.final_l2_rmse,
                     result.time_seconds,
                     result.iterations,
                     result.status
