@@ -3,10 +3,10 @@
 **Hardware**: Apple Mac mini M4 (10 cores), 32 GB RAM, macOS
 **Build**: Rust 1.100.1 (`opt-level=3`, LTO); C++ `-O3 -DNDEBUG -march=native`
 **Solvers**:
-- **Pose Graph Optimization** (measured **2026-12-03**): **apex-solver 1.7.0**, **factrs 0.3.0**, **tiny-solver 0.19.0**, **Ceres 2.2.0**, **GTSAM 4.3.0**, **g2o 20241228**, with **Eigen 5.0.1** for all C++ solvers. apex uses sparse Cholesky for pose graphs.
-- **Bundle Adjustment & Schur Comparison** (retained from **2026-09-29 / 2026-09-27**): apex-solver 1.5.0 (`ImplicitSparseSchur` default, Schur-Jacobi preconditioner, PCG forcing sequence $\eta = 10^{-2}$; BA pipeline unchanged since `13518e0`) with Ceres 2.2.0, GTSAM 4.3.0, and g2o 20241228.
-**Methodology**: reported as **mean ± std** over 5 independent runs (`run_repeated.sh`). Timing covers the `optimize()` call only — graph parsing, SPD repair, and metric evaluation are excluded. Bundle adjustment uses a 10-minute timeout per solver.
-**Metrics**: Pose graph optimization uses the **information-weighted geodesic $\chi^2$ objective** $\chi^2 = \sum_{(i,j)\in\mathcal{E}} r_{ij}^\top \Omega_{ij} r_{ij}$ and **reduced chi-squared** $\chi^2_\nu = \chi^2 / (d\cdot(m - n + 1))$ ($d = 3$ for SE2, $d = 6$ for SE3, with 1 pose anchored for gauge freedom), following the pose graph optimization literature ([SE-Sync, Rosen et al. IJRR 2019](https://david-m-rosen.github.io/publication/sesync-ijrr/SESync-IJRR.pdf); [Carlone et al. ICRA 2015](https://dellaert.github.io/files/Carlone15icra1.pdf)). Bundle adjustment uses reprojection RMSE and runtime ([arXiv:2409.12190](https://arxiv.org/abs/2409.12190)).
+- **Pose Graph Optimization** (measured **2026-12-03**, $n = 5$ runs): **apex-solver 1.7.0**, **factrs 0.3.0**, **tiny-solver 0.19.0**, **Ceres 2.2.0**, **GTSAM 4.3.0**, **g2o 20241228**, with **Eigen 5.0.1** for all C++ solvers. apex uses sparse Cholesky for pose graphs.
+- **Bundle Adjustment** (measured **2026-12-03**, $n = 3$ runs): **apex-solver 1.7.0** (both `ImplicitSparseSchur` matrix-free PCG and `ExplicitSparseSchur` direct sparse Cholesky), **Ceres 2.2.0** (`ITERATIVE_SCHUR`), **GTSAM 4.3.0**, and **g2o 20241228**.
+**Methodology**: reported as **mean ± std** over 5 independent runs (odometry) or 3 independent runs (BA) (`run_repeated.sh`). Timing covers the `optimize()` call only — graph/BAL parsing, SPD repair, and metric evaluation are excluded. Bundle adjustment uses a 10-minute timeout per solver.
+**Metrics**: Pose graph optimization uses the **information-weighted geodesic $\chi^2$ objective** $\chi^2 = \sum_{(i,j)\in\mathcal{E}} r_{ij}^\top \Omega_{ij} r_{ij}$ and **reduced chi-squared** $\chi^2_\nu = \chi^2 / (d\cdot(m - n + 1))$ ($d = 3$ for SE2, $d = 6$ for SE3, with 1 pose anchored for gauge freedom), following the pose graph optimization literature ([SE-Sync, Rosen et al. IJRR 2019](https://david-m-rosen.github.io/publication/sesync-ijrr/SESync-IJRR.pdf); [Carlone et al. ICRA 2015](https://dellaert.github.io/files/Carlone15icra1.pdf)). Bundle adjustment reports both the **Huber-robustified reprojection RMSE** ($\delta = 1$ px, the actual optimized objective) and raw **L2 reprojection RMSE** (in px) over valid in-front-of-camera observations ([arXiv:2409.12190](https://arxiv.org/abs/2409.12190)).
 
 Solution cost / $\chi^2$ is deterministic for a fixed input and algorithm, so its std is zero; the error bars reflect runtime variation.
 
@@ -101,95 +101,69 @@ On `cubicle.g2o`, 5,021 of 16,869 edges have raw indefinite information matrices
 
 ## Bundle Adjustment (Self-Calibration)
 
-Large-scale BAL datasets, optimizing **camera poses, 3D landmarks, and camera
-intrinsics simultaneously**, Huber loss (δ = 1 px) for every solver. apex-solver
-runs its library default, the **matrix-free Schur complement** (`ImplicitSparseSchur`:
-neither `JᵀJ` nor `S` is formed; the reduced operator is applied straight from `J`
-inside PCG, Schur-Jacobi preconditioner, forcing sequence η = 1e-2), capped at 20
-LM iterations (21 evaluations). **Bold** = best RMSE / fastest time per dataset.
+Large-scale BAL datasets optimizing **camera poses, 3D landmarks, and camera
+intrinsics ($f, k_1, k_2$) simultaneously** under Huber loss ($\delta = 1$ px)
+with camera 0 anchored for gauge freedom (`g2o` fixes camera intrinsics and uses
+numerical Jacobians). Both `apex-solver` Schur modes are benchmarked directly:
+- **Implicit** (`ImplicitSparseSchur`): matrix-free Schur complement inside PCG
+  (Schur-Jacobi preconditioner, forcing sequence $\eta = 10^{-2}$).
+- **Explicit** (`ExplicitSparseSchur / Sparse`): assembles the reduced camera
+  Schur complement `S` explicitly and factors it with sparse Cholesky.
+
+All self-calibrating solvers share a uniform **20-iteration cap** and
+`1e-6` relative/cost tolerance (`parameter_tolerance = 0.0` in apex-solver and
+Ceres so degenerate BAL focal lengths `~1e9–1e11` do not trigger false early
+termination). External evaluation produces **identical initial Huber-RMSE and
+L2-RMSE across all 5 solvers on every dataset** (`Ladybug: 2.6241 / 13.5175`,
+`Trafalgar: 3.9593 / 14.7530`, `Dubrovnik: 3.9781 / 12.9750`,
+`Venice: 3.2337 / 10.1283` px). **Bold** = best Huber-RMSE / fastest time per dataset.
 
 ![Bundle adjustment benchmark](plots/ba_benchmark.png)
 
 *[Interactive version](plots/ba_benchmark.html)*
 
-*Bars: apex-solver from the fresh 1.5.0 runs (2026-09-29); Ceres / GTSAM / g2o show the
-2026-09-27 session means ± std recorded in the table below (the session's per-run CSVs
-were not retained).*
+*Bars: 3 fresh runs per solver measured **2026-12-03** (mean ± std). `Venice` GTSAM timed out after 10 minutes.*
 
-| Dataset | Solver | Cameras | Landmarks | Observations | Final RMSE (px) | Time (s) | Iters |
-|---|---|---|---|---|---|---|---|
+| Dataset | Solver | Cameras | Landmarks | Observations | Final Huber-RMSE (px) | Final L2-RMSE (px) | Time (s) | Iters |
+|---|---|---|---|---|---|---|---|---|
 | **Ladybug** |
-| | apex-solver | 1,723 | 156,502 | 678,718 | 0.8747 ± 0.0000 | 21.0 ± 1.4 | 21 |
-| | Ceres (iterative_schur) | 1,723 | 156,502 | 678,718 | 1.1676 ± 0.0012 | **19.0 ± 1.8** | 101 |
-| | GTSAM | 1,723 | 156,502 | 678,718 | **0.6372 ± 0.0000** | 97.3 ± 0.4 | 16 |
-| | g2o | 1,723 | 156,502 | 678,718 | 13.5074 ± 0.0000 | 150.8 ± 0.2 | 20 |
+| | apex-solver (Implicit) | 1,723 | 156,502 | 678,718 | 0.8830 ± 0.0000 | 6.5584 | 29.5 ± 0.9 | 21 |
+| | apex-solver (Explicit) | 1,723 | 156,502 | 678,718 | 0.9142 ± 0.0000 | 28.6773 | 56.3 ± 1.5 | 21 |
+| | Ceres (`iterative_schur`) | 1,723 | 156,502 | 678,718 | **0.8752 ± 0.0002** | **1.1721** | **6.6 ± 0.4** | 21 |
+| | GTSAM | 1,723 | 156,502 | 678,718 | 0.9013 ± 0.0000 | 1.2013 | 97.1 ± 0.6 | 16 |
+| | g2o | 1,723 | 156,502 | 678,718 | 2.6231 ± 0.0000 | 13.5074 | 150.9 ± 0.2 | 20 |
 | **Trafalgar** |
-| | apex-solver | 257 | 65,132 | 225,911 | 0.7728 ± 0.0000 | 14.8 ± 1.0 | 21 |
-| | Ceres (iterative_schur) | 257 | 65,132 | 225,911 | 1.3082 ± 0.0135 | 45.6 ± 7.1 | 101 |
-| | GTSAM | 257 | 65,132 | 225,911 | **0.6242 ± 0.0000** | **14.1 ± 0.1** | 26 |
-| | g2o | 257 | 65,132 | 225,911 | 8.1506 ± 0.0000 | 16.2 ± 0.1 | 20 |
+| | apex-solver (Implicit) | 257 | 65,132 | 225,911 | 0.7732 ± 0.0000 | **1.0139** | 12.6 ± 0.0 | 21 |
+| | apex-solver (Explicit) | 257 | 65,132 | 225,911 | **0.7720 ± 0.0000** | 1.0171 | **4.6 ± 0.0** | 21 |
+| | Ceres (`iterative_schur`) | 257 | 65,132 | 225,911 | 0.8411 ± 0.0013 | 1.3150 | 9.1 ± 1.1 | 21 |
+| | GTSAM | 257 | 65,132 | 225,911 | 0.8832 ± 0.0000 | 1.5081 | 8.7 ± 0.1 | 20 |
+| | g2o | 257 | 65,132 | 225,911 | 2.5303 ± 0.0000 | 8.1506 | 19.3 ± 0.1 | 20 |
 | **Dubrovnik** |
-| | apex-solver | 356 | 226,730 | 1,255,268 | 0.7432 ± 0.0000 | 94.7 ± 5.9 | 21 |
-| | Ceres (iterative_schur) | 356 | 226,730 | 1,255,268 | 1.0036 ± 0.0000 | 78.4 ± 6.7 | 101 |
-| | GTSAM | 356 | 226,730 | 1,255,268 | **0.5476 ± 0.0000** | 74.4 ± 0.3 | 29 |
-| | g2o | 356 | 226,730 | 1,255,268 | 12.1678 ± 0.0000 | **34.7 ± 0.1** | 20 |
+| | apex-solver (Implicit) | 356 | 226,730 | 1,255,268 | **0.7434 ± 0.0000** | **0.9267** | 84.3 ± 1.2 | 21 |
+| | apex-solver (Explicit) | 356 | 226,730 | 1,255,268 | 0.7441 ± 0.0000 | 0.9285 | 39.1 ± 0.2 | 21 |
+| | Ceres (`iterative_schur`) | 356 | 226,730 | 1,255,268 | 0.7755 ± 0.0000 | 1.0013 | 51.1 ± 6.3 | 21 |
+| | GTSAM | 356 | 226,730 | 1,255,268 | 0.7758 ± 0.0000 | 1.0024 | 42.9 ± 0.2 | 20 |
+| | g2o | 356 | 226,730 | 1,255,268 | 3.8402 ± 0.0000 | 12.1678 | **34.9 ± 0.1** | 20 |
 | **Venice** |
-| | apex-solver | 1,778 | 993,923 | 5,001,946 | **0.7451 ± 0.0000** | **19.2 ± 1.5** | 2 |
-| | Ceres | 1,778 | 993,923 | 5,001,946 | TIMEOUT | TIMEOUT | - |
-| | GTSAM | 1,778 | 993,923 | 5,001,946 | TIMEOUT | TIMEOUT | - |
-| | g2o | 1,778 | 993,923 | 5,001,946 | 10.1261 ± 0.0000 | 245.7 ± 0.6 | 20 |
-
-apex also initializes the focal length by self-calibration, so its starting RMSE is
-lower than the Ceres / g2o rows' (e.g. Dubrovnik 3.98 px vs 12.98 px); GTSAM's harness
-starts lower still (2.81 px). This table's apex rows are **5 fresh apex-only runs at
-1.5.0 (2026-09-29)**; the Ceres / GTSAM / g2o rows are the 2026-09-27 session's
-measurements, carried over unchanged (solver numerics are identical since `13518e0`). The
-Schur solver comparison below re-measures apex alone, so its ImplicitSparseSchur numbers
-can differ from this table by the session-to-session thermal drift this protocol documents
-(up to ~20%, worst on Venice's 2-iteration solve — 19.2 s here vs 15.9 s there).
+| | apex-solver (Implicit) | 1,778 | 993,923 | 5,001,946 | **0.6840 ± 0.0000** | 0.8499 | 336.6 ± 0.4 | 21 |
+| | apex-solver (Explicit) | 1,778 | 993,923 | 5,001,946 | 0.6844 ± 0.0000 | **0.8490** | 425.1 ± 24.0 | 21 |
+| | Ceres (`iterative_schur`) | 1,778 | 993,923 | 5,001,946 | 0.6925 ± 0.0000 | 0.8580 | **84.1 ± 2.0** | 21 |
+| | GTSAM | 1,778 | 993,923 | 5,001,946 | TIMEOUT | TIMEOUT | TIMEOUT | - |
+| | g2o | 1,778 | 993,923 | 5,001,946 | 3.2330 ± 0.0000 | 10.1261 | 252.6 ± 5.6 | 20 |
 
 **Observations**:
-- **Iteration counts are shaped by the parameter-tolerance test, not only by
-  convergence.** apex (like Ceres) stops when `‖Δx‖ ≤ 1e-8·(‖x‖ + 1e-8)` over the whole
-  parameter vector, and three of these BAL files contain a few degenerate cameras
-  (focal length 1.1e10 on Trafalgar, 2.9e9 on Dubrovnik, 3.7e11 on Venice, against
-  ~1e3 elsewhere). They set `‖x‖` alone, turning the test into an *absolute* step
-  threshold of ≈ 110 / 40 / 5 900. Venice therefore stops after **2** iterations for every
-  apex solver, and the explicit solver's 10–11 iterations on Trafalgar / Dubrovnik are the
-  first step shorter than that threshold — not convergence (implicit keeps going and ends
-  at a *lower* cost there, e.g. Trafalgar 6.746e4 vs 6.863e4). Ladybug (‖x‖ = 3.1e5) is
-  unaffected: every solver runs to the cap.
-- **Scalability**: apex-solver is the only solver besides g2o to finish **Venice**
-  (5 M observations) inside the 10-minute timeout — 0.745 px in 19 s, i.e. 2 LM
-  iterations ended by the test above; Ceres and GTSAM both time out, and g2o barely
-  moves (10.128 → 10.126 px in 246 s over 20 iterations).
-- **Accuracy — GTSAM 4.3 leads on the three datasets it finishes**: Ladybug 0.637 vs
-  apex 0.875 px, Trafalgar 0.624 vs 0.773, Dubrovnik 0.548 vs 0.743. This is the open
-  item on this benchmark; the forcing-sequence inexactness accounts for ~1 % of it (the
-  exact `ExplicitSparseSchur` lands within 1.2 % of the implicit RMSE, table below),
-  so it is a genuine difference in the optimum reached, not a tolerance artefact.
-- **Speed**: apex is fastest on Venice (19.2 s), within 1.10× of the fastest on Ladybug
-  (21.0 s vs Ceres 19.0 s, whose RMSE is 1.17 px) and level with GTSAM on Trafalgar
-  (14.8 vs 14.1 s); GTSAM is faster on Dubrovnik (74 vs 95 s). The row-parallel implicit
-  operator (Exp 008) took 16-31 % off apex's Ladybug / Trafalgar / Dubrovnik times at
-  identical RMSE and iteration counts; see `benchmarking_results/baseline_vs_current_m4.md`.
-- **Why apex's BA times are higher than in the previous edition** (Trafalgar 6.3 s →
-  14.8 s, Dubrovnik 31.5 s → 95 s): commit `f078711` fixed the gauge-fixed camera
-  being solved as a free variable and zeroed afterwards. Before it, LM's step-quality
-  check compared the model decrease of one step with the cost change of another and
-  stopped early (9 / 17 iterations) at a worse optimum; with the fix every dataset
-  reaches a **lower** RMSE (Trafalgar 0.798 → 0.773, Dubrovnik 0.769 → 0.743), but the
-  implicit solver now runs to the iteration cap. See
-  `benchmarking_results/verification_post_a3ef66d.md` §6.
-- **g2o** never meaningfully reduces reprojection error within its 20-iteration cap.
+- **Unified Huber-RMSE objective reveals true solver accuracy:** In earlier editions, GTSAM reported $\sqrt{\text{graph.error()}/N}$ (which omitted the `2×` factor because GTSAM factors already multiply by `0.5`, shrinking its numbers by $\sqrt{2}$), while Ceres and `g2o` reported raw L2 pixel RMSE instead of Huber loss. Under identical residual evaluation on all 5 solvers:
+  - **`apex-solver` reaches the lowest Huber-RMSE on 3 of 4 datasets**: **Trafalgar** (`0.7720` Explicit / `0.7732` Implicit vs Ceres `0.8411`, GTSAM `0.8832`), **Dubrovnik** (`0.7434` Implicit / `0.7441` Explicit vs Ceres `0.7755`, GTSAM `0.7758`), and **Venice** (`0.6840` Implicit / `0.6844` Explicit vs Ceres `0.6925`, GTSAM `TIMEOUT`).
+  - On **Ladybug**, Ceres (`0.8752`) slightly edges `apex-solver (Implicit)` (`0.8830`), while `apex-solver` beats GTSAM in both Huber-RMSE (`0.8830` vs `0.9013`) and speed (`29.5 s` vs `97.1 s`, **3.3× faster**).
+- **Implicit vs. Explicit Schur scaling regimes:**
+  - **Small camera count / high observation density (`Trafalgar` 257 cams, `Dubrovnik` 356 cams):** `apex-solver (Explicit)` is **2.2–2.7× faster than `Implicit`** (`4.6 s` vs `12.6 s` on Trafalgar; `39.1 s` vs `84.3 s` on Dubrovnik) and beats both Ceres (`9.1 s` / `51.1 s`) and GTSAM (`8.7 s` / `42.9 s`) on **both speed and accuracy**. When camera DOF is small (~2.3k–3.2k), factoring the explicit Schur matrix directly avoids streaming over 226k–1.26M observations inside every PCG iteration.
+  - **Large camera count (`Ladybug` 1,723 cams, `Venice` 1,778 cams):** `apex-solver (Implicit)` pulls ahead of `Explicit` (`29.5 s` vs `56.3 s` on Ladybug; `336.6 s` vs `425.1 s` on Venice), finishes **Venice** cleanly across all 20 iterations (`0.6840` px) while GTSAM hits the 10-minute timeout, and shows the main remaining speed gap against Ceres (`6.6 s` / `84.1 s` via C++ `ITERATIVE_SCHUR`).
+- **Degenerate focal lengths & L2 tail:** Three BAL files contain extreme cameras (`f ~ 1e9–1e11`); disabling `parameter_tolerance` (`0.0`) prevents Venice from aborting prematurely after 2 iterations (improving Huber-RMSE from `0.7451` to `0.6840` px). On Ladybug, a small outlier tail raises `apex-solver`'s unweighted L2-RMSE (`6.56` / `28.68` px) even as its Huber-RMSE reaches `0.8830` / `0.9142` px.
+- **g2o** optimizes poses and landmarks only (fixed intrinsics, finite-difference Jacobians) and makes minimal progress within 20 iterations.
 
-### Schur solver comparison
+### Schur solver comparison (historical 1.5.0 sweep, `parameter_tolerance = 1e-8`)
 
-All four sparse Schur configurations on the same four datasets, 3 runs each,
-`APEX_BENCH_RUST_ONLY=1`, same machine and revision as above.
-`ExplicitSparseSchur / Sparse` solves the reduced system exactly and is the RMSE
-reference; the two PCG paths stop on the forcing sequence, so their steps are
-deliberately inexact.
+Historical comparison of all four internal Schur variants (1.5.0, `APEX_BENCH_RUST_ONLY=1`, 3 runs each; note `Explicit / Sparse` stopped early at 10–11 iters on Trafalgar/Dubrovnik and all 4 variants stopped at 2 iters on Venice due to `parameter_tolerance = 1e-8` interacting with large focal lengths, superseded by the `parameter_tolerance = 0.0` runs above):
 
 | Dataset | Solver | Final RMSE | Time (s) | Iters | × Sparse |
 |---|---|---|---|---|---|
@@ -235,13 +209,13 @@ of them would be ~485k × 485k; it is for problems of a few thousand DOF
 ## Reproducing
 
 ```bash
-# 5 runs each (Rust and C++ solvers), raw per-run CSVs archived to output/runs/
+# Repeated runs (Rust and C++ solvers), raw per-run CSVs archived to output/runs/
 bash benches/tools/run_repeated.sh odometry_pose_benchmark 5
-bash benches/tools/run_repeated.sh bundle_adjustment_benchmark 5   # ~3 h: Venice times out Ceres and GTSAM
+bash benches/tools/run_repeated.sh bundle_adjustment_benchmark 3   # ~2 h: Venice times out GTSAM
 
-# apex-only re-measure (what the 1.5.0 rows use)
+# Rust-only re-measure
 APEX_BENCH_RUST_ONLY=1 bash benches/tools/run_repeated.sh odometry_pose_benchmark 5
-APEX_BENCH_RUST_ONLY=1 bash benches/tools/run_repeated.sh bundle_adjustment_benchmark 5
+APEX_BENCH_RUST_ONLY=1 bash benches/tools/run_repeated.sh bundle_adjustment_benchmark 3
 
 # Schur solver comparison (apex only)
 for v in sparse chunked explicit-iterative iterative; do
@@ -249,11 +223,11 @@ for v in sparse chunked explicit-iterative iterative; do
 done
 
 # aggregate to output/*_aggregated.csv and render doc/plots/*.{html,png}
-uv run --with plotly --with kaleido --with pandas benches/tools/plot_benchmarks.py odometry
+uv run --with plotly --with kaleido --with pandas benches/tools/plot_benchmarks.py
 ```
 
-Passing `odometry` renders `doc/plots/odometry_benchmark.*` directly from all 6
-solvers' fresh runs in `output/runs/`. If the C++ solvers or harnesses are modified,
+Both `odometry_benchmark.*` and `ba_benchmark.*` are rendered directly from the
+archived runs in `output/runs/`. If the C++ solvers or harnesses are modified,
 rebuild `benches/cpp_comparison/build/` (or delete it so the benchmark runner
 re-invokes CMake).
 
@@ -266,7 +240,7 @@ to `ceres_ba_benchmark` so the two sides compare the same conceptual solver:
 
 | `APEX_BENCH_SCHUR` | apex-solver | Ceres (`CERES_LINEAR_SOLVER`) |
 |---|---|---|
-| unset (default) | library default: `ImplicitSparseSchur` | Ceres default (`iterative_schur` in the harness) |
+| unset (default) | both `ImplicitSparseSchur` & `ExplicitSparseSchur / Sparse` | Ceres default (`iterative_schur` in the harness) |
 | `sparse` | `ExplicitSparseSchur` / `Sparse` | `sparse_schur` (`SPARSE_SCHUR`) |
 | `chunked` | `ExplicitSparseSchur` / `Chunked` | `sparse_schur` (algebraically identical `S`) |
 | `iterative` | `ImplicitSparseSchur` | `iterative_schur` (`ITERATIVE_SCHUR` + `SCHUR_JACOBI`) |
