@@ -41,9 +41,20 @@ PLOT_DIR = REPO_ROOT / "doc" / "plots"
 CARRIED_DIR = REPO_ROOT / "benches" / "tools" / "carried"
 
 # Stable solver order and colours so both figures read the same way.
-SOLVER_ORDER = ["apex-solver", "factrs", "tiny-solver", "Ceres", "GTSAM", "g2o"]
+SOLVER_ORDER = [
+    "apex-solver",
+    "apex-solver (Implicit)",
+    "apex-solver (Explicit)",
+    "factrs",
+    "tiny-solver",
+    "Ceres",
+    "GTSAM",
+    "g2o",
+]
 SOLVER_COLOR = {
     "apex-solver": "#4C78A8",
+    "apex-solver (Implicit)": "#4C78A8",
+    "apex-solver (Explicit)": "#6BAED6",
     "factrs": "#72B7B2",
     "tiny-solver": "#54A24B",
     "Ceres": "#EECA3B",
@@ -259,22 +270,36 @@ def build_odometry() -> None:
 def build_ba() -> None:
     print("bundle adjustment:")
     df = load_runs("bundle_adjustment_benchmark")
-    df = df[df["dataset"].isin(DATASETS_BA)]
-    df["solver"] = df["solver"].replace({"Apex-Solver": "apex-solver", "Gtsam": "GTSAM"})
+    df = df[df["dataset"].isin(DATASETS_BA)].copy()
+    df["solver"] = df["solver"].replace(
+        {
+            "Apex-Solver": "apex-solver (Implicit)",
+            "Ceres (iterative_schur)": "Ceres",
+            "Gtsam": "GTSAM",
+        }
+    )
+    # Exclude failed/timed-out rows so they neither bias counts nor plot empty error bars.
+    for col in ("final_huber_rmse", "final_l2_rmse", "time_seconds"):
+        df[col] = _numeric(df[col])
+    df = df[df["time_seconds"].notna() & df["final_huber_rmse"].notna()]
 
-    agg = aggregate(df, ["final_rmse", "time_seconds"])
+    agg = aggregate(df, ["final_huber_rmse", "final_l2_rmse", "time_seconds"])
     carried = carried_rows("ba")
     if not carried.empty:
-        agg = pd.concat([agg[agg["solver"] == "apex-solver"], carried], ignore_index=True)
+        agg = pd.concat(
+            [agg[agg["solver"].str.startswith("apex-solver")], carried],
+            ignore_index=True,
+        )
     agg.to_csv(OUT_DIR / "ba_aggregated.csv", index=False)
     print(f"  wrote output/ba_aggregated.csv ({len(agg)} rows)")
 
     datasets = [d for d in DATASETS_BA if d in set(agg["dataset"])]
     labels = {
-        "apex-solver": "apex-solver (LM + implicit Schur, matrix-free PCG)",
+        "apex-solver (Implicit)": "apex-solver Implicit (LM + matrix-free PCG Schur)",
+        "apex-solver (Explicit)": "apex-solver Explicit (LM + sparse Cholesky Schur)",
         "Ceres": "Ceres (LM + ITERATIVE_SCHUR)",
-        "GTSAM": "GTSAM (LM, multifrontal)",
-        "g2o": "g2o (LM + BlockSolver_6_3, Schur)",
+        "GTSAM": "GTSAM (LM + multifrontal Cholesky)",
+        "g2o": "g2o (LM + BlockSolver_6_3, fixed intrinsics)",
     }
     fig = make_subplots(
         rows=2,
@@ -282,26 +307,26 @@ def build_ba() -> None:
         shared_xaxes=True,
         vertical_spacing=0.10,
         subplot_titles=(
-            "Final reprojection RMSE, lower is better — cameras, landmarks and "
-            "intrinsics optimized jointly (Huber loss, δ = 1 px)",
+            "Final Huber reprojection RMSE (δ = 1 px), lower is better — unified objective across all solvers",
             "Runtime per solve, lower is better",
         ),
     )
-    for tr in _bar_traces(agg, datasets, "final_rmse_mean", "final_rmse_std", True, labels):
+    for tr in _bar_traces(
+        agg, datasets, "final_huber_rmse_mean", "final_huber_rmse_std", True, labels
+    ):
         fig.add_trace(tr, row=1, col=1)
     for tr in _bar_traces(agg, datasets, "time_seconds_mean", "time_seconds_std", False, labels):
         fig.add_trace(tr, row=2, col=1)
 
-    # Log scale: g2o lands at 8-13 px while the others are sub-pixel, so a linear axis
-    # flattens the differences that actually matter.
-    fig.update_yaxes(title_text="reprojection RMSE (px, log scale)", type="log", row=1, col=1)
+    # Log scale: g2o lands much higher than the self-calibrating solvers, so a linear
+    # axis flattens the sub-pixel differences that actually matter.
+    fig.update_yaxes(title_text="Huber RMSE (px, log scale)", type="log", row=1, col=1)
     fig.update_yaxes(title_text="runtime (s, log scale)", type="log", row=2, col=1)
     fig.update_xaxes(title_text="BAL dataset", row=2, col=1)
     fig.update_layout(
-        title=f"Bundle Adjustment — reprojection RMSE and runtime (mean ± std; {runs_note(agg)})"
-        f"<br><sup>missing bars = solver exceeded the 10-minute timeout · apex initializes "
-        f"the focal length by self-calibration, so its starting RMSE is closer than the "
-        f"C++ rows'{src_note()}</sup>",
+        title=f"Bundle Adjustment — Huber reprojection RMSE and runtime (mean ± std; {runs_note(agg)})"
+        f"<br><sup>shared 20-iter cap &amp; 1e-6 cost tolerance · identical initial Huber/L2 RMSE on all solvers · "
+        f"missing bar = solver exceeded 10-min timeout (GTSAM on Venice){src_note()}</sup>",
         barmode="group",
         height=900,
         width=1400,
