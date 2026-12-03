@@ -29,9 +29,10 @@ benchmark_utils::BenchmarkResult BenchmarkCeres(const std::string& dataset_path,
     result.num_points = dataset.num_points();
     result.num_observations = dataset.num_observations();
     
-    // Compute initial cost
-    result.initial_mse = ba_cost::ComputeMSE(dataset);
-    result.initial_rmse = ba_cost::ComputeRMSE(dataset);
+    // Compute initial metrics
+    const ba_cost::BAMetrics init_metrics = ba_cost::ComputeMetrics(dataset, 1.0);
+    result.initial_huber_rmse = init_metrics.huber_rmse;
+    result.initial_l2_rmse = init_metrics.l2_rmse;
 
     // Setup Ceres problem
     ceres::Problem problem;
@@ -89,9 +90,9 @@ benchmark_utils::BenchmarkResult BenchmarkCeres(const std::string& dataset_path,
     }
     options.use_inner_iterations = false;  // Disabled for fair comparison with other solvers
     options.num_threads = static_cast<int>(std::thread::hardware_concurrency());
-    options.max_num_iterations = 100;
-    options.function_tolerance = 1e-12;
-    options.parameter_tolerance = 1e-14;
+    options.max_num_iterations = 20;
+    options.function_tolerance = 1e-6;
+    options.parameter_tolerance = 0.0;
     options.minimizer_progress_to_stdout = false;
 
     // Solve
@@ -115,9 +116,10 @@ benchmark_utils::BenchmarkResult BenchmarkCeres(const std::string& dataset_path,
         dataset.points[i].position = Eigen::Vector3d(params[0], params[1], params[2]);
     }
     
-    // Compute final cost
-    result.final_mse = ba_cost::ComputeMSE(dataset);
-    result.final_rmse = ba_cost::ComputeRMSE(dataset);
+    // Compute final metrics
+    const ba_cost::BAMetrics final_metrics = ba_cost::ComputeMetrics(dataset, 1.0);
+    result.final_huber_rmse = final_metrics.huber_rmse;
+    result.final_l2_rmse = final_metrics.l2_rmse;
 
     result.iterations = summary.iterations.size();
     result.status = (summary.termination_type == ceres::CONVERGENCE) ? "CONVERGED" : "NOT_CONVERGED";

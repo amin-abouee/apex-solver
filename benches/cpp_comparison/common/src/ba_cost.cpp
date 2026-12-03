@@ -53,30 +53,48 @@ Eigen::Vector2d ComputeReprojectionError(
     return Eigen::Vector2d(u - observation.x(), v - observation.y());
 }
 
-double ComputeMSE(const bal_reader::BALDataset& dataset) {
-    double total_squared_error = 0.0;
+BAMetrics ComputeMetrics(const bal_reader::BALDataset& dataset, double huber_delta) {
+    double total_huber = 0.0;
+    double total_l2 = 0.0;
     int valid_count = 0;
-    
+    const double delta2 = huber_delta * huber_delta;
+
     for (const auto& obs : dataset.observations) {
         const auto& cam = dataset.cameras[obs.camera_index];
         const auto& pt = dataset.points[obs.point_index];
-        
+
         bool valid = false;
         Eigen::Vector2d residual = ComputeReprojectionError(
             cam, pt.position, Eigen::Vector2d(obs.x, obs.y), &valid);
-        
+
         if (valid) {
-            total_squared_error += residual.squaredNorm();
+            const double s = residual.squaredNorm();
+            total_l2 += s;
+            total_huber += (s <= delta2) ? s : (2.0 * huber_delta * std::sqrt(s) - delta2);
             valid_count++;
         }
     }
-    
-    if (valid_count == 0) return 0.0;
-    return total_squared_error / valid_count;
+
+    if (valid_count == 0) {
+        return BAMetrics{0.0, 0.0, 0.0, 0.0, 0};
+    }
+    const double huber_mse = total_huber / valid_count;
+    const double l2_mse = total_l2 / valid_count;
+    return BAMetrics{
+        huber_mse,
+        std::sqrt(huber_mse),
+        l2_mse,
+        std::sqrt(l2_mse),
+        valid_count,
+    };
+}
+
+double ComputeMSE(const bal_reader::BALDataset& dataset) {
+    return ComputeMetrics(dataset, 1.0).l2_mse;
 }
 
 double ComputeRMSE(const bal_reader::BALDataset& dataset) {
-    return std::sqrt(ComputeMSE(dataset));
+    return ComputeMetrics(dataset, 1.0).l2_rmse;
 }
 
 }  // namespace ba_cost
