@@ -19,4 +19,10 @@ ignore = [
     "RUSTSEC-2026-0368",
     "RUSTSEC-2026-0369",
     "RUSTSEC-2026-0429",
+    # RUSTSEC-2026-0545 to 0548: later zip 8.6 issues (extraction paths, AES
+    # check, legacy decoders). Same unbuilt dependency path as above.
+    "RUSTSEC-2026-0545",
+    "RUSTSEC-2026-0546",
+    "RUSTSEC-2026-0547",
+    "RUSTSEC-2026-0548",
 ]
