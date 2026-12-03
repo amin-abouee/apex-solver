@@ -38,7 +38,7 @@ rerun = { version = "0.36.3", features = ["sdk"] }
 # Dev dependencies
 criterion = "0.8.2"
 factrs = "0.3.0"
-tiny-solver = "0.18"
+tiny-solver = "0.19"
 csv = "1.4"
 
 [workspace.lints.rust]

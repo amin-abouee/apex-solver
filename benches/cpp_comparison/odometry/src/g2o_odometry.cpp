@@ -83,7 +83,7 @@ benchmark_utils::BenchmarkResult BenchmarkSE2(const std::string& dataset_name,
                        constraint.measurement.rotation);
         edge->setMeasurement(measurement);
 
-        edge->setInformation(Eigen::Matrix3d::Identity());
+        edge->setInformation(constraint.information);
 
         optimizer.addEdge(edge);
     }
@@ -116,9 +116,9 @@ benchmark_utils::BenchmarkResult BenchmarkSE2(const std::string& dataset_name,
     result.improvement_pct = ((result.initial_cost - result.final_cost) / result.initial_cost) * 100.0;
     result.chi2_improvement_pct = ((result.initial_chi2 - result.final_chi2) / result.initial_chi2) * 100.0;
 
-    // Convergence check: Accept if >95% improvement OR (positive improvement and didn't hit max iterations)
-    bool converged = (result.improvement_pct > 95.0) ||
-                     ((result.improvement_pct > 0.0) && (iterations < 100));
+    // Convergence check: Accept if >95% chi2 improvement OR (positive improvement and didn't hit max iterations)
+    bool converged = (result.chi2_improvement_pct > 95.0) ||
+                     ((result.chi2_improvement_pct > 0.0) && (iterations < 100));
     result.status = converged ? "CONVERGED" : "NOT_CONVERGED";
 
     return result;
@@ -198,7 +198,7 @@ benchmark_utils::BenchmarkResult BenchmarkSE3(const std::string& dataset_name,
 
         edge->setMeasurement(measurement);
 
-        edge->setInformation(Eigen::Matrix<double, 6, 6>::Identity());
+        edge->setInformation(constraint.information);
 
         optimizer.addEdge(edge);
     }
@@ -230,9 +230,9 @@ benchmark_utils::BenchmarkResult BenchmarkSE3(const std::string& dataset_name,
     result.improvement_pct = ((result.initial_cost - result.final_cost) / result.initial_cost) * 100.0;
     result.chi2_improvement_pct = ((result.initial_chi2 - result.final_chi2) / result.initial_chi2) * 100.0;
 
-    // Convergence check: Accept if >95% improvement OR (positive improvement and didn't hit max iterations)
-    bool converged = (result.improvement_pct > 95.0) ||
-                     ((result.improvement_pct > 0.0) && (iterations < 100));
+    // Convergence check: Accept if >95% chi2 improvement OR (positive improvement and didn't hit max iterations)
+    bool converged = (result.chi2_improvement_pct > 95.0) ||
+                     ((result.chi2_improvement_pct > 0.0) && (iterations < 100));
     result.status = converged ? "CONVERGED" : "NOT_CONVERGED";
 
     return result;

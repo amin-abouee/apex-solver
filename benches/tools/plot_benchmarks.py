@@ -153,8 +153,10 @@ def _bar_traces(agg, datasets, ycol, ecol, showlegend, labels=None):
 
 
 def runs_note(agg):
-    """Per-solver run counts for the title, e.g. 'apex-solver ×6 · Ceres ×1'."""
+    """Run-count label for the title ('n = 5 runs' when uniform, else per-solver)."""
     counts = agg.groupby("solver")["n"].agg(["min", "max"])
+    if not counts.empty and (counts["min"] == counts["max"]).all() and counts["min"].nunique() == 1:
+        return f"n = {int(counts['min'].iloc[0])} runs"
     parts = []
     for solver in SOLVER_ORDER:
         if solver in counts.index:
@@ -163,11 +165,11 @@ def runs_note(agg):
     return " · ".join(parts)
 
 
-def save(fig: go.Figure, stem: str) -> None:
+def save(fig: go.Figure, stem: str, height: int = 900) -> None:
     PLOT_DIR.mkdir(parents=True, exist_ok=True)
     html, png = PLOT_DIR / f"{stem}.html", PLOT_DIR / f"{stem}.png"
     fig.write_html(html, include_plotlyjs="cdn")
-    fig.write_image(png, width=1400, height=900, scale=2)
+    fig.write_image(png, width=1400, height=height, scale=2)
     print(f"  wrote {html.relative_to(REPO_ROOT)} and {png.relative_to(REPO_ROOT)}")
 
 
@@ -177,19 +179,16 @@ def build_odometry() -> None:
     for col in ("final_cost", "final_chi2", "edges", "vertices"):
         df[col] = _numeric(df[col])
 
-    # Cost per degree of freedom, so datasets of very different size share one axis.
-    #
-    # We normalize the *unweighted* cost (0.5*sum||r||^2) rather than chi2, because every
-    # solver here is configured with unit/identity information (g2o setInformation(I),
-    # GTSAM noiseModel::Unit, Ceres identity, apex BetweenFactor without information).
-    # That unweighted objective is what they all actually minimize; chi2 re-weights by the
-    # file's information matrix, whose scale varies by orders of magnitude between datasets
-    # (the chi2/cost ratio ranges from ~2 on parking-garage to ~7e5 on cubicle) and would
-    # grade solvers on an objective none of them was given.
-    dof = df["edges"] - df["vertices"]
-    df["norm_cost"] = df["final_cost"].where(dof > 0) / dof.where(dof > 0)
+    # Reduced chi-squared per scalar degree of freedom:
+    #   nu = d * (m - n + 1), where d = 3 for SE2 and d = 6 for SE3, m = edges,
+    #   n = vertices (with 1 pose anchored for gauge fixing).
+    # Every solver in this benchmark minimizes the exact same Ω-weighted χ² objective
+    # (with cubicle's indefinite edges repaired identically via eigenvalue floor 1e-9).
+    dim = df["dataset"].map(lambda d: 3 if d in DATASETS_2D else 6)
+    dof = dim * (df["edges"] - df["vertices"] + 1)
+    df["reduced_chi2"] = df["final_chi2"].where(dof > 0) / dof.where(dof > 0)
 
-    agg = aggregate(df, ["norm_cost", "final_cost", "final_chi2", "elapsed_ms"])
+    agg = aggregate(df, ["reduced_chi2", "final_chi2", "final_cost", "elapsed_ms"])
     carried = carried_rows("odometry")
     if not carried.empty:
         agg = pd.concat([agg[agg["solver"] == "apex-solver"], carried], ignore_index=True)
@@ -197,6 +196,8 @@ def build_odometry() -> None:
     print(f"  wrote output/odometry_aggregated.csv ({len(agg)} rows)")
 
     datasets = [d for d in DATASETS_2D + DATASETS_3D if d in set(agg["dataset"])]
+    best_chi2 = agg.groupby("dataset")["final_chi2_mean"].min()
+
     labels = {
         "apex-solver": "apex-solver (LM + sparse Cholesky)",
         "factrs": "factrs",
@@ -205,38 +206,54 @@ def build_odometry() -> None:
         "GTSAM": "GTSAM (LM, multifrontal)",
         "g2o": "g2o (LM + BlockSolver, LinearSolverEigen)",
     }
-    fig = make_subplots(
-        rows=2,
-        cols=1,
-        shared_xaxes=True,
-        vertical_spacing=0.10,
-        subplot_titles=(
-            "Solution cost per degree of freedom — ½·Σ‖r‖² / (m−n), lower is better",
-            "Runtime per solve, lower is better",
-        ),
-    )
-    for tr in _bar_traces(agg, datasets, "norm_cost_mean", "norm_cost_std", True, labels):
-        fig.add_trace(tr, row=1, col=1)
-    for tr in _bar_traces(agg, datasets, "elapsed_ms_mean", "elapsed_ms_std", False, labels):
-        fig.add_trace(tr, row=2, col=1)
 
-    fig.update_yaxes(title_text="normalized cost  cost/(m−n)  (dimensionless, log scale)",
-                     type="log", row=1, col=1)
-    fig.update_yaxes(title_text="runtime (ms, log scale)", type="log", row=2, col=1)
-    fig.update_xaxes(title_text="dataset — 2D SE2: M3500, mit, city10000, ring   ·   "
-                                "3D SE3: sphere2500, parking-garage, torus3D, cubicle",
-                     row=2, col=1)
+    fig = go.Figure()
+    for solver in SOLVER_ORDER:
+        sub = agg[(agg["solver"] == solver) & (agg["dataset"].isin(datasets))]
+        if sub.empty:
+            continue
+        sub = sub.set_index("dataset").reindex(datasets)
+        suboptimal = [
+            bool(pd.notna(v) and v > 1.5 * best_chi2.loc[ds])
+            for ds, v in zip(datasets, sub["final_chi2_mean"])
+        ]
+        fig.add_trace(
+            go.Bar(
+                name=labels.get(solver, solver),
+                x=datasets,
+                y=sub["elapsed_ms_mean"],
+                error_y={"type": "data", "array": sub["elapsed_ms_std"], "visible": True},
+                text=["*" if flag else "" for flag in suboptimal],
+                textposition="outside",
+                textfont={"size": 15, "color": "#222222"},
+                cliponaxis=False,
+                marker={
+                    "color": SOLVER_COLOR.get(solver),
+                    "pattern": {
+                        "shape": ["/" if flag else "" for flag in suboptimal],
+                        "solidity": 0.35,
+                    },
+                },
+            )
+        )
+
+    fig.update_yaxes(title_text="runtime per solve (ms, log scale) — lower is better", type="log")
+    fig.update_xaxes(
+        title_text="dataset — 2D SE2: M3500, mit, city10000, ring   ·   "
+        "3D SE3: sphere2500, parking-garage, torus3D, cubicle"
+    )
     fig.update_layout(
-        title=f"Pose Graph Optimization — cost and runtime (mean ± std; {runs_note(agg)})"
-        f"<br><sup>missing bars = solver failed on that dataset · all solvers minimize the "
-        f"unweighted objective with unit information, so costs are comparable{src_note()}</sup>",
+        title=f"Pose Graph Optimization — runtime per solve (mean ± std; {runs_note(agg)})"
+        f"<br><sup>all 6 solvers optimize the unified Ω-weighted χ² objective (shared SPD floor 1e-9 on cubicle) and match on well-conditioned graphs · "
+        f"hatched bars (*) ended &gt;1.5× above best χ² (see doc/performance.md){src_note()}</sup>",
         barmode="group",
-        height=900,
+        height=580,
         width=1400,
+        margin={"t": 95, "b": 70, "l": 75, "r": 40},
         legend_title_text="solver (algorithm configured in each benchmark binary)",
         template="plotly_white",
     )
-    save(fig, "odometry_benchmark")
+    save(fig, "odometry_benchmark", height=580)
 
 
 def build_ba() -> None:

@@ -63,9 +63,9 @@ benchmark_utils::BenchmarkResult BenchmarkSE2(const std::string& dataset_name,
     auto prior_noise = gtsam::noiseModel::Constrained::All(3);
 
     auto first_pose_it = graph.poses.begin();
-    gtsam::Pose2 first_pose(first_pose_it->second.rotation,
-                            first_pose_it->second.translation.x(),
-                            first_pose_it->second.translation.y());
+    gtsam::Pose2 first_pose(first_pose_it->second.translation.x(),
+                            first_pose_it->second.translation.y(),
+                            first_pose_it->second.rotation);
     graph_factors.add(gtsam::PriorFactor<gtsam::Pose2>(
         Symbol('x', first_pose_it->first), first_pose, prior_noise));
 
@@ -75,8 +75,8 @@ benchmark_utils::BenchmarkResult BenchmarkSE2(const std::string& dataset_name,
                          constraint.measurement.translation.y(),
                          constraint.measurement.rotation);
 
-        // Use unit noise model (identity covariance) instead of information-weighted
-        auto noise = gtsam::noiseModel::Unit::Create(3);
+        // Information matrix matches GTSAM Pose2 ordering: [x, y, theta]
+        auto noise = gtsam::noiseModel::Gaussian::Information(constraint.information);
 
         graph_factors.add(BetweenFactor<Pose2>(
             Symbol('x', constraint.id_begin),
@@ -117,9 +117,9 @@ benchmark_utils::BenchmarkResult BenchmarkSE2(const std::string& dataset_name,
     result.improvement_pct = ((result.initial_cost - result.final_cost) / result.initial_cost) * 100.0;
     result.chi2_improvement_pct = ((result.initial_chi2 - result.final_chi2) / result.initial_chi2) * 100.0;
 
-    // Convergence check: Accept if >95% improvement OR (positive improvement and didn't hit max iterations)
-    bool actually_converged = (result.improvement_pct > 95.0) ||
-                              ((result.improvement_pct > 0.0) && (optimizer.iterations() < params.maxIterations));
+    // Convergence check: Accept if >95% chi2 improvement OR (positive improvement and didn't hit max iterations)
+    bool actually_converged = (result.chi2_improvement_pct > 95.0) ||
+                              ((result.chi2_improvement_pct > 0.0) && (optimizer.iterations() < params.maxIterations));
     result.status = actually_converged ? "CONVERGED" : "NOT_CONVERGED";
 
     return result;
@@ -190,8 +190,13 @@ benchmark_utils::BenchmarkResult BenchmarkSE3(const std::string& dataset_name,
                           constraint.measurement.translation.z());
         Pose3 measurement(rotation, translation);
 
-        // Use unit noise model (identity covariance) instead of information-weighted
-        auto noise = gtsam::noiseModel::Unit::Create(6);
+        // Permute .g2o information matrix from [tx, ty, tz, rx, ry, rz] to GTSAM Pose3 [rx, ry, rz, tx, ty, tz]
+        Eigen::Matrix<double, 6, 6> info_rt;
+        info_rt.topLeftCorner<3, 3>()     = constraint.information.bottomRightCorner<3, 3>();
+        info_rt.topRightCorner<3, 3>()    = constraint.information.bottomLeftCorner<3, 3>();
+        info_rt.bottomLeftCorner<3, 3>()  = constraint.information.topRightCorner<3, 3>();
+        info_rt.bottomRightCorner<3, 3>() = constraint.information.topLeftCorner<3, 3>();
+        auto noise = gtsam::noiseModel::Gaussian::Information(info_rt);
 
         graph_factors.add(BetweenFactor<Pose3>(
             Symbol('x', constraint.id_begin),
@@ -238,9 +243,9 @@ benchmark_utils::BenchmarkResult BenchmarkSE3(const std::string& dataset_name,
     result.improvement_pct = ((result.initial_cost - result.final_cost) / result.initial_cost) * 100.0;
     result.chi2_improvement_pct = ((result.initial_chi2 - result.final_chi2) / result.initial_chi2) * 100.0;
 
-    // Convergence check: Accept if >95% improvement OR (positive improvement and didn't hit max iterations)
-    bool actually_converged = (result.improvement_pct > 95.0) ||
-                              ((result.improvement_pct > 0.0) && (optimizer.iterations() < params.maxIterations));
+    // Convergence check: Accept if >95% chi2 improvement OR (positive improvement and didn't hit max iterations)
+    bool actually_converged = (result.chi2_improvement_pct > 95.0) ||
+                              ((result.chi2_improvement_pct > 0.0) && (optimizer.iterations() < params.maxIterations));
     result.status = actually_converged ? "CONVERGED" : "NOT_CONVERGED";
 
     return result;

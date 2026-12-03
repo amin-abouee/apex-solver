@@ -293,9 +293,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "apex-io"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6e76e2c825e0816ffde79f6217ec335100faf156600d46ccb16f90a5094c6137"
+version = "0.7.0"
 dependencies = [
  "apex-manifolds",
  "apex-sensor-models",
@@ -327,7 +325,7 @@ dependencies = [
 
 [[package]]
 name = "apex-manifolds"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "nalgebra 0.35.0",
  "rand 0.10.3",
@@ -337,9 +335,7 @@ dependencies = [
 
 [[package]]
 name = "apex-sensor-models"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9600209b149c2a0e86eedf09714b4f4fa27f2bc2c2c5c11149175d7fa745843b"
+version = "0.7.0"
 dependencies = [
  "apex-manifolds",
  "nalgebra 0.35.0",
@@ -352,7 +348,7 @@ dependencies = [
 
 [[package]]
 name = "apex-solver"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "apex-io",
  "apex-manifolds",
@@ -372,7 +368,6 @@ dependencies = [
  "serde",
  "slotmap",
  "smallvec",
- "tempfile",
  "thiserror 2.0.21",
  "tiny-solver",
  "tracing",
@@ -12273,9 +12268,9 @@ dependencies = [
 
 [[package]]
 name = "tiny-solver"
-version = "0.18.8"
+version = "0.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f3cad252b83a87dfcd5ced1881638188d782466307ac28c08820cfdfe3ed2e9"
+checksum = "ea9f9393a54b2e2845bd1a29f57ee960f7d113f1b507d7a2f4d633431bad9369"
 dependencies = [
  "faer 0.23.2",
  "faer-ext",
