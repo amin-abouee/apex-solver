@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.7.0] - 2026-12-02
+## [1.7.0] - 2026-12-04
 
 Released with `apex-manifolds 0.6.0`. Companion crates
 [apex-io](https://github.com/amin-abouee/apex-io) (`0.7.0`) and
@@ -122,6 +122,12 @@ and continuous-time B-spline math and spline factors moved to `apex-cv` so `apex
 - `Marginalizer::apply`: validate residual blocks atomically before mutating `Problem`, deduplicate
   keys, build the Markov blanket via `HashSet`, and reuse Cholesky solves in `SqrtInformation::Cholesky`.
 - `logger`: make `init_with_filter` idempotent via `try_init()` and parse Windows path separators.
+
+### Documentation
+- Comprehensive `1.7.0` cookbook overhaul covering updated factor signatures, solver contracts,
+  linear algebra backends, marginalization (`PriorFactor` / `Marginalizer`), observers, logging,
+  benchmarks, and companion crate references (`apex-manifolds 0.6.0`, `apex-sensor-models 0.7.0`,
+  `apex-io 0.7.0`).
 
 ## [1.6.0] - 2026-11-04
 

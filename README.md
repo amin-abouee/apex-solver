@@ -68,6 +68,8 @@ Apex Solver is a comprehensive optimization library that bridges the gap between
   sparsity-keyed symbolic caching in sparse Cholesky/QR, staged dense Cholesky matrices on failed
   solves, finite damping validation, atomic `Marginalizer::apply`, `Corrector` near-zero guard, and
   `BearingRangeFactor` zero-distance handling.
+- **Cookbook & diagnostics overhaul.** Updated the cookbook chapters for `1.7.0` algorithms and
+  factor signatures, and updated `logger::init_with_filter` to be idempotent.
 
 See the [changelog](CHANGELOG.md) for the full 1.7.0 and 1.6.0 notes.
 
@@ -92,7 +94,7 @@ replacement.
 
 `1.5.0` changes the public API. Code written against `1.4.0` will not compile until you make
 the edits below. Full detail in the [changelog](CHANGELOG.md) and the
-[migration guide](doc/cookbook/src/migration.md).
+[migration guide](doc/cookbook/src/tools/migration.md).
 
 **1. `PriorFactor` is now a tangent-space anchor** (`r = Log(T_prior⁻¹ ∘ X)`), generic over
 the manifold. The old ambient parameter-space factor is renamed **`EuclideanPriorFactor`**

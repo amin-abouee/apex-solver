@@ -18,6 +18,7 @@
 - **`Debug` derived on all Lie group and tangent structs**.
 - **Calculus & Jacobian fixes** — zero-allocation `SGal3Tangent` Jacobians, `SE2::act` rotation
   Jacobian columns fixed, `SO2::act` populates `jacobian_vector`, and `Rn::normalize` is a no-op.
+- **`spline` module moved to `apex-cv`** — update imports if you depended on `apex_manifolds::spline`.
   See the [changelog](CHANGELOG.md).
 
 ## What's new in 0.5.0

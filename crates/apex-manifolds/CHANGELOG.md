@@ -5,7 +5,10 @@ All notable changes to `apex-manifolds` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.6.0] - 2026-12-02
+## [0.6.0] - 2026-12-04
+
+### Breaking
+- **Removed the `spline` module**, which has moved to the `apex-cv` crate.
 
 ### Added
 - **Capability traits `HasRotation` and `HasTranslation3`** in `capability` (re-exported alongside
@@ -27,6 +30,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   normalizes non-zero tangent vectors to unit norm).
 - Deduplicated shared `so3_q_matrix` and `skew` helpers across `SO3`, `SE3`, `SE23`, `SGal3`, and
   `Sim3`, and unified `Sim3`'s regularized inverse helpers via `const N: usize`.
+
+### Documentation
+- Updated the `apex-manifolds` cookbook for `0.6.0` (`SGal3`, `SE2::act`/`SO2::act` Jacobians,
+  `Rn::normalize`, capability traits `HasRotation`/`HasTranslation3`, and removal of `spline`).
 
 ## [0.5.0] - 2026-11-04
 
