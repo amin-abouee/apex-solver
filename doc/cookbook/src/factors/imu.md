@@ -4,9 +4,10 @@ An IMU measures angular rate and specific force; the estimator needs the
 *relative motion* between two states. The bridge is preintegration: the
 measurements between two keyframes are integrated once, into a rotation, a
 velocity increment and a position increment, plus the Jacobians that say how
-those change when the bias changes. This chapter is that bridge, the four
-factor types built on it, and the two modelling choices that decide which one
-a system should use.
+those change when the bias or hardware calibration changes. This chapter covers
+that bridge (re-exported from `apex_sensor_models::imu`), the `se23` and `sgal3`
+factor families, `CalibratedCombinedImuFactor`, and the lightweight `GyroSeries`
+integrator.
 
 ## 1. Preintegration
 
@@ -46,15 +47,24 @@ gc_i = \left(\mathbf{t}_i + \mathbf{v}_i\Delta t - \tfrac12\mathbf{g}\Delta t^2,
 \mathbf{r} = (gc_i^{-1}\circ X_j)\boxminus\left(\Delta\boxplus\xi(\delta b)\right),
 $$
 
-with the first-order bias correction
+with the first-order bias correction rotated from the body frame at $t_0$ into
+$\Delta$'s right-tangent coordinates via $\Delta R^\top$ (and using the
+right-tangent gyroscope derivative
+$\partial\Delta\theta/\partial b_g = -\Delta R^\top J^\alpha_{b_g}$):
 
 $$
 \xi(\delta b) = \begin{bmatrix}
-J^p_{b_g}\delta b_g - \mathbf{C}_2\delta b_a\
--J^\alpha_{b_g}\delta b_g\
-J^v_{b_g}\delta b_g - \mathbf{C}_1\delta b_a
+\Delta R^\top\big(J^p_{b_g}\delta b_g - J^p_{b_a}\delta b_a\big) \\
+\big(-\Delta R^\top J^\alpha_{b_g}\big)\,\delta b_g \\
+\Delta R^\top\big(J^v_{b_g}\delta b_g - J^v_{b_a}\delta b_a\big)
 \end{bmatrix}.
 $$
+
+Before multiplying by `kinematic_square_root_information()` or
+`square_root_information()` (whose covariance $P_\Delta$ lives in the body frame
+at $t_0$), the 9-D right-minus kinematic residual $\mathbf{r}$ (in the frame at
+$t_1$) is rotated back into frame $t_0$ by
+`kinematic_to_t0(preint)` $= \mathrm{blkdiag}(\Delta R, \Delta R, \Delta R)$.
 
 ## 3. Two groups
 
@@ -63,27 +73,29 @@ $$
 
 | | `se23` | `sgal3` |
 |---|---|---|
-| state | $(R, t, v)$ | $(R, t, v, s)$ — a time coordinate |
-| interval | given by the keyframes | an estimated quantity |
-| use when | the camera and IMU are synchronized | sensor time-offset or rolling-shutter must be calibrated |
+| state | $(R, t, v)$ (9 DoF) | $(R, t, v, s)$ — adds time coordinate (10 DoF) |
+| interval | fixed by the keyframes | estimated alongside kinematics (`time_sigma`, default `1e-4` s) |
+| residual dim | `ImuFactor`: 9, `CombinedImuFactor`: 15 | `ImuFactor`: 10 `(10, 26)`, `CombinedImuFactor`: 16 `(16, 32)` |
+| use when | camera and IMU are synchronized | sensor time-offset or absolute timestamps (`correction_element` cancels $v_{gc}\Delta s$) must be modelled |
 
 </div>
 
-The crate's IMU module docs make the choice a two-question decision: *which
-group* (`se23` unless the time offset is a thing you must estimate) and
-*combined or not* (below). Both groups ship `ImuFactor` and
-`CombinedImuFactor` with the same residual and the same bias correction, so
-switching groups does not change anything else.
+Switch groups (`factors::imu::se23` vs `factors::imu::sgal3`) when you need an
+estimated inter-frame time coordinate: `sgal3` appends the scalar time row
+$(t_j - t_i) - \Delta t$ weighted by `1 / time_sigma` (configurable via
+`.with_time_sigma(...)`) and left-composes `correction_element = SGal3(-v_gc * Δs, 0, I, 0)`
+so absolute timestamps do not introduce spurious $v\cdot\Delta s$ translation drift.
 
 ## 4. Combined or not
 
-**`ImuFactor`** shares **one** bias variable across the interval and leaves
-the bias's evolution to a separate `bias_random_walk` edge. The factor's
-residual is 9 rows: $[\rho, \theta, \nu]$.
+**`ImuFactor`** shares **one** bias variable `[b_g, b_a] ∈ Rn(6)` across the
+interval and leaves bias evolution to a separate `bias_random_walk` edge. The
+residual is 9 rows in `se23` (`[ρ, θ, ν]`) and 10 rows in `sgal3`.
 
 **`CombinedImuFactor`** takes a bias **per keyframe** and embeds the random
-walk in its trailing six rows. The residual is 15 rows:
-$[\rho, \theta, \nu, \Delta b_g, \Delta b_a]$.
+walk in its trailing six rows:
+`[b_g_j - b_g_i, b_a_j - b_a_i]` (sign `b_j - b_i`, matching `P_delta`). The
+residual is 15 rows in `se23` and 16 rows in `sgal3`.
 
 The module's documentation is explicit about the consequence: "Using both at
 once would count that uncertainty twice." The trade is graph size — the
@@ -129,11 +141,45 @@ costs the solver **one coordinate** instead of every pose and every depth.
 This is the DM-VIO construction (von Stumberg & Cremers, 2022), and it is
 how a simulation-to-reality scale is estimated.
 
-## 6. The preintegration's API
+## 6. Calibrated IMU factor and `GyroSeries`
 
-`ImuPreintegration` is the type a consumer builds, and its surface is worth
-knowing, because the *reference bias* is one of the things that has to be
-understood to use it correctly.
+**`se23::CalibratedCombinedImuFactor`** jointly optimizes IMU states, biases,
+**26-DoF hardware calibration**, and free world gravity across **6 blocks**
+(59 columns total, 15 residual rows, `whitens_internally() == true`):
+
+- `params[0]: SE23 state_i` (9 DoF), `params[1]: Rn(6) bias_i`
+- `params[2]: SE23 state_j` (9 DoF), `params[3]: Rn(6) bias_j`
+- `params[4]: Rn(26) calib` (`IMU_CALIBRATION_DIM`): `gyro_matrix` (9, row-major $3\times 3$), `accel_scale` (3), `accel_cross` (3), `accel_align` (3), `gyro_temp` (3), `bias_temp` (3), `time_offset` (2, `[dt_cam_imu, dt_acc_gyro]`)
+- `params[5]: Rn(3) world_gravity` (`+up` specific force, nominally `[0, 0, g]`)
+
+It corrects the preintegration delta to first order around `preint.calib_ref()`
+and `speed_and_biases_ref()`, evaluates the gyro bias random walk with thermal
+slope `b_g_j - b_g_i - ΔT_ij · bias_temp`, and whitens by `square_root_information()`.
+
+**`GyroSeries`** (`factors::imu::GyroSeries`, alongside `GyroDelta`,
+`GyroOptions`, `GyroError`, `MIN_GYRO_SAMPLES = 2`) provides lightweight
+rotation-only gyro integration for calibration factors such as
+`RotationClosureFactor`:
+
+1. Construction (`new` / `from_rates`) runs a single midpoint pass
+   $R_{k+1} = R_k \mathrm{Exp}(\tfrac{1}{2}(\omega_k + \omega_{k+1})\Delta t_k)$
+   and stores trapezoid prefix integrals of $R(t)$ while flagging gaps above
+   `max_gap_s` (default `0.05` s).
+2. `delta(t0, t1) -> Option<GyroDelta>` answers queries in $O(\log N)$ binary
+   search, returning `rotation = R(t0)⁻¹ R(t1)`, the first-order bias Jacobian
+   $S = \Delta(0)^\top R(t_0)^\top \int_{t_0}^{t_1} R(t)\,\mathrm{d}t$ (so
+   $\Delta(b) \approx \Delta(0)\,\mathrm{Exp}(-S b)$), and linearly interpolated
+   boundary rates (`rate_start`, `rate_end`), or `None` when out of bounds or
+   crossing a gap.
+
+## 7. The preintegration's API
+
+`ImuPreintegration` and its parameter/measurement types (`ImuParameters`,
+`ImuMeasurement`, `ImuSensorReadings`, `SpeedAndBias`, `ImuCalibrationRef`,
+`ImuError`, `PreintegrationError`) live in `apex_sensor_models::imu` and are
+re-exported directly from `apex_solver::factors::imu` (no `imu::preintegration`
+or `imu::types` submodules). See the [Apex Sensor Models Cookbook](https://github.com/amin-abouee/apex-sensor-models)
+for the midpoint integration and covariance propagation equations.
 
 ```rust
 let preint = ImuPreintegration::try_new(
@@ -188,14 +234,14 @@ saturation limits), the continuous and random-walk noise sigmas
 (`sigma_g_c`, `sigma_a_c`, `sigma_gw_c`, `sigma_aw_c`, `sigma_bg`, `sigma_ba`),
 the gravity magnitude `g`, and the accelerometer's scale matrix `s_a`.
 
-## 7. Whitening
+## 8. Whitening
 
 The IMU factors whiten **internally**: the preintegration's information matrix
 is part of the measurement, and the factor applies it itself. They must
 therefore be registered with `NoiseModel::null()` — the crate rejects the
 other combination at registration (chapter [Noise Models](../core/noise.md)).
 
-## 8. Worked example
+## 9. Worked example
 
 A keyframe pair 100 ms apart, 10 IMU samples. `ImuPreintegration::try_new`
 produces $\Delta R$, $\Delta\mathbf{v}$, $\Delta\mathbf{p}$ at the reference
@@ -204,7 +250,7 @@ it, with the bias correction for the difference between the current and
 reference biases. The 15 rows of a `CombinedImuFactor` land in the graph as
 one block over four variables: $[X_i, b_i, X_j, b_j]$.
 
-## 9. The catch
+## 10. The catch
 
 <div class="apx-warning">
 <span class="apx-title">Warning — the interval's IMU samples must actually cover the interval</span>

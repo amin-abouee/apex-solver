@@ -3,20 +3,20 @@
 Not every measurement is a camera. Radar, sonar, UWB, acoustic angle-of-arrival
 and laser rangefinders all produce *ranges* and *bearings* — and the bearing
 family lives in its own module rather than under `visual`, because a bearing
-is not a camera concept. This chapter is that family: three range factors and
-two bearing factors, and the convention they share.
+is not a camera concept. This chapter covers the four factors in
+`factors::ranging` and the conventions they share.
 
 ## 1. The family
 
 <div class="apx-table">
 <span class="apx-title">`factors::ranging`</span>
 
-| Factor | Blocks | Measurement |
+| Factor | Blocks | Residual (dim, whitening) |
 |---|---|---|
-| `PosePoseRangeFactor` | two poses | the distance between two frames' origins |
-| `PosePointRangeFactor` | a pose, a point | the distance from a pose's origin to a known point |
-| `BearingRangeFactor` | a pose, a point | a distance **and** a direction, together |
-| `BearingFactor<G>` | a state of any group that moves points | the direction from the state's origin to a known point |
+| `PosePoseRangeFactor<G: HasTranslation3 = SE3>` | two states (`G`, `G`) | $\|t_i - t_j\| - d_{\text{meas}}$ (1-D, external `NoiseModel`) |
+| `PosePointRangeFactor<G: HasTranslation3 = SE3>` | state (`G`), point (`Rn(3)`) | $\|t - p\| - d_{\text{meas}}$ (1-D, external `NoiseModel`) |
+| `BearingRangeFactor<G: ActsOnPoints3>` | state (`G`), point (`Rn(3)`) | $[b_{\text{pred}} - b_{\text{meas}};\ \|p - t\| - d_{\text{meas}}]$ (4-D, external `NoiseModel`) |
+| `BearingFactor<G: ActsOnPoints3>` | state (`G`), point (`Rn(3)`) | $W E(n_{\text{meas}})^\top (n_{\text{est}} - n_{\text{meas}})$ (2-D, `whitens_internally() == true`) |
 
 </div>
 
@@ -33,37 +33,48 @@ rangefinder measures the distance from the sensor, a radar measures the
 direction from the sensor — and the factor's residual is the difference between
 that and what the state predicts.
 
-The subtlety is the **frame of the origin**. A radar mounted on a vehicle
-measures from the vehicle's reference point; a factor that assumes the camera
-centre will be wrong by the mount's lever arm. The crate's convention is that
-the origin is the frame's own origin, and the lever arm is a property of the
-model that composes the frames (an `SE3` between the sensor and the body),
-not of the factor.
+The subtlety is the **frame of the origin**. A radar or camera mounted on a
+vehicle measures from the sensor frame, not the vehicle body origin.
+`PosePoseRangeFactor`, `PosePointRangeFactor`, and `BearingRangeFactor` assume
+the state block itself sits at the measurement origin (no embedded lever arm).
+`BearingFactor<G>` supports both: `new` / `new_isotropic` measure from the
+state origin, whereas `new_with_extrinsic` / `new_isotropic_with_extrinsic`
+embed a fixed body-from-sensor `SE3` transform $T_{bc}$ inside the factor so
+the point is mapped into the sensor frame via $T_{bc}^{-1} \odot (X^{-1} \odot p)$.
 
 ## 3. `BearingRangeFactor`
 
-A combined measurement: a distance *and* a direction to the same point, in
-one factor. The two pieces are not redundant — a range alone constrains the
-radial direction, a bearing alone constrains the angular direction, and
-together they pin the point. A factor that combined them incorrectly (for
-example, weighting them as one residual) would lose the distinction between
-"the range is wrong" and "the direction is wrong", which matters when one of
-the two is corrupted.
+`BearingRangeFactor<G: ActsOnPoints3>` pairs a 3-D body-frame unit bearing and a
+scalar range to a landmark in one 4-D residual:
+$r = [n_{\text{est}} - b_{\text{meas}};\ d - d_{\text{meas}}]$, where
+$p_{\text{body}} = X^{-1} \odot p$, $d = \|p_{\text{body}}\|$, and
+$n_{\text{est}} = p_{\text{body}} / d$. If $d < 10^{-12}$, the factor writes
+$[-b_{\text{meas}};\ -d_{\text{meas}}]$ and zeroes all $4 \times (G::\mathrm{DOF} + 3)$
+Jacobian entries cleanly. Because it returns `whitens_internally() == false`, an
+external `NoiseModel` weights the three direction rows and the range row
+independently.
 
-## 4. One factor, any state
+## 4. Range and bearing capability generics
 
-`BearingFactor<G>` takes its state group as a type parameter: a plain `SE3`
-pose, or an `SE23` state that carries the velocity along with the pose. The
-`SE23` instantiation
-is what a visual-inertial or LiDAR-inertial graph uses, because the interval
-between two states already carries the velocity, and a bearing measured in the
-middle of that interval belongs to a state that has one.
-
-The residual is written on the sphere — the perpendicular
-component of the difference between the measured and predicted directions —
-which is the same projector $I - \mathbf{b}\mathbf{b}^\top$ the visual bearing
-factors use. The crate keeps one convention for the two, which is why the
-module's comment insists on it.
+- **`PosePoseRangeFactor<G: HasTranslation3 = SE3>`** and
+  **`PosePointRangeFactor<G: HasTranslation3 = SE3>`** work across `SE3`,
+  `SE23`, `Sim3`, and `SGal3`. Both evaluate $r = \|t_i - t_j\| - d_{\text{meas}}$
+  (or $\|t - p\| - d_{\text{meas}}$) directly from `translation_vec()` and fill
+  the analytic Jacobian via `write_translation_jacobian` with zero heap
+  allocations (falling back to $-d_{\text{meas}}$ and a zero Jacobian when
+  $\text{dist} < 10^{-12}$).
+- **`BearingFactor<G: ActsOnPoints3>`** accepts `SE3`, `SE23`, `Sim3`, and
+  `SO3` (without a default type parameter, so write `BearingFactor::<SE3>::...`).
+  Instead of a rank-deficient 3-D projector, it projects onto the 2-D tangent
+  plane $E(n_{\text{meas}}) \in \mathbb{R}^{3\times 2}$ of the unit sphere and
+  whitens with the factor's $2\times 2$ square-root information $W$:
+  $$
+  r = W\,E(n_{\text{meas}})^\top \left(\frac{p_{\text{cam}}}{\|p_{\text{cam}}\|} - n_{\text{meas}}\right) \in \mathbb{R}^2,
+  \qquad \frac{\partial n_{\text{est}}}{\partial p_{\text{cam}}} = \frac{I - n_{\text{est}} n_{\text{est}}^\top}{\|p_{\text{cam}}\|}.
+  $$
+  If $\|p_{\text{cam}}\| < 10^{-16}$, both residual and Jacobian are zeroed.
+  `BearingFactor` returns `whitens_internally() == true` and must be registered
+  with `NoiseModel::null()`.
 
 ## 5. Worked example
 

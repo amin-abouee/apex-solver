@@ -10,14 +10,32 @@ compression that makes it possible.
 ## 1. Two topologies, deliberately
 
 <div class="apx-table">
-<span class="apx-title">The LiDAR module's structure</span>
+<span class="apx-title">The LiDAR module's structure (14 concrete factors)</span>
 
-| Topology | Factors | The unknown |
+| Family / Type | Blocks | Residual & whitening |
 |---|---|---|
-| **two-pose** | `distance_field` (`IcpFactor`), `edge` (`LidarEdgeFactor`) | a scan registered against a reference frame, the query point baked into the factor |
-| **pose-and-point** | `plane` (`LidarPlaneFactor`, `PointToPlaneFactor`), `point_to_point` (`PoseToPointFactor`), `gicp` (`GicpFactor`), `map_plane`, `map_planes`, `plane_bundle`, `plane_moments`, `submap_field` | the body-frame point is a *variable* |
+| `IcpFactor<G, F>` (incl. `LidarPlaneFactor<G>`) | `[T_WA (G), T_WB (G)]` | `field(p_A) / (σ · ‖∇field(p_A)‖)` (`whitens_internally() == true`) |
+| `LidarEdgeFactor<G>` | `[T_WA (G), T_WB (G)]` | point-to-edge distance (`whitens_internally() == true`) |
+| `PointToPlaneFactor<G>`, `PoseToPointFactor<G>` | `[X (G), p_body (Rn(3))]` | unwhitened point-to-plane / point-to-point (`whitens_internally() == false`) |
+| `GicpFactor<G>` | `[T_wr (G), p_body (Rn(3))]` | precomputed $C^{-1/2}(X\odot p_{\text{body}} - p_{\text{target}})$ (`whitens_internally() == true`) |
+| `LidarMapPlaneFactor<G>` | `[X (G), T_SL (SE3)]` | point-to-map-plane (`whitens_internally() == true`) |
+| `LidarMapPlanesFactor<G>` | `[X (G)]` | whole sweep's `PlaneMatch` list, `accumulate_normal` in 512-row chunks (`whitens_internally() == true`) |
+| `LidarPlaneBundleFactor<G>` | `[X_1..X_m (G)]` | plane eliminated across frames (`whitens_internally() == true`) |
+| `LidarPlaneMomentFactor<G>` | `[X_1..X_m (G)]` | `Moments` baked in, plane eliminated, `4·frames + 4` rows (`whitens_internally() == true`) |
+| `LidarSubmapFieldFactor<G, F>` | `[X_a (G), X_k (G), T_SL (SE3)]` | submap occupancy field (`whitens_internally() == true`) |
+| `SubmapAlignmentFactor<G, F>` | `[X_a (G), X_b (G)]` | submap-to-submap field (`whitens_internally() == true`) |
+| `LidarExtrinsicFactor<G = SE3>`, `PlaneExtrinsicFactor<G = SE3>`, `LineExtrinsicFactor<G = SE3>` | `[X (G)]` | LiDAR extrinsic calibration (`whitens_internally() == true`) |
 
 </div>
+
+`PointToPlaneFactor` and `PoseToPointFactor` are the only two LiDAR factors with
+`whitens_internally() == false` (taking an external `NoiseModel`); the other
+12 factors whiten internally and require `NoiseModel::null()`.
+`PrecomputedPlane::new` and `lidar_plane_factor_isotropic` return `FactorResult`,
+rejecting non-finite points or degenerate normals ($\|\mathbf{n}\| \le 10^{-12}$).
+`GicpFactor` precomputes its square-root information $C^{-1/2}$ from
+$C = C_{\text{target}} + R_{\text{hint}} C_{\text{body}} R_{\text{hint}}^\top$
+(clamping eigenvalues at `MIN_EIGENVALUE = 1e-9`) at construction.
 
 The two-pose family treats a measurement as a relation between two poses; the
 pose-and-point family treats the point as an unknown in the graph. The
@@ -45,7 +63,7 @@ map plane, and $\sigma_k$ the match's uncertainty.
 | `LidarMapPlanesFactor` | a whole sweep's matches in one factor — `PlaneMatch` list, one block on the pose |
 | `LidarPlaneBundleFactor` | one plane over several frames, the plane eliminated |
 | `LidarPlaneMomentFactor` | the same, with each frame's points summarized by their moments |
-| `PrecomputedPlane`, `Plane`, `LidarPointChain` | the shared plane types and the point-chain helper |
+| `PrecomputedPlane`, `Plane`, `LidarPointChain`, `Moments` (`apex_sensor_models::lidar`) | shared plane types, moment accumulator, and point-chain helper |
 
 </div>
 
@@ -114,18 +132,33 @@ factor rather than per point.
 
 Two factors work against a *field* rather than against discrete planes:
 
-- `IcpFactor` (with the `DistanceField` trait) registers a scan against a
-  reference frame's field — the log-odds occupancy field the LIO stack builds
-  — with a residual normalized by the field's gradient;
-- `LidarSubmapFieldFactor` and `SubmapAlignmentFactor` do the same against a
-  submap's field, with the alignment as a variable.
+- **`IcpFactor<G, F>`** (with the `DistanceField` trait) registers a scan
+  against a reference frame's field with residual
+  $\text{field}(\mathbf{p}_A) / (\sigma_{\text{measurement}} \cdot \|\nabla \text{field}(\mathbf{p}_A)\|)$.
+- **`LidarSubmapFieldFactor`** and **`SubmapAlignmentFactor`** evaluate a
+  log-odds submap field $L(\mathbf{p})$. When constructed with
+  `with_occupancy_weighting` (backed by `occupancy_sigma`), they scale each
+  observation by $L(\mathbf{p}) / \sqrt{L_{\min}^2/9 + \sigma_d^2 \|\nabla L\|^2}$,
+  turning a log-odds level set into an approximate metric distance.
 
-The field's residual is $L(\mathbf{p}) / \sqrt{L_{\min}^2/9 + \sigma_d^2
-\|\nabla L\|^2}$ — a log-odds level divided by a scale built from the field's
-own slope and the measurement noise, which turns a level set into an
-approximate metric distance.
+## 6. Extrinsic calibration factors (`factors::lidar::extrinsic`)
 
-## 6. Worked example
+Three single-block (`params[0]: X ∈ G`, `G: ActsOnPoints3 = SE3`), zero-allocation,
+internally-whitened factors calibrate a LiDAR extrinsic transform:
+
+- **`LidarExtrinsicFactor<G = SE3>`** transforms a world plane $(n_w, d_w)$ into a
+  fixed `ref_pose` at construction ($n_{\text{ref}} = R_{\text{ref}}^\top n_w$,
+  $d_{\text{ref}} = n_w^\top t_{\text{ref}} + d_w$) and evaluates
+  $r = \sigma^{-1}\big(n_w^\top(\text{ref\_pose}\odot(X\odot p_{\text{target}})) + d_w\big) \in \mathbb{R}$.
+- **`PlaneExtrinsicFactor<G = SE3>`** directly penalizes
+  $r = \sigma^{-1}\big(n_{\text{dst}}^\top(X\odot p_{\text{src}}) + d_{\text{dst}}\big) \in \mathbb{R}$
+  against a destination `Plane`.
+- **`LineExtrinsicFactor<G = SE3>`** projects a source point's offset from a
+  destination line $(q_{\text{dst}}, d_{\text{dst}})$ onto the plane
+  orthogonal to the unit line direction:
+  $r = \sigma^{-1}(I_3 - d_{\text{dst}} d_{\text{dst}}^\top)(X\odot p_{\text{src}} - q_{\text{dst}}) \in \mathbb{R}^3$.
+
+## 7. Worked example
 
 A sweep with 4 000 matches against the map's planes. `LidarMapPlanesFactor`
 takes the `PlaneMatch` list and the pose, and produces 4 000 rows with one
@@ -135,7 +168,7 @@ therefore has one block per sweep rather than one per point, and the
 per-iteration linearization cost is bounded by the sweep count, not the point
 count.
 
-## 7. The catch
+## 8. The catch
 
 <div class="apx-warning">
 <span class="apx-title">Warning — the moment compression changes what the residual means</span>
@@ -152,10 +185,11 @@ must use the point-level one and pay the cost. The compression is a
 <div class="apx-note">
 <span class="apx-title">Note — whitening inside the LiDAR factors</span>
 
-Several of these factors apply their own weighting — GICP's combined point
-covariance, the preintegration-style information, the moment factor's $\sigma$ —
-and therefore declare `whitens_internally() -> true`. They must be registered
-with `NoiseModel::null()`, and the crate rejects the combination that would
-whiten twice (chapter [Noise Models](../core/noise.md)).
+Twelve of the fourteen LiDAR factors apply their own weighting (GICP's combined
+point covariance, `1/σ` on plane/edge/extrinsic residuals, the occupancy field's
+gradient-scaled weight, or the moment factor's $\sigma$) and therefore declare
+`whitens_internally() -> true`. Register those twelve with `NoiseModel::null()`;
+only `PointToPlaneFactor` and `PoseToPointFactor` take an external `NoiseModel`
+(chapter [Noise Models](../core/noise.md)).
 
 </div>

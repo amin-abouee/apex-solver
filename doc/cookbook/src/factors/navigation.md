@@ -2,89 +2,109 @@
 
 GNSS and its aids are the measurements that break the gauge. A camera-and-IMU
 system is defined up to a global position and a global heading; a GNSS
-position fixes the first, a velocity fixes the second, and everything else in
-this family is a refinement of that idea. This chapter is the six factors that
-bring absolute information into a graph.
+position fixes the first, a velocity or raw Doppler fixes the second, and
+barometric/attitude measurements constrain height, roll, and pitch. This chapter
+covers the **eight** factors and **two** capability traits (`Position3`,
+`Velocity3`) in `factors::navigation`.
 
 ## 1. The family
 
 <div class="apx-table">
 <span class="apx-title">`factors::navigation`</span>
 
-| Factor | Measurement | Typical use |
+| Factor | Blocks | Residual (dim, whitening) |
 |---|---|---|
-| `GpsFactor` | a GNSS position with its covariance | the position observation of a multi-GNSS session |
-| `GpsAsyncFactor` | the same, for an asynchronous (out-of-frame) measurement | a GNSS fix that arrives between two frames |
-| `GpsVelocityFactor` | a GNSS velocity | the heading observation a position fix cannot give |
-| `PseudorangeFactor` | a raw pseudorange to a satellite | the tightest GNSS observable, and the hardest to model |
-| `DopplerFactor` | a raw Doppler measurement | the velocity observable, in the satellite's own frame |
-| `BarometricFactor` | a barometric altitude | a height that is better than the GNSS's, in a building |
-| `AttitudeFactor` | an attitude from gravity or a magnetometer | a roll and pitch observation independent of the IMU's estimate |
+| `GpsFactor<G = SE3, F = G>` | `T_WS (G)`, `T_GW (F)` | $W\big(z_{\text{GPS}} - T_{GW}\odot(T_{WS}\odot r_{SA})\big)$ (`3`, `whitens_internally() == true`) |
+| `GpsAsyncFactor<G = SE3, F = SE3>` | `T_WS (G)`, `sb_k (Rn(9))`, `T_GW (F)` | IMU-propagated antenna position error (`3`, `whitens_internally() == true`) |
+| `GpsVelocityFactor<V: Velocity3 = Rn>` | `state_or_v (V)` | $v - v_{\text{meas}}$ (`3`, external `NoiseModel`) |
+| `PseudorangeFactor<P: Position3 = Rn>` | `pos (P)`, `clock_bias (Rn(1))` | $\|x - s\| + b - \rho_{\text{meas}}$ (`1`, external `NoiseModel`) |
+| `DopplerFactor<P = Rn, V = Rn>` | `pos (P)`, `vel (V)` | $\hat{f}^\top(v_s - v_r) - \dot\rho_{\text{meas}}$ (`1`, external `NoiseModel`) |
+| `DopplerStateFactor<G: Position3 + Velocity3 = SE23>` | `state (G)` (`SE23`, `SGal3`) | $\hat{f}^\top(v_s - v_r) - \dot\rho_{\text{meas}}$ (`1`, external `NoiseModel`) |
+| `BarometricFactor<G: HasTranslation3 = SE3>` | `pose (G)`, `bias (Rn(1))` | $(t_z + b) - h_{\text{meas}}$ (`1`, external `NoiseModel`) |
+| `AttitudeFactor<G: HasRotation = SE3>` | `pose (G)` (`SO3`..`SGal3`) | $R\,d_{\text{world}} - d_{\text{body}}$ (`3`, external `NoiseModel`) |
 
 </div>
 
-## 2. Position fixes and the gauge
+Two capability traits unify Euclidean and Lie-group GNSS states:
 
-A GNSS position factor says "this frame's origin is at $\mathbf{p}$". Two
-consequences make it different from every other factor in the crate:
+- **`Position3`** (supertrait `LieGroup`, implemented for `Rn(3)`, `SE3`, `SE23`,
+  `Sim3`, `SGal3`): extracts world position and writes the 3-row position
+  Jacobian into `BLOCK_DOF` columns.
+- **`Velocity3`** (supertrait `LieGroup`, implemented for `Rn(3)`, `SE23`,
+  `SGal3`): extracts world velocity and writes the 3-row velocity Jacobian into
+  `BLOCK_DOF` columns.
 
-- it is **absolute**, so it fixes the gauge the rest of the graph is free in;
-- it is **correlated in time** — the receiver's error drifts slowly, so
-  successive fixes are not independent, and a graph that treats them as
-  independent is over-confident in the slow modes.
+## 2. `GpsFactor` and the gauge
 
-The first is why a GNSS factor is often the only thing that makes a
-camera-only graph's trajectory absolute. The second is why the factor's
-covariance is the receiver's, and why a session with twenty fixes of the same
-error does not constrain twenty times as much as twenty independent fixes
-would.
+`GpsFactor<G: ActsOnPoints3 = SE3, F: ActsOnPoints3 = G>` connects a body pose
+`T_WS` and a world-to-global alignment `T_GW` with a fixed antenna lever arm
+$r_{SA}$ (`antenna_offset`). It evaluates $r = W\big(z_{\text{GPS}} - T_{GW}\odot(T_{WS}\odot r_{SA})\big)$
+with analytic Jacobians chained from `G::act` and `F::act`, returning
+`whitens_internally() == true`. Because GNSS fixes are temporally correlated,
+inflate the covariance or decouple slow modes when many consecutive fixes are
+added.
 
 ## 3. `GpsAsyncFactor`
 
-A GNSS fix that arrives *between* two camera frames. The factor's blocks
-then straddle the interval, and the state it refers to is not the frame's
-state but the state interpolated to the fix's time — which is why this factor
-exists separately rather than as a flag on `GpsFactor`. The crate's
-factor-family convention (pose-and-point versus two-pose) is the same
-distinction: an asynchronous measurement does not belong to a frame.
+`GpsAsyncFactor<G: RigidPose = SE3, F: ActsOnPoints3 = SE3>` handles a GNSS
+fix arriving at $t_g > t_k$ after keyframe $k$ without interpolating between two
+keyframes. It connects **one** keyframe state `[T_WS (G), sb_k (Rn(9) SpeedAndBias [v, bg, ba]), T_GW (F)]`
+and **forward-propagates** from $t_k$ to $t_g$ using an `ImuPreintegration`
+over $[t_k, t_g]$:
 
-## 4. `PseudorangeFactor` and `DopplerFactor`
+1. Apply first-order bias correction in the body frame at $t_k$:
+   $\Delta p_{\text{body}} = \Delta p_{\text{nom}} + J^p_{b_g}\delta b_g - J^p_{b_a}\delta b_a$.
+2. Propagate body and antenna position in the world frame with gravity
+   $g_W = [0, 0, g]^\top$:
+   $$
+   p_{\text{prop}} = p_k + v_k\Delta t - \tfrac{1}{2} g_W \Delta t^2 + R_k\,\Delta p_{\text{body}},
+   \qquad
+   t_{\text{ant},W} = p_{\text{prop}} + R_k \Delta R\,r_{SA}.
+   $$
+3. Evaluate $r = W\big(z_{\text{GPS}} - T_{GW}\odot t_{\text{ant},W}\big)$ with
+   `whitens_internally() == true`.
 
-The *raw* GNSS observables, rather than the solution the receiver computes.
-A pseudorange is the measured distance to a satellite, including the clock
-bias and the atmosphere; a Doppler is the range rate. Working with the raw
-observables removes the receiver's own error processing from the loop — at the
-cost of modelling satellite positions, the clock, and the atmosphere
-explicitly.
+## 4. `PseudorangeFactor`, `DopplerFactor`, and `DopplerStateFactor`
 
-The payoff is accuracy: a receiver's filtered solution has already
-discarded information, and the graph can use the raw measurement with a
-covariance that reflects the *observation* rather than the *solution*.
+The raw GNSS observables keep fixed satellite position $s$ (and velocity $v_s$)
+inside the factor rather than as graph variables:
+
+- **`PseudorangeFactor<P: Position3 = Rn>`** connects `[pos (P), clock_bias_m (Rn(1))]`
+  with $r = \|x - s\| + b - \rho_{\text{meas}}$ and Jacobian $[\hat{u}^\top \partial x/\partial\delta,\ 1]$.
+- **`DopplerFactor<P = Rn, V = Rn>`** connects separate `[pos (P), vel (V)]`
+  blocks; **`DopplerStateFactor<G: Position3 + Velocity3 = SE23>`** connects a
+  single coupled state `SE23` or `SGal3` block. Both share `evaluate_doppler_core`:
+  with line-of-sight unit vector $\hat{f} = (s - x)/\|s - x\|$,
+  $r = \hat{f}^\top(v_s - v_r) - \dot\rho_{\text{meas}}$, and the Jacobian sums
+  the position derivative $\partial r/\partial x$ and velocity derivative
+  $-\hat{f}^\top \partial v_r/\partial\delta$.
+
+If $\|x - s\| < 10^{-9}$ m, all three raw GNSS factors emit
+`GNSS_DEGENERACY_PENALTY` (`1e6`) and zero the Jacobian.
 
 ## 5. `GpsVelocityFactor`
 
-A GNSS velocity fixes the heading — the direction the gravity vector cannot
-see. A system that knows its acceleration in world axes but not its heading has
-a one-dimensional gauge freedom that no amount of visual or inertial
-measurement resolves. A velocity measurement closes it.
+`GpsVelocityFactor<V: Velocity3 = Rn>` connects one velocity or inertial-state
+block (`Rn(3)`, `SE23`, or `SGal3`) with $r = v - v_{\text{meas}} \in \mathbb{R}^3$,
+constraining heading from motion without needing a position change.
 
 ## 6. `BarometricFactor` and `AttitudeFactor`
 
-Two cheap aids with narrow jobs. A barometer gives a *height* far better than
-GNSS does in a building (GNSS's vertical error is two to three times its
-horizontal one), which is what makes it worth a factor. An attitude factor
-gives roll and pitch from gravity or from a magnetometer — the IMU's own
-estimate of gravity is integrated and drifts, and an absolute attitude
-observation stops it.
+- **`BarometricFactor<G: HasTranslation3 = SE3>`** connects `[pose (G), bias (Rn(1))]`
+  across `SE3`, `SE23`, `Sim3`, and `SGal3` with $r = (t_z + b) - h_{\text{meas}}$,
+  using `write_translation_jacobian` with zero heap allocations.
+- **`AttitudeFactor<G: HasRotation = SE3>`** connects `[pose (G)]` across `SO3`,
+  `SE3`, `SE23`, `Sim3`, and `SGal3` with $r = R\,d_{\text{world}} - d_{\text{body}} \in \mathbb{R}^3$
+  (rank 2; both directions normalized at construction, rejecting length $\le 10^{-12}$).
 
 ## 7. Worked example
 
 A vehicle with a camera, an IMU and a GNSS receiver. The graph carries the
-camera factors, the IMU factors, one `GpsFactor` per fix (with the
-receiver's covariance), and one `GpsVelocityFactor` per velocity solution. The
-GNSS factors are what make the trajectory absolute; without them the graph is
-defined up to a global rigid motion, and any alignment against a map has to
-estimate it.
+camera factors, the IMU factors, `GpsFactor` / `GpsAsyncFactor` fixes (with the
+antenna lever arm and receiver covariance), and `GpsVelocityFactor` (or
+`DopplerStateFactor` on `SE23`). The GNSS factors fix the global translation and
+yaw gauge; without them the trajectory is determined only up to a global rigid
+transformation (or 4-DoF yaw + translation when gravity is observed).
 
 ## 8. The catch
 
@@ -93,20 +113,18 @@ estimate it.
 
 A receiver's errors are temporally correlated, and a graph that treats each
 fix as an independent measurement will produce a covariance that is too
-optimistic along the slow error modes — a slow drift in the position, which is
-precisely the mode that matters for a long trajectory. The fix is not in the
-factor (which is honest about the *measurement*) but in the graph's structure:
-a factor that models the correlation, or a covariance that is deliberately
-inflated to account for it.
+optimistic along slow position drift modes. Inflate the measurement
+covariance or model the drift in `T_GW` rather than trusting nominal single-epoch
+sigmas across dense sequences.
 
 </div>
 
 <div class="apx-note">
-<span class="apx-title">Note — the frame of the GNSS measurement is the receiver's antenna</span>
+<span class="apx-title">Note — antenna lever arms per factor</span>
 
-Every factor here measures from a *sensor*, and the sensor is not at the
-state's origin. The antenna's lever arm is part of the model, and a factor
-that ignores it is wrong by that offset — which for a vehicle's roof-mounted
-receiver is metres.
+`GpsFactor` and `GpsAsyncFactor` include `antenna_offset` ($r_{SA}$) directly in
+their residual. `PseudorangeFactor`, `DopplerFactor`, `DopplerStateFactor`, and
+`GpsVelocityFactor` evaluate at the state origin without an embedded antenna
+lever arm.
 
 </div>

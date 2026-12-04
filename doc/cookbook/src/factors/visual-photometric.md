@@ -2,9 +2,10 @@
 
 The photometric family measures *intensities* instead of geometry: a patch of
 pixels must look the same in two frames, and the difference between how it
-looks is the error. The family's five factor types share three pieces — an
-image container, a point description, and a weighting — and this chapter is
-those pieces and the four factors built on them.
+looks is the error. The family's four factor types share three pieces — image
+containers (`IntensityImage`, `GradientImage`), point/view descriptors, and
+photometric weights — and this chapter covers both the helpers and the four
+factors built on them.
 
 ## 1. The image container
 
@@ -21,10 +22,11 @@ intensity comes from. That matters: a residual evaluated with one
 interpolation and differentiated with another is inconsistent at the sub-pixel
 level, and the inconsistency shows up as a step that drifts along the texture.
 
-`GradientImage` is the solver-side counterpart — a shared buffer of
-`[f32; 3]` triples (intensity and two gradient components) with its own
-`sample(x, y) -> Option<[f64; 3]>`. It is what the *factor* consumes; the
-`IntensityImage` is what the *consumer* builds it from.
+`GradientImage` is a separate buffer of `[f32; 3]` triples (intensity and two
+gradient components) with `sample(x, y) -> Option<[f64; 3]>`. The two image
+types serve different factors: `PhotometricPatchFactor` and
+`PhotometricTwoViewFactor` consume `Arc<IntensityImage>` directly, whereas
+`PhotometricInverseRangeFactor` consumes `Arc<GradientImage>`.
 
 ## 2. Points and weights
 
@@ -33,10 +35,10 @@ level, and the inconsistency shows up as a step that drifts along the texture.
 
 | Type | Contents |
 |---|---|
-| `PhotometricPoint` | a point's position, its inverse range, and the pattern offsets used to sample it |
-| `PhotometricWeights` | the per-sample weights: Huber threshold, sigma, the dynamic weight, the exposure ratio |
-| `ReferenceView` | the reference image and the **body pose** it was taken at |
-| `PlanePoint` | a point on a plane: its world position and the plane's normal |
+| `PhotometricPoint` | a 2-D reference pixel `pixel: [f64; 2]`, the 8 pattern `offsets`, `colors`, and per-pixel `weights` |
+| `PhotometricWeights` | per-sample weights: Huber threshold, sigma, dynamic weight, exposure ratio |
+| `ReferenceView<G>` | the reference `Arc<IntensityImage>` and the **body pose** `body: G` it was taken at |
+| `PlanePoint` | a point on a plane: its world `point` and unit `normal` |
 
 </div>
 
@@ -59,26 +61,34 @@ correctly instead of invalidating it.
 
 </div>
 
-**`PhotometricPatchFactor`** is the workhorse. Its blocks are
+**`PhotometricPatchFactor<G: ActsOnPoints3, CAM: CameraModel>`** is the workhorse. Its blocks are
 `[X ∈ G, T_SC ∈ SE3]` — the image's state and the camera extrinsic (camera →
 body) — and its residual dimension is the number of patch pixels. A reference
 patch of intensities is compared with the current image's patch at the
 predicted projection, and the residual is the difference, made zero-mean on
-both sides so a global brightness offset cancels.
+both sides so a global brightness offset cancels. It also implements
+`Factor::accumulate_normal` via a $2 \times 2$ image-gradient outer product
+accumulated directly into `NormalBlocks`.
 
-**`PhotometricTwoViewFactor`** exists because the single-view form has a blind
+**`PhotometricTwoViewFactor<G: ActsOnPoints3, CAM: CameraModel>`** exists because the single-view form has a blind
 spot. If the reference patch was rendered with the *current* extrinsic, then a
 change in the extrinsic changes the reference and the residual with it — the
 measurement partly defines its own truth, and an estimate chases its own
 references. The two-view form renders **both** views through the same extrinsic
 at evaluation time, so the extrinsic's effect is visible in the residual
-instead of absorbed by the reference.
+instead of absorbed by the reference. Its blocks default to `[X ∈ G, T_SC ∈ SE3]`,
+or `[X ∈ G, X_ref ∈ G, T_SC ∈ SE3]` when `.with_free_reference()` is enabled;
+its Jacobian is evaluated by central differences (`STEP = 1e-6`).
 
-**`PhotometricInverseRangeFactor`** is the LIVO form: the visual
-measurement is about a *map* point whose depth is a state variable, and the
-factor's residual is the photometric difference at the point's predicted
-projection. It is the factor the LIVO stack uses, with the LiDAR supplying
-the geometry and the camera the appearance.
+**`PhotometricInverseRangeFactor<G: RigidPose>`** is the **DSO / DM-VIO**
+monocular direct visual-inertial factor (Engel, Koltun & Cremers, TPAMI 2018;
+von Stumberg & Cremers, RA-L 2022) with **7 variable blocks**:
+`[host (G), target (G), T_SC (SE3), ρ (Rn(1)), aff_h (Rn(2)), aff_t (Rn(2)), scale (Rn(1))]`
+(`2·G::DOF + 12` columns). Using a fixed pinhole vector `k = [fx, fy, cx, cy]`
+and an 8-pixel pattern (`PATTERN_PIXELS = 8`), it warps the host pixel at inverse
+range $\rho$ into the target `GradientImage`, applies the affine brightness
+transfer $(a, b)$, computes IRLS Huber weights, and exposes `energy(&self, params)`
+for outlier rejection.
 
 **`AffinePriorFactor`** is the brightness model made explicit: a prior on each
 frame's affine transfer $(a, b)$, keeping the brightness parameters from
@@ -105,12 +115,12 @@ Models](../core/noise.md)).
 A patch factor on an 8-pixel pattern with a 3-level pyramid. The factor
 evaluates the pattern at the predicted projection in the current image, samples
 the reference pattern (already warped and gain-matched by the consumer), and
-writes eight rows. The Jacobian is 8 × 6 for an `SE3` block: the derivative
-of each sample's intensity with respect to the pose, through the projection's
-Jacobian. Eight rows and a 7-column block is a good ratio — the factor is
-strongly determined in the directions the texture constrains and weak in the
-others, which the robust weighting cannot fix and the optimizer's damping has
-to.
+writes eight rows. For `G = SE3`, the Jacobian is `8 × 12` across the two blocks
+`[X ∈ SE3 (6), T_SC ∈ SE3 (6)]` (or `8 × 6` when `T_SC` is held fixed via
+`HeldBlocks`), differentiating each sample's intensity through the projection
+and `SE3` action. Eight rows against a 6-DoF pose block is strongly determined
+along textured gradients and weak along constant-intensity contours, which
+optimizer damping regularizes.
 
 ## 6. The catch
 

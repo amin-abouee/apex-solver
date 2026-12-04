@@ -34,11 +34,14 @@ Gauss–Newton step and the cost — the things Levenberg–Marquardt accepts or
 rejects a step on — are exactly the parts' sum, from $n+1$ rows.
 
 Two conditions come with it. Each part's residual is taken as **already
-whitened** (as with `NoiseModel::null()`), and **without a robust loss** — a
+whitened** (so `AggregateFactor` declares `whitens_internally() == true` and must
+be registered with `NoiseModel::null()`), and **without a robust loss** — a
 kernel cannot be applied to a sum, and the compression would otherwise change
-the objective. And the compression is exact only at the linearization point:
-the parts are re-linearized every iteration, and the compressed factor
-re-derives $H$, $g$, $c$ from them.
+the objective. Eigenvalues of $H$ below $10^{-14}\lambda_{\max}$ are treated as
+null in $\Lambda^{-1/2}$. The parts are evaluated in parallel in deterministic
+64-part chunks (`CHUNK = 64`) and re-linearized each iteration; a cost-only
+evaluation (`jacobian: None`) caches $(H, g, c)$ so the following linearization
+at the accepted point reuses it without a second pass.
 
 `AggregatePart` is the piece type: one factor plus its block list.
 
@@ -65,8 +68,9 @@ substituted. The wrapper does this substitution; the factor does not know.
 
 A measurement taken a few milliseconds after its state — a camera image just
 after a LiDAR sweep — is often tied to that state through the motion the IMU
-measured in between, held constant. `RightOffset<F, G>` evaluates the wrapped
-factor's block $b$ at $X\cdot\Delta$ instead of $X$.
+measured in between, held constant. `RightOffset<F, G>` (bounded by `G: ConstDoF`,
+up to `DOF <= 16`) evaluates the wrapped factor's block $b$ at $X\cdot\Delta$
+instead of $X$.
 
 The Jacobian follows from the group law, and the crate states it exactly:
 
@@ -91,10 +95,14 @@ $$
 J' = J P,\qquad P = I - \sum_k v_k v_k^\top ,
 $$
 
-where $v_k$ are the degenerate directions. The **residual is unchanged**, so
+where $v_k$ are the degenerate directions (validated and orthonormalized at
+construction via Gram–Schmidt, rejecting zero, non-finite, or linearly
+dependent directions below `1e-12`). The **residual is unchanged**, so
 the cost is unchanged; but the factor's pull and its information along $v_k$
 are removed. A Gauss–Newton step there is then decided by the other factors
-— the IMU, the priors, the camera.
+— the IMU, the priors, the camera. When `params.len() == 1`, `ProjectedFactor`
+forwards `accumulate_normal` via `transformed_ref` without cloning `P`; for
+multi-block factors it returns `None` and falls back to `linearize`.
 
 This is a modelling decision with a strong flavour: the factor is being told
 to stop claiming to know something. It is right when the direction is truly
@@ -104,14 +112,15 @@ unobservable, and wrong when the degeneracy is a symptom of a bad match.
 
 A wrapping factor does not rebuild its inner factor's arithmetic; it hands
 the inner factor a *view* of the normal-equation blocks and adjusts the
-contribution on the way out. `NormalBlocks` provides the two views a wrapper
-needs:
+contribution on the way out. `NormalBlocks` provides the three views a wrapper needs:
 
 - `remapped` — when the inner factor's blocks are a subset or a permutation
-  of the wrapper's own (the held blocks are simply dropped);
-- `transformed` — when the wrapper's Jacobian of a block is the inner one
-  right-multiplied, $J T$; then $H_{ab} \mathrel{+}= T_a^\top M T_b$ and
-  $\mathbf{g}_a \mathrel{+}= T_a^\top \mathbf{v}$.
+  of the wrapper's own (held blocks are dropped);
+- `transformed` — when the wrapper right-multiplies a block's Jacobian by an
+  owned matrix $T$;
+- `transformed_ref` — the borrowed zero-clone counterpart (backed internally by
+  `Cow<'a, DMatrix<f64>>`), used by `ProjectedFactor::accumulate_normal`;
+  then $H_{ab} \mathrel{+}= T_a^\top M T_b$ and $\mathbf{g}_a \mathrel{+}= T_a^\top \mathbf{v}$.
 
 The `RightOffset` wrapper is exactly the second case, with $T = \mathrm{Ad}(\Delta^{-1})$;
 `HeldBlocks` is the first. This is why the wrappers are cheap: they change

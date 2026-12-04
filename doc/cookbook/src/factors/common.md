@@ -2,124 +2,109 @@
 
 A handful of small pieces are used by more than one factor family. They live
 in `factors::common` rather than being re-derived per module, and this
-chapter is what they are, when each is the right tool, and — for one of them
-— why it exists at all.
+chapter describes what each submodule provides and where the boundaries sit.
 
 ## 1. The module
 
 <div class="apx-table">
 <span class="apx-title">`factors::common`</span>
 
-| Item | Purpose |
-|---|---|
-| `math` | numerical helpers: a stable `sinc`, skew-symmetric constructors, matrix roots |
-| `cheirality` | the bounded penalty for a point behind the camera |
-| `group_point` | moving points with a generic pose group, and the Jacobians |
-| `validate` | shared parameter-block validation |
-| `test_utils` | boilerplate shared by the factor tests |
+| Item | Visibility | Purpose |
+|---|---|---|
+| `math` | `pub` | `skew` (re-exported from `apex_manifolds::util`) and `tangent_basis` on $S^2$ |
+| `cheirality` | `pub` | bounded depth-deficit penalty for points behind the camera (`CHEIRALITY_BASE_PENALTY`, `CHEIRALITY_DEPTH_SCALE`) |
+| `group_point` | `pub` | moving points with `ActsOnPoints3` (`into_anchor`, `act_point`, `relative_point`) |
+| `validate` | `pub` | parameter-block and constructor-input validators (`FactorResult`) |
+| `conformance` | `#[cfg(test)] pub(crate)` | central finite-difference Jacobian parity & bit-parity harness across groups |
+| `test_utils` | `#[cfg(test)] pub(crate)` | shared test helpers (`TestResult`, residual/Jacobian evaluation wrappers) |
 
 </div>
 
-The module's own comment states the rule: "Anything used by more than one
-factor domain lives here rather than being re-derived per module: the
-skew-symmetric and matrix-root helpers, the cheirality penalty, and
-parameter-block validation."
+(Scalar `sinc` and symmetric square-root inverse live in `apex_sensor_models::imu::math`,
+not here.)
 
 ## 2. `math`
 
-**`sinc(x) = sin(x)/x`**, with a Taylor expansion for $|x|^2 < 10^{-10}$ to
-avoid dividing by a near-zero. It appears wherever a factor differentiates a
-normalized vector — the derivative of $\mathbf{v}/\lVert\mathbf{v}\rVert$
-contains $\mathrm{sinc}$, and the naive form loses precision exactly where
-the factor is most sensitive: a point close to the camera.
+`factors::common::math` contains two geometric helpers:
 
-**Skew-symmetric constructors** turn a 3-vector into the matrix $[\mathbf{v}]_\times$
-with $\mathbf{v} \times \mathbf{w} = [\mathbf{v}]_\times \mathbf{w}$. Every
-factor that rotates a vector needs one, and the sign convention (which side
-the vector is on) is a classic source of sign errors, so the constructor is
-shared.
-
-**Matrix roots** — a symmetric matrix's positive-definite square root
-$L$ with $L L^\top = M$ — appear wherever a factor needs a square-root
-information matrix: the plane-moment factor's $S = LL^\top$, the covariance
-machinery, the aggregate factor's eigendecomposition.
+- **`pub use apex_manifolds::util::skew;`** — builds $[\mathbf{v}]_\times$ with
+  $\mathbf{v} \times \mathbf{w} = [\mathbf{v}]_\times \mathbf{w}$ from one
+  canonical definition shared across the workspace.
+- **`tangent_basis(n: &Vector3<f64>) -> SMatrix<f64, 3, 2>`** — constructs an
+  orthonormal $3\times 2$ basis spanning the tangent plane $T_n(S^2)$ at a
+  unit bearing $\mathbf{n}$ by crossing $\mathbf{n}$ with the coordinate axis
+  least aligned with it ($\min_k |n_k|$) and normalizing both basis vectors. Used
+  by `BearingFactor` and `InverseDepthBearingFactor`.
 
 ## 3. `cheirality`
 
 A projection factor cannot evaluate a landmark that is behind the camera:
 the projection is undefined, the depth is negative, and the "measurement" is
 meaningless. Returning zero there would make an invalid configuration look
-*optimal* — the optimizer would find a pose that puts the point behind the
-camera and stop, because the cost went to zero.
+*optimal* — the optimizer would move the point behind the camera and stop.
 
-Every camera factor therefore emits a **bounded, strictly-decreasing-toward-validity
-penalty** instead: the residual grows as the point moves further behind the
-camera, up to a cap, so the optimizer is pushed back into the valid region
-rather than rewarded for leaving it.
+Visual factors therefore emit a **bounded, strictly-decreasing-toward-validity
+penalty** when a point violates `PointBehindCamera`:
 
-The penalty is *bounded* on purpose. An unbounded penalty (a real
-$1/z$-shaped term) would make the problem's cost unbounded below as well, and
-the solver would chase the singularity. A bounded penalty trades exactness at
-the boundary for a well-posed objective.
+- `CHEIRALITY_BASE_PENALTY = 1.0e4` (pixel-equivalent, chosen so the penalty
+  dominates any plausible in-image residual);
+- `CHEIRALITY_DEPTH_SCALE = 1.0e3` per metre of depth violation.
 
-The module's constant is in "pixels-equivalent" units, because the visual
-factors that use it work in image space: the penalty's scale is comparable to
-a pixel, so a point that drifts behind the camera produces a residual of the
-same order as a one-pixel reprojection error.
+The penalty is large enough to push the solver back into the positive-depth
+domain without introducing a $1/z$ singularity.
 
 ## 4. `group_point`
 
-Factors that are generic over a `LieGroup` carry points through $X\odot\mathbf{p}$
-and $X^{-1}\odot\mathbf{p}$. Both the actions and their Jacobians come from
-the group's own `act` and `inverse` — the module's comment is explicit that
-the manifold derivatives are *not* re-derived here, because every group in
-`apex-manifolds` already reports the Jacobians of its own operations.
+Factors generic over `G: ActsOnPoints3` (`SO3`, `SE3`, `SE23`, `Sim3`; max
+`MAX_ACT_DOF = 9`) move points through $X \odot \mathbf{p}$ and $X^{-1} \odot \mathbf{p}$
+using the group's own `act` and `inverse` Jacobians rather than re-deriving
+manifold derivatives:
 
-This is a good design decision with a visible consequence: a new group needs
-no changes in the factors. The `SE23` and `SGal3` IMU factors, the `SE2`
-bearing factors and the `SE3` pose factors share the same point-moving code,
-and each family's factor is written once per group rather than once per
-(group, point) pair.
+- `act_point(&group, &p) -> PointAct<G>` computes `world = X ⊙ p` and $\partial\text{world}/\partial X$.
+- `into_anchor(&anchor, &p) -> AnchorChain<G>` computes `local = X⁻¹ ⊙ p`, $\partial\text{local}/\partial X$, and $\partial\text{local}/\partial p$.
+- `relative_point(&a, &b, &p) -> RelativePoint<G>` chains $A^{-1} \odot (B \odot p)$ with all three Jacobians.
+
+`SGal3` and `SE2` do **not** implement `ActsOnPoints3` (`SGal3::act` adds $t\mathbf{v}$,
+which `inverse` does not undo; `SE2` acts in the plane).
 
 ## 5. `validate`
 
-`validate` checks that a factor is being registered with the variables it
-expects: `expected` lists the parameter-vector length of each block, in
-order, and the check compares it with the variables' actual sizes. This is
-the shared implementation behind the `Factor::validate_variables` hook
-(chapter [Writing a Factor](./writing.md)), and it is what turns "the
-landmark's parameter count disagrees with the factor's observations" into a
-typed registration error rather than a panic inside the parallel assembly.
+`factors::common::validate` is public so custom factors can reuse the crate's
+typed registration and constructor checks (`FactorResult`):
 
-## 6. `test_utils`
+- **Registration checks** (inside `Factor::validate_variables`):
+  `expect_block_sizes`, `expect_uniform_blocks`, `expect_manifolds`,
+  `expect_count`, `expect_manifold`, `expect_size`, `expect_dof`.
+- **Constructor checks**:
+  `expect_positive`, `expect_finite`, `expect_at_least`, `expect_group_dof`,
+  `expect_image`, `expect_point_and_sigma`, `expect_unit_bearings` (`UNIT_TOLERANCE = 1e-9`).
 
-The boilerplate the factor tests repeat verbatim: constructing a perturbed
-parameter block for the finite-difference check. What it deliberately does
-*not* do is decide *how* to perturb — a manifold's `right_plus` and a plain
-vector's `+= eps` differ per factor, and that decision stays inline in each
-test, where the reader can see it.
+## 6. `conformance` and `test_utils`
+
+`conformance` (`#[cfg(test)]`) provides `Block`, `finite_diff_jacobian_parity`,
+`max_jacobian_error`, and `bit_parity` so capability-generic factors can be
+checked against central finite differences across every admitted group (`SO3`,
+`SE3`, `SE23`, `Sim3`, `SGal3`). `test_utils` holds the thin wrappers that run
+`linearize` in tests.
 
 ## 7. The catch
 
 <div class="apx-warning">
-<span class="apx-title">Warning — a shared helper is a shared assumption</span>
+<span class="apx-title">Warning — `cheirality` constants are scaled for pixel residuals</span>
 
-`cheirality`'s penalty scale is in pixel-equivalents, and it is applied by
-factors that work in *bearing* space as well as pixel space. A factor that
-uses the pixel-scaled penalty in a bearing-space residual is applying a
-penalty whose magnitude means something else — the penalty's size is
-dimensionally tied to the residual's units, and the units differ between the
-families. A factor ported between the two must convert, and the conversion is
-the part that is easy to forget.
+`CHEIRALITY_BASE_PENALTY` (`1e4`) and `CHEIRALITY_DEPTH_SCALE` (`1e3`) are sized
+for pixel-space residuals. A bearing-space or metric-space factor that used
+them unscaled would apply a penalty orders of magnitude larger than its normal
+residuals; scale or convert to the factor's own units when sharing the pattern.
 
 </div>
 
 <div class="apx-note">
 <span class="apx-title">Note — the module's boundaries are deliberate</span>
 
-Manifold derivatives are not in `common`, even though several factors need
-them, because they belong to the group that defines them. The rule is worth
-stating because it is the reason the crate's factor code is as short as it is:
-a factor asks its group for a derivative, and never re-derives one.
+Manifold derivatives stay in `apex-manifolds`, and sensor-specific helpers (such
+as `sinc` and matrix square-root inverses) stay in `apex-sensor-models`. A
+factor asks its group or sensor model for derivatives rather than duplicating
+them here.
 
 </div>
