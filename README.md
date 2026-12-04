@@ -73,7 +73,23 @@ Apex Solver is a comprehensive optimization library that bridges the gap between
 
 See the [changelog](CHANGELOG.md) for the full 1.7.0 and 1.6.0 notes.
 
-## ⚠️ Upgrading from 1.5.x / 1.6.0
+## ⚠️ Upgrading from 1.6 to 1.7 — breaking changes
+
+- Require `apex-manifolds = "0.6"`, `apex-sensor-models = "0.7"` and `apex-io = "0.7"` together
+  with `apex-solver = "1.7"`; `apex_solver::apex_camera_models` is now
+  `apex_solver::apex_sensor_models`.
+- B-splines and spline factors moved to `apex-cv`.
+- Factors that gained a group parameter no longer infer it from a bare `new` call (E0282):
+  write `PoseTranslationPrior::<SE3>::new(t)`.
+- IMU residuals are expressed in the `t0` frame and IMU and inverse-range factors whiten
+  internally: register them with `NoiseModel::null()` and re-record golden costs.
+- `BearingReprojectionFactor`, if you used the `apex-cv` version, now takes the camera-in-world
+  pose `T_wc`.
+
+The [migration chapter](doc/cookbook/src/tools/migration.md) and the
+[changelog](CHANGELOG.md) list every item.
+
+## Upgrading from 1.5 to 1.6
 
 `1.6.0` removes the back-compatibility aliases and the remaining deprecated API (versioned
 `1.6`, not `2.0`, on purpose — see the [changelog](CHANGELOG.md)). Code on `1.5.x` needs:
@@ -84,8 +100,8 @@ See the [changelog](CHANGELOG.md) for the full 1.7.0 and 1.6.0 notes.
 - `LevenbergMarquardtConfig::with_trust_region` → `with_step_quality`;
   `with_min_trust_region_radius` → `with_damping_bounds` (both did nothing).
 - apex-io: `ReaderResult` / `ReaderError` → `BagResult` / `BagError`; `IoError` is now the crate
-  root over one error per module. apex-manifolds 0.5 and apex-sensor-models 0.5 also change
-  their error types — see their changelogs.
+  root over one error per module. apex-manifolds 0.5 and apex-camera-models 0.5 (now
+  apex-sensor-models) also change their error types — see their changelogs.
 
 The [migration chapter](doc/cookbook/src/tools/migration.md) lists every item with its
 replacement.
