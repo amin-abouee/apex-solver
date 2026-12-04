@@ -23,9 +23,11 @@
 
 use std::marker::PhantomData;
 
+use apex_sensor_models::lidar::fit_plane_pca;
 use faer::prelude::ReborrowMut;
-use nalgebra::{Matrix3, SymmetricEigen, Vector3};
+use nalgebra::Vector3;
 
+use apex_manifolds::LieGroup;
 use apex_manifolds::capability::ActsOnPoints3;
 use apex_manifolds::se3::SE3;
 
@@ -36,32 +38,6 @@ use crate::factors::common::validate::{
 use crate::factors::{Factor, FactorResult};
 
 use super::map_plane::lidar_point_chain;
-
-/// Smallest gap between the two smallest scatter eigenvalues for a defined
-/// normal.
-const MIN_EIGEN_GAP: f64 = 1e-12;
-
-/// The best-fit plane `(n, q)` of `points`: unit normal of the least scatter
-/// and the centroid. `None` for fewer than three points or no unique normal.
-pub fn fit_plane_pca(points: &[Vector3<f64>]) -> Option<(Vector3<f64>, Vector3<f64>)> {
-    if points.len() < 3 {
-        return None;
-    }
-    let n = points.len() as f64;
-    let centroid = points.iter().sum::<Vector3<f64>>() / n;
-    let scatter = points
-        .iter()
-        .map(|p| (p - centroid) * (p - centroid).transpose())
-        .sum::<Matrix3<f64>>()
-        / n;
-    let eigen = SymmetricEigen::new(scatter);
-    let mut order = [0, 1, 2];
-    order.sort_by(|&a, &b| eigen.eigenvalues[a].total_cmp(&eigen.eigenvalues[b]));
-    if eigen.eigenvalues[order[1]] - eigen.eigenvalues[order[0]] < MIN_EIGEN_GAP {
-        return None;
-    }
-    Some((eigen.eigenvectors.column(order[0]).into_owned(), centroid))
-}
 
 /// One plane over several frames, the plane eliminated; see the module docs.
 ///
@@ -130,34 +106,41 @@ impl<G: ActsOnPoints3 + Send + Sync + 'static> Factor for LidarPlaneBundleFactor
         residual: &mut [f64],
         jacobian: Option<faer::mat::MatMut<'_, f64>>,
     ) {
-        let dof = G::DOF;
-        // Every free point carried to the world, with its frame's chain.
-        let chains: Vec<(usize, super::map_plane::LidarPointChain)> = self
-            .points
-            .iter()
-            .zip(params)
-            .enumerate()
-            .flat_map(|(block, (points, param))| {
+        let free = self.free_points();
+        let mut all = Vec::with_capacity(free + self.fixed.len());
+        let Some(mut jac) = jacobian else {
+            for (points, param) in self.points.iter().zip(params) {
                 let state = G::from_param_slice(param);
-                points
-                    .iter()
-                    .map(|point| (block, lidar_point_chain(&state, &self.extrinsic, point)))
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-        let all: Vec<Vector3<f64>> = chains
-            .iter()
-            .map(|(_, chain)| chain.world)
-            .chain(self.fixed.iter().copied())
-            .collect();
-        let mut jac = jacobian;
-        if let Some(jac) = jac.as_mut() {
-            for row in 0..jac.nrows() {
-                for col in 0..jac.ncols() {
-                    *jac.rb_mut().get_mut(row, col) = 0.0;
+                for point in points {
+                    let in_body = self.extrinsic.act(point, None, None);
+                    all.push(state.act(&in_body, None, None));
                 }
             }
+            all.extend_from_slice(&self.fixed);
+            let Some((normal, centroid)) = fit_plane_pca(&all) else {
+                residual.fill(0.0);
+                return;
+            };
+            let information = 1.0 / self.sigma;
+            for (row, point) in all.iter().enumerate() {
+                residual[row] = information * normal.dot(&(point - centroid));
+            }
+            return;
+        };
+
+        let dof = G::DOF;
+        let mut chains = Vec::with_capacity(free);
+        for (block, (points, param)) in self.points.iter().zip(params).enumerate() {
+            let state = G::from_param_slice(param);
+            for point in points {
+                let chain = lidar_point_chain(&state, &self.extrinsic, point);
+                all.push(chain.world);
+                chains.push((block, chain));
+            }
         }
+        all.extend_from_slice(&self.fixed);
+
+        jac.rb_mut().fill(0.0);
         let Some((normal, centroid)) = fit_plane_pca(&all) else {
             residual.fill(0.0);
             return;
@@ -165,16 +148,13 @@ impl<G: ActsOnPoints3 + Send + Sync + 'static> Factor for LidarPlaneBundleFactor
         let information = 1.0 / self.sigma;
         for (row, (block, chain)) in chains.iter().enumerate() {
             residual[row] = information * normal.dot(&(chain.world - centroid));
-            if let Some(jac) = jac.as_mut() {
-                for (col, value) in chain.project_state(&normal).iter().enumerate() {
-                    *jac.rb_mut().get_mut(row, block * dof + col) = information * value;
-                }
+            for (col, value) in chain.project_state(&normal).iter().enumerate() {
+                *jac.rb_mut().get_mut(row, block * dof + col) = information * value;
             }
         }
         // The fixed points' residuals count too (their Jacobian rows stay
         // zero): the plane is fitted to every point, so only a cost over every
         // point has it as its minimizer — which is what makes `Jᵀr` exact.
-        let free = chains.len();
         for (offset, point) in self.fixed.iter().enumerate() {
             residual[free + offset] = information * normal.dot(&(point - centroid));
         }
@@ -196,7 +176,7 @@ impl<G: ActsOnPoints3 + Send + Sync + 'static> Factor for LidarPlaneBundleFactor
         expect_manifolds(
             variables,
             &vec![G::NAME; self.points.len()],
-            "LidarPlaneBundleFactor expects one pose per frame",
+            "LidarPlaneBundleFactor",
         )
     }
 }

@@ -27,58 +27,67 @@
 //!
 //! Derived from OKVIS `DepthError.hpp`, using right SE3 perturbation model.
 
+use std::marker::PhantomData;
+
 use faer::prelude::ReborrowMut;
-use nalgebra::{Matrix3, Matrix4, SMatrix, Vector3, Vector4};
+use nalgebra::Vector3;
 
 use apex_manifolds::LieGroup;
+use apex_manifolds::capability::ActsOnPoints3;
 use apex_manifolds::se3::SE3;
 
 use crate::core::variable::ManifoldVariable;
 use crate::factors::Factor;
 use crate::factors::FactorResult;
-use crate::factors::common::math::skew;
-use crate::factors::common::validate::expect_block_sizes;
+use crate::factors::common::group_point::into_anchor;
+use crate::factors::common::validate::{expect_count, expect_manifold, expect_size};
 
-/// Depth constraint factor with compile-time one-sided toggle.
+/// Depth constraint factor with compile-time one-sided toggle, generic over any
+/// [`ActsOnPoints3`] body/sensor state (defaulting to [`SE3`]).
 ///
 /// When `ONESIDED = false` (regular depth error), the factor always penalizes
 /// the difference between measured and estimated depth.
 ///
 /// When `ONESIDED = true`, the residual is set to zero if the estimated depth
 /// exceeds the measurement (only penalizes points that are too close).
-pub struct DepthFactor<const ONESIDED: bool> {
+#[derive(Clone, Debug)]
+pub struct DepthFactor<const ONESIDED: bool, G: ActsOnPoints3 = SE3> {
     /// Measured depth [m].
     measurement: f64,
     /// Square-root information (scalar, `w` s.t. `w² = σ⁻²`).
     sqrt_information: f64,
+    _group: PhantomData<fn() -> G>,
 }
 
 /// Regular depth error (penalizes both directions).
-pub type RegularDepthFactor = DepthFactor<false>;
+pub type RegularDepthFactor<G = SE3> = DepthFactor<false, G>;
 
 /// One-sided depth error (only penalizes points too close).
-pub type OneSidedDepthFactor = DepthFactor<true>;
+pub type OneSidedDepthFactor<G = SE3> = DepthFactor<true, G>;
 
-impl<const ONESIDED: bool> DepthFactor<ONESIDED> {
+impl<const ONESIDED: bool, G: ActsOnPoints3> DepthFactor<ONESIDED, G> {
     /// Create a depth factor.
     ///
     /// # Arguments
-    /// * `measurement` — measured depth [m]
+    /// * `measurement` — measured depth \[m\]
     /// * `sqrt_information` — scalar square-root information (`1/σ`)
+    #[must_use]
     pub fn new(measurement: f64, sqrt_information: f64) -> Self {
         Self {
             measurement,
             sqrt_information,
+            _group: PhantomData,
         }
     }
 
     /// Create from measurement and standard deviation.
+    #[must_use]
     pub fn new_from_stdev(measurement: f64, stdev: f64) -> Self {
         Self::new(measurement, 1.0 / stdev)
     }
 }
 
-impl<const ONESIDED: bool> Factor for DepthFactor<ONESIDED> {
+impl<const ONESIDED: bool, G: ActsOnPoints3> Factor for DepthFactor<ONESIDED, G> {
     fn linearize(
         &self,
         params: &[&[f64]],
@@ -86,42 +95,32 @@ impl<const ONESIDED: bool> Factor for DepthFactor<ONESIDED> {
         jacobian: Option<faer::mat::MatMut<'_, f64>>,
     ) {
         debug_assert_eq!(params.len(), 3, "DepthFactor expects 3 parameter blocks");
-        debug_assert_eq!(params[0].len(), 7, "params[0] must be SE3 (7D)");
         debug_assert_eq!(
             params[1].len(),
             4,
             "params[1] must be homogeneous point (4D)"
         );
-        debug_assert_eq!(params[2].len(), 7, "params[2] must be SE3 (7D)");
-
-        let t_ws = SE3::from_param_slice(params[0]);
-        let hp_w = Vector4::new(params[1][0], params[1][1], params[1][2], params[1][3]);
-        let t_sc = SE3::from_param_slice(params[2]);
-
-        // Build 4×4 transformation matrices
-        let t_sw: Matrix4<f64> = t_ws.inverse(None).matrix();
-        let t_cs: Matrix4<f64> = t_sc.inverse(None).matrix();
-
-        // Transform to camera frame
-        let hp_s: Vector4<f64> = t_sw * hp_w;
-        let hp_c: Vector4<f64> = t_cs * hp_s;
 
         let zero_out = |residual: &mut [f64], jacobian: Option<faer::mat::MatMut<'_, f64>>| {
             residual[0] = 0.0;
             if let Some(mut jac) = jacobian {
-                for col in 0..16 {
-                    *jac.rb_mut().get_mut(0, col) = 0.0;
-                }
+                jac.rb_mut().fill(0.0);
             }
         };
 
-        // Check for degenerate homogeneous coordinate
-        if hp_c[3].abs() < 1e-16 {
+        let w = params[1][3];
+        if w.abs() < 1e-16 {
             zero_out(residual, jacobian);
             return;
         }
 
-        let depth = hp_c[2] / hp_c[3];
+        let t_ws = G::from_param_slice(params[0]);
+        let p_w = Vector3::new(params[1][0] / w, params[1][1] / w, params[1][2] / w);
+        let t_sc = SE3::from_param_slice(params[2]);
+
+        let body = into_anchor(&t_ws, &p_w);
+        let cam = into_anchor(&t_sc, &body.point);
+        let depth = cam.point.z;
 
         // One-sided: ignore if depth > measurement
         if ONESIDED && depth > self.measurement {
@@ -136,98 +135,24 @@ impl<const ONESIDED: bool> Factor for DepthFactor<ONESIDED> {
             return;
         };
 
-        // ── Jacobians (right SE3 perturbation, apex-solver convention) ──────────
-        //
-        // residual = sqrt_info * (z_depth − depth)
-        // depth    = hp_C[2] / hp_C[3]
-        //
-        // Jh_weighted = [0, 0, sqrt_info/hp_C[3], 0]  (1×4, selects z-row)
-        //
-        // d(residual)/d(param) = −Jh_weighted · d(hp_C)/d(param)
-        //
-        // ── Right perturbation of T_WS ────────────────────────────────────────
-        //   T_WS → T_WS · Exp([δρ, δθ])
-        //   t_WS → t_WS + C_WS · δρ,  C_WS → C_WS · Exp(δθ)
-        //   C_SW → Exp(−δθ) · C_SW ≈ (I − [δθ]×) · C_SW
-        //
-        //   hp_S[0:3] = C_SW · (hp_W[0:3] − t_WS · hp_W[3])
-        //   δhp_S[0:3] = −[δθ]× · hp_S[0:3] − δρ · hp_W[3]
-        //              = +[hp_S[0:3]]× · δθ − I · δρ · hp_W[3]
-        //
-        //   4×6 J_pose:  rows 0:3, col 0:3 = −I · hp_W[3]
-        //                rows 0:3, col 3:6 = +[hp_S[0:3]]×
-        //
-        //   J_T_WS = −Jh_weighted · T_CS · J_pose   (1×6)
-        //
-        // ── hp_W (Euclidean, no manifold) ────────────────────────────────────
-        //   hp_C = T_CS · T_SW · hp_W
-        //   d(hp_C)/d(hp_W) = T_CW
-        //   J_hp_W = −Jh_weighted · T_CW             (1×4)
-        //
-        // ── Right perturbation of T_SC ────────────────────────────────────────
-        //   hp_C[0:3] = C_CS · (hp_S[0:3] − t_SC · hp_S[3])
-        //   Under right perturbation of T_SC (same derivation as T_WS with hp_S):
-        //   4×6 J_extr: rows 0:3, col 0:3 = −I · hp_S[3]
-        //               rows 0:3, col 3:6 = +[hp_C[0:3]]×
-        //
-        //   J_T_SC = −Jh_weighted · J_extr            (1×6)
+        // p_w = hp_W[0:3] / w, cam.point = T_SC⁻¹ ⊙ (T_WS⁻¹ ⊙ p_w), depth = cam.point.z.
+        let s = -self.sqrt_information;
+        let d_z_d_body = cam.d_world.row(2);
 
-        // Jh_weighted (1×4 row vector)
-        let jh =
-            SMatrix::<f64, 1, 4>::from_row_slice(&[0.0, 0.0, self.sqrt_information / hp_c[3], 0.0]);
+        for (col, d_b_col) in body.d_anchor.iter().enumerate() {
+            let dz: f64 = (d_z_d_body * Vector3::from(*d_b_col))[0];
+            *jac.rb_mut().get_mut(0, col) = s * dz;
+        }
 
-        // ── J_T_WS (1×6) ─────────────────────────────────────────────────────
-        let hp_s_vec = Vector3::new(hp_s[0], hp_s[1], hp_s[2]);
-        let mut j_pose = SMatrix::<f64, 4, 6>::zeros();
-        // ∂hp_S[0:3]/∂δρ = −I · hp_W[3]
-        j_pose
-            .fixed_view_mut::<3, 3>(0, 0)
-            .copy_from(&(-Matrix3::identity() * hp_w[3]));
-        // ∂hp_S[0:3]/∂δθ = [hp_S[0:3]]×
-        j_pose
-            .fixed_view_mut::<3, 3>(0, 3)
-            .copy_from(&skew(&hp_s_vec));
+        let d_z_d_pw = d_z_d_body * body.d_world;
+        let d_hp_xyz = (s / w) * d_z_d_pw;
+        for col in 0..3 {
+            *jac.rb_mut().get_mut(0, G::DOF + col) = d_hp_xyz[(0, col)];
+        }
+        *jac.rb_mut().get_mut(0, G::DOF + 3) = -(d_hp_xyz * p_w)[(0, 0)];
 
-        let j_t_ws: SMatrix<f64, 1, 6> = -jh * t_cs * j_pose;
-
-        // ── J_hp_W (1×4) ─────────────────────────────────────────────────────
-        //
-        // When hp_W[3] is perturbed, hp_C[3] also changes (unlike pose perturbations).
-        // Need full quotient rule: d(depth)/d(hp_C) = [0, 0, 1/hp_C[3], -depth/hp_C[3]]
-        //
-        // J_hp_W = -sqrt_info * d(depth)/d(hp_C) * d(hp_C)/d(hp_W)
-        //        = -sqrt_info * [0, 0, 1/hp_C[3], -depth/hp_C[3]] * T_CW
-        let t_cw: Matrix4<f64> = t_cs * t_sw;
-        let jh_full = SMatrix::<f64, 1, 4>::from_row_slice(&[
-            0.0,
-            0.0,
-            self.sqrt_information / hp_c[3],
-            -self.sqrt_information * depth / hp_c[3],
-        ]);
-        let j_hp_w: SMatrix<f64, 1, 4> = -jh_full * t_cw;
-
-        // ── J_T_SC (1×6) ─────────────────────────────────────────────────────
-        let hp_c_vec = Vector3::new(hp_c[0], hp_c[1], hp_c[2]);
-        let mut j_extr = SMatrix::<f64, 4, 6>::zeros();
-        // ∂hp_C[0:3]/∂δρ_SC = −I · hp_S[3]
-        j_extr
-            .fixed_view_mut::<3, 3>(0, 0)
-            .copy_from(&(-Matrix3::identity() * hp_s[3]));
-        // ∂hp_C[0:3]/∂δθ_SC = [hp_C[0:3]]×
-        j_extr
-            .fixed_view_mut::<3, 3>(0, 3)
-            .copy_from(&skew(&hp_c_vec));
-
-        let j_t_sc: SMatrix<f64, 1, 6> = -jh * j_extr;
-
-        // Assemble full 1×16 Jacobian: [J_T_WS(6) | J_hp_W(4) | J_T_SC(6)]
-        let mut j_full = SMatrix::<f64, 1, 16>::zeros();
-        j_full.fixed_view_mut::<1, 6>(0, 0).copy_from(&j_t_ws);
-        j_full.fixed_view_mut::<1, 4>(0, 6).copy_from(&j_hp_w);
-        j_full.fixed_view_mut::<1, 6>(0, 10).copy_from(&j_t_sc);
-
-        for col in 0..16 {
-            *jac.rb_mut().get_mut(0, col) = j_full[(0, col)];
+        for (col, d_c_col) in cam.d_anchor.iter().enumerate() {
+            *jac.rb_mut().get_mut(0, G::DOF + 4 + col) = s * d_c_col[2];
         }
     }
 
@@ -236,15 +161,16 @@ impl<const ONESIDED: bool> Factor for DepthFactor<ONESIDED> {
     }
 
     fn jacobian_shape(&self) -> (usize, usize) {
-        (1, 16)
+        (1, G::DOF + 10)
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
-        expect_block_sizes(
-            variables,
-            &[SE3::REP_SIZE, 4, SE3::REP_SIZE],
-            "DepthFactor expects [SE3 T_WS, homogeneous point (4D), SE3 T_SC]",
-        )
+        const FACTOR: &str = "DepthFactor";
+        expect_count(variables, 3, FACTOR)?;
+        expect_manifold(variables[0], 0, G::NAME, FACTOR)?;
+        expect_manifold(variables[1], 1, "Rn", FACTOR)?;
+        expect_size(variables[1], 1, 4, FACTOR)?;
+        expect_manifold(variables[2], 2, "SE3", FACTOR)
     }
 
     /// This factor whitens with the sqrt-information supplied at construction,
@@ -259,7 +185,7 @@ mod tests {
     use super::*;
     use apex_manifolds::Tangent;
     use apex_manifolds::se3::SE3Tangent;
-    use nalgebra::{DMatrix, DVector, UnitQuaternion, Vector3};
+    use nalgebra::{DMatrix, DVector, UnitQuaternion, Vector3, Vector4};
 
     fn identity_pose() -> DVector<f64> {
         DVector::from_vec(vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0])
@@ -503,5 +429,46 @@ mod tests {
             pose_sc.as_slice(),
         );
         assert!(r[0].abs() < 1e-10);
+    }
+
+    #[test]
+    fn matches_fd_for_se23_and_sim3() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::factors::common::conformance::{Block, finite_diff_jacobian_parity};
+        use apex_manifolds::se23::SE23;
+        use apex_manifolds::sim3::Sim3;
+
+        let t_sc = SE3::from_isometry(nalgebra::Isometry3::from_parts(
+            nalgebra::Translation3::new(0.05, -0.02, 0.01),
+            UnitQuaternion::from_euler_angles(0.01, -0.02, 0.03),
+        ));
+        let hp = DVector::from_vec(vec![0.4, -0.3, 6.0, 1.5]);
+        let rot = UnitQuaternion::from_euler_angles(0.08, -0.05, 0.12);
+
+        let se23 = SE23::new(
+            Vector3::new(0.1, -0.2, 0.3),
+            Vector3::new(0.4, 0.1, -0.2),
+            rot,
+        );
+        finite_diff_jacobian_parity(
+            &RegularDepthFactor::<SE23>::new(4.0, 2.0),
+            &[
+                Block::lie(&se23),
+                Block::euclidean(hp.as_slice()),
+                Block::lie(&t_sc),
+            ],
+            1e-4,
+        )?;
+
+        let sim3 = Sim3::new(Vector3::new(0.1, -0.2, 0.3), rot, 1.3);
+        finite_diff_jacobian_parity(
+            &RegularDepthFactor::<Sim3>::new(4.0, 2.0),
+            &[
+                Block::lie(&sim3),
+                Block::euclidean(hp.as_slice()),
+                Block::lie(&t_sc),
+            ],
+            1e-4,
+        )?;
+        Ok(())
     }
 }

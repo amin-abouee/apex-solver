@@ -48,6 +48,12 @@ This design is what lets the same factor type carry a marginal over poses, a
 marginal over biases, or a marginal over a mixture: the geometry is in the
 closure, the linear algebra is in the factor.
 
+When every kept block lives on **the same Lie group `G`**,
+`MarginalPriorFactorT<G: LieGroup>` (`Marginal::to_typed_factor::<G>()`)
+replaces the boxed closure with monomorphized static dispatch via
+`G::from_param_slice` and `right_minus`, avoiding heap closures and dynamic
+dispatch on every evaluation.
+
 ## 3. Why the container semantics matter
 
 A *re-linearized* prior — a factor that recomputes its Jacobian at the
@@ -91,10 +97,10 @@ drift; a system that does only the first accumulates the model error.
 
 ## 5. Worked example
 
-A window of 7 keyframes, marginalizing the oldest. The prior's blocks are
-the 6 surviving states (90 DoF) plus the hosted landmarks. The factor's
-`S` is $91\times91$: 90 rows of real information and one zero row for the
-global heading.
+A window of 7 keyframes, marginalizing the oldest. Suppose the surviving
+Markov blanket has 6 `SE23` states (54 DoF) plus 12 landmarks (36 DoF), for 90
+DoF total. The factor's `S` is $90\times 90$ with rank 86 (4 zero rows for the
+unobservable global translation and yaw gauge).
 
 At the next solve, the estimate moves by $\delta$. The prior's residual
 changes — the states have moved, and the residual must reflect that — but its
@@ -105,17 +111,14 @@ state actually carried, counted once.
 ## 6. The catch
 
 <div class="apx-warning">
-<span class="apx-title">Warning — the prior does not whiten internally</span>
+<span class="apx-title">Warning — the prior whitens internally</span>
 
-`MarginalPriorFactor` is registered like any other factor — and it is *not*
-one of the internally-whitening factors. Its `S` is applied to the residual
-and the Jacobian by the factor itself, which is why the marginalization
-module produces `S` in the first place; but the factor's *whitening
-convention* is the ordinary one, so the noise model that accompanies it is
-`NoiseModel::null()`. Registering it with a non-null noise model whitens the
-prior twice, and the prior's information is squared — a silent, confident,
-wrong answer. The crate's registration check catches this, and the check is
-worth reading before the registration is written.
+Both `MarginalPriorFactor` and `MarginalPriorFactorT` apply `S` to the residual
+and Jacobian inside the factor and declare **`whitens_internally() -> true`**.
+They **must** be registered with `NoiseModel::null()`. Registering either one
+with a non-null noise model is rejected at registration with
+`CoreError::DoubleWhitening` instead of squaring the prior's information
+silently.
 
 </div>
 
@@ -137,6 +140,6 @@ prior must be rebuilt, not merely re-registered.
 its documentation, and the comparison is exact: a container factor is a
 factor whose Jacobian is a constant square-root information matrix, and a
 marginal prior is the container form of an eliminated Gaussian. GTSAM's iSAM2
-paper (S. Agarwal et al.) is where the term comes from.
+paper (Kaess et al., *IJRR* 2012) is where the `LinearContainerFactor` design comes from.
 
 </div>

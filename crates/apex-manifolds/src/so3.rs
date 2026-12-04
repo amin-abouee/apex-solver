@@ -33,7 +33,7 @@
 //! - Sophus library: <https://github.com/strasdat/Sophus/issues/179>
 
 use crate::error::ErrorLogging;
-use crate::util::{check_param_block, check_unit_quaternion};
+use crate::util::{check_param_block, check_unit_quaternion, skew};
 use crate::{ElementError, ElementResult, ManifoldResult};
 use crate::{LieGroup, Tangent};
 use nalgebra::{Matrix3, Matrix4, Quaternion, SVector, Unit, UnitQuaternion, Vector3};
@@ -425,8 +425,7 @@ impl LieGroup for SO3 {
 
         if let Some(jac_self) = jacobian_self {
             // -R * [v]×
-            let vector_hat = SO3Tangent::new(*vector).hat();
-            *jac_self = -self.rotation_matrix() * vector_hat;
+            *jac_self = -self.rotation_matrix() * skew(vector);
         }
 
         if let Some(jac_vector) = jacobian_vector {
@@ -527,7 +526,7 @@ impl LieGroup for SO3 {
 /// Internally represented as axis-angle vectors in R³ where:
 /// - Direction: axis of rotation (unit vector)
 /// - Magnitude: angle of rotation (radians)
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SO3Tangent {
     /// Internal data: axis-angle vector [θx, θy, θz]
     data: Vector3<f64>,
@@ -664,7 +663,7 @@ impl Tangent<SO3> for SO3Tangent {
     ///
     /// # Notes
     /// # Equation 144: Left Jacobian for SO(3) Exp map
-    /// `J_R⁻¹(θ) = I + (1 - cos θ)/θ² [θ]ₓ + (θ - sin θ)/θ³ [θ]ₓ²`
+    /// `J_L(θ) = I + (1 - cos θ)/θ² [θ]ₓ + (θ - sin θ)/θ³ [θ]ₓ²`
     ///
     fn left_jacobian(&self) -> <SO3 as LieGroup>::JacobianMatrix {
         let angle = self.data.norm_squared();
@@ -723,17 +722,7 @@ impl Tangent<SO3> for SO3Tangent {
     /// `[θ]ₓ = [0 -θz θy; θz 0 -θx; -θy θx 0]`
     ///
     fn hat(&self) -> <SO3 as LieGroup>::LieAlgebra {
-        Matrix3::new(
-            0.0,
-            -self.data.z,
-            self.data.y,
-            self.data.z,
-            0.0,
-            -self.data.x,
-            -self.data.y,
-            self.data.x,
-            0.0,
-        )
+        skew(&self.data)
     }
 
     fn zero() -> <SO3 as LieGroup>::TangentVector {

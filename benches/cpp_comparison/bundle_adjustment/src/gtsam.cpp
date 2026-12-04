@@ -13,6 +13,63 @@
 #include "../../common/include/ba_benchmark_utils.h"
 #include "../include/gtsam_ba.h"
 
+#include <cmath>
+
+namespace {
+
+struct GtsamBAMetrics {
+    double huber_rmse;
+    double l2_rmse;
+};
+
+// Evaluate reprojection residuals directly in GTSAM's camera convention so
+// Huber-RMSE and L2-RMSE match `ba_cost::ComputeMetrics` without factor-2 scaling errors.
+GtsamBAMetrics ComputeGtsamMetrics(const gtsam::SfmData& sfm_data,
+                                   const gtsam::Values& values,
+                                   double huber_delta = 1.0) {
+    double total_huber = 0.0;
+    double total_l2 = 0.0;
+    size_t valid_count = 0;
+    const double delta2 = huber_delta * huber_delta;
+
+    std::vector<SfmCamera> cams(sfm_data.numberCameras());
+    for (size_t i = 0; i < sfm_data.numberCameras(); ++i) {
+        cams[i] = values.at<SfmCamera>(C(i));
+    }
+
+    for (size_t j = 0; j < sfm_data.numberTracks(); ++j) {
+        const gtsam::SfmTrack& track = sfm_data.tracks[j];
+        const gtsam::Point3 pt = values.at<gtsam::Point3>(P(j));
+        for (size_t k = 0; k < track.numberMeasurements(); ++k) {
+            const auto& measurement = track.measurements[k];
+            const SfmCamera& cam = cams[measurement.first];
+            if (cam.pose().transformTo(pt).z() <= 0.0) {
+                continue;
+            }
+            try {
+                const gtsam::Point2 predicted = cam.project2(pt);
+                const gtsam::Vector2 residual = predicted - measurement.second;
+                const double s = residual.squaredNorm();
+                total_l2 += s;
+                total_huber += (s <= delta2) ? s : (2.0 * huber_delta * std::sqrt(s) - delta2);
+                valid_count++;
+            } catch (const std::exception&) {
+                continue;
+            }
+        }
+    }
+
+    if (valid_count == 0) {
+        return GtsamBAMetrics{0.0, 0.0};
+    }
+    return GtsamBAMetrics{
+        std::sqrt(total_huber / static_cast<double>(valid_count)),
+        std::sqrt(total_l2 / static_cast<double>(valid_count)),
+    };
+}
+
+}  // namespace
+
 
 // Type aliases and using declarations moved to gtsam_ba.h
 
@@ -88,11 +145,10 @@ benchmark_utils::BenchmarkResult BenchmarkGTSAM(const std::string& dataset_path)
     auto point_prior_noise = noiseModel::Isotropic::Sigma(3, 1e-6);
     graph.addPrior(P(0), sfm_data.tracks[0].point3(), point_prior_noise);
 
-    // Configure optimizer
-    // Use more conservative settings to handle potential numerical issues
+    // Configure optimizer (fair shared budget & tolerances)
     LevenbergMarquardtParams params;
     params.setVerbosityLM("SILENT");
-    params.setMaxIterations(100);
+    params.setMaxIterations(20);
     params.setAbsoluteErrorTol(1e-6);
     params.setRelativeErrorTol(1e-6);
     // Start with higher damping to take smaller, safer steps
@@ -103,10 +159,10 @@ benchmark_utils::BenchmarkResult BenchmarkGTSAM(const std::string& dataset_path)
     // Use diagonal damping for better conditioning
     params.setDiagonalDamping(true);
 
-    // Compute initial error
-    double initial_error = graph.error(initial);
-    result.initial_mse = initial_error / result.num_observations;
-    result.initial_rmse = std::sqrt(result.initial_mse);
+    // Compute initial metrics directly from reprojection errors
+    const GtsamBAMetrics init_metrics = ComputeGtsamMetrics(sfm_data, initial, 1.0);
+    result.initial_huber_rmse = init_metrics.huber_rmse;
+    result.initial_l2_rmse = init_metrics.l2_rmse;
 
     // Optimize
     Timer timer;
@@ -117,18 +173,17 @@ benchmark_utils::BenchmarkResult BenchmarkGTSAM(const std::string& dataset_path)
         result.time_ms = timer.elapsed_ms();
         result.iterations = optimizer.iterations();
 
-        // Compute final error
-        double final_error = graph.error(optimized);
-        result.final_mse = final_error / result.num_observations;
-        result.final_rmse = std::sqrt(result.final_mse);
+        const GtsamBAMetrics final_metrics = ComputeGtsamMetrics(sfm_data, optimized, 1.0);
+        result.final_huber_rmse = final_metrics.huber_rmse;
+        result.final_l2_rmse = final_metrics.l2_rmse;
 
         result.status = "CONVERGED";
     } catch (const std::exception& e) {
         std::cerr << "Optimization failed: " << e.what() << std::endl;
         result.time_ms = timer.elapsed_ms();
         result.status = "FAILED";
-        result.final_mse = result.initial_mse;
-        result.final_rmse = result.initial_rmse;
+        result.final_huber_rmse = result.initial_huber_rmse;
+        result.final_l2_rmse = result.initial_l2_rmse;
     }
 
     return result;

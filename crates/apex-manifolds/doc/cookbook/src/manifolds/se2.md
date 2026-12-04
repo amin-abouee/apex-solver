@@ -23,7 +23,11 @@ $$
 | Identity | $[0, 0, 0]$ | `SE2::identity()` |
 | Composition | $\mathbf{T}_1 \mathbf{T}_2 = (\mathbf{R}_1\mathbf{R}_2,\ \mathbf{R}_1\mathbf{t}_2 + \mathbf{t}_1)$ | `compose` |
 | Inverse | $(\mathbf{R}^\top,\ -\mathbf{R}^\top \mathbf{t})$ | `inverse` |
-| Action | $\mathbf{R}\,\mathbf{v} + \mathbf{t}$ | `act` |
+| Action | $\big[\mathbf{R}\,\mathbf{v}_{xy} + \mathbf{t},\ v_z\big]^\top$ on `Vector3<f64>` | `act` |
+
+For `act` on a 3D point $[p_x, p_y, p_z]^\top$ under right perturbation $\mathbf{T} \boxplus \delta$,
+`jacobian_self` is $\begin{bmatrix}\mathbf{R} & \mathbf{R}[-p_y,\ p_x]^\top \\ \mathbf{0}^\top & 0\end{bmatrix}$
+and `jacobian_vector` is $\mathrm{blkdiag}(\mathbf{R}, 1)$.
 
 ## Lie Algebra (Hat / Vee)
 

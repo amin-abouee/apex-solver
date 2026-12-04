@@ -48,7 +48,6 @@
 //! - factrs/tiny-solver: Use their default gauge freedom handling
 
 use std::hint::black_box;
-use std::panic;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
@@ -73,14 +72,23 @@ use nalgebra::dvector;
 
 // factrs imports
 use factrs::{
+    assign_symbols,
+    containers::{Graph as FactrsGraph, Values as FactrsValues},
+    fac,
+    linalg::{Matrix3 as FactrsMatrix3, Matrix6 as FactrsMatrix6, Vector3 as FactrsVector3},
+    noise::GaussianNoise as FactrsGaussianNoise,
     optimizers::{LevenMarquardt, Optimizer as FactrsOptimizer},
-    utils::load_g20,
+    residuals::{BetweenResidual, PriorResidual},
+    variables::{SE2 as FactrsSE2, SE3 as FactrsSE3, SO3 as FactrsSO3},
 };
 
 // tiny-solver imports
 use tiny_solver::{
-    helper::read_g2o as load_tiny_g2o, levenberg_marquardt_optimizer::LevenbergMarquardtOptimizer,
-    optimizer::Optimizer as TinyOptimizer,
+    factors::{Factor as TinyFactor, na as tiny_na},
+    levenberg_marquardt_optimizer::LevenbergMarquardtOptimizer,
+    manifold::se3::{SE3 as TinySE3, SE3Manifold as TinySE3Manifold},
+    optimizer::{Optimizer as TinyOptimizer, common::TerminationType},
+    problem::Problem as TinyProblem,
 };
 
 // CSV output
@@ -160,6 +168,40 @@ fn compute_se2_cost_metrics(graph: &apex_io::Graph) -> CostMetrics {
     }
 }
 
+/// Deterministic shared SPD repair matching `benches/cpp_comparison/common/src/read_g2o.cpp`:
+/// symmetrize, check smallest eigenvalue, and only when `min_eig < 1e-12`
+/// clamp eigenvalues to `>= 1e-9` so strictly PD edges (e.g. parking-garage)
+/// are untouched while indefinite edges (cubicle) match identically across
+/// all Rust and C++ solvers and evaluators.
+fn repair_matrix3_spd(info: nalgebra::Matrix3<f64>) -> nalgebra::Matrix3<f64> {
+    let sym = (info + info.transpose()) * 0.5;
+    let eig = sym.symmetric_eigen();
+    if eig.eigenvalues.min() >= 1e-12 {
+        return sym;
+    }
+    let clamped = eig.eigenvalues.map(|v| v.max(1e-9));
+    eig.eigenvectors * nalgebra::Matrix3::from_diagonal(&clamped) * eig.eigenvectors.transpose()
+}
+
+fn repair_matrix6_spd(info: nalgebra::Matrix6<f64>) -> nalgebra::Matrix6<f64> {
+    let sym = (info + info.transpose()) * 0.5;
+    let eig = sym.symmetric_eigen();
+    if eig.eigenvalues.min() >= 1e-12 {
+        return sym;
+    }
+    let clamped = eig.eigenvalues.map(|v| v.max(1e-9));
+    eig.eigenvectors * nalgebra::Matrix6::from_diagonal(&clamped) * eig.eigenvectors.transpose()
+}
+
+fn repair_graph_information_spd(graph: &mut apex_io::Graph) {
+    for edge in &mut graph.edges_se2 {
+        edge.information = repair_matrix3_spd(edge.information);
+    }
+    for edge in &mut graph.edges_se3 {
+        edge.information = repair_matrix6_spd(edge.information);
+    }
+}
+
 /// Edge weight from a g2o information matrix, counting unusable Ω.
 ///
 /// Clamping an indefinite Ω to PSD is the nearest-PSD projection: it keeps the
@@ -182,60 +224,45 @@ fn edge_noise(
     }
 }
 
-/// Repair strategy from the environment. Default on unit-weight: the
-/// benchmark's headline metric is the unweighted cost, and on the only
-/// datasets with material indefiniteness (cubicle, rim — ~30% of edges) the
-/// clamped directions carry no constraint, so the PSD projection strands the
-/// optimizer at a poor unweighted optimum. `APEX_ODOM_REPAIR=clamp` restores
-/// the projection behaviour.
+/// Repair strategy from the environment. Defaults to `"clamp"` so every solver
+/// optimizes the same repaired Ω-weighted χ² objective on all datasets
+/// (including `cubicle`). `APEX_ODOM_REPAIR=unit-weight` overrides it.
 fn repair_strategy() -> RepairStrategy {
     static STRATEGY: std::sync::OnceLock<RepairStrategy> = std::sync::OnceLock::new();
     *STRATEGY.get_or_init(|| {
-        let name = std::env::var("APEX_ODOM_REPAIR").unwrap_or_else(|_| "unit-weight".to_string());
+        let name = std::env::var("APEX_ODOM_REPAIR").unwrap_or_else(|_| "clamp".to_string());
         RepairStrategy::from_name(&name).unwrap_or_else(|e| panic!("{e:?}"))
     })
 }
 
 /// Tunable odometry LM configuration, selected through environment variables so
-/// one build can sweep parameter settings without recompiling. The defaults are
-/// the 2026-09-02 sweep winners (`output/sweep_bench.csv`):
+/// one build can sweep parameter settings without recompiling. Uses strictly two
+/// dimension-based library presets across all datasets:
 ///
-/// - **2D + cubicle: scalar λ·I damping** (`min=max=1` bounds) — 2–7× faster on
-///   the 2D suite at unchanged cost; on cubicle it pairs with the unit-weight
-///   repair for a 6.9× lower unweighted cost.
-/// - **sphere2500/torus3D keep Marquardt λ·diag(H)** — the scalar rule trades
-///   real accuracy away there (torus3D 124→611).
-/// - **parking-garage: tolerances 1e-3** — the weighted objective plateaus
-///   early; 2.2× faster at an identical unweighted cost.
+/// - **2D (`M3500`, `mit`, `city10000`, `ring`)**: `for_2d_pose_graph()`
+///   (scalar λ·I damping `min=max=1`, `damping = 1e-4`, `tol = 1e-4`).
+/// - **3D (`sphere2500`, `parking-garage`, `torus3D`, `cubicle`)**:
+///   `for_large_3d_pose_graph()` (Marquardt diagonal damping, `damping = 1e-5`,
+///   `tol = 1e-3`, matching GTSAM and Ceres's `1e-3` tolerance).
 ///
 /// Environment overrides (all optional):
-/// - `APEX_ODOM_DAMPING`   initial λ (per-dataset default)
+/// - `APEX_ODOM_DAMPING`   initial λ (preset default)
 /// - `APEX_ODOM_NU`        Nielsen ν (default 2.0)
 /// - `APEX_ODOM_MARQUARDT` "inc,dec" — Marquardt's three-band rule instead of Nielsen
 /// - `APEX_ODOM_DIAG`      "min,max" — Marquardt diagonal bounds override
 /// - `APEX_ODOM_DMAX`      λ upper bound (default 1e12)
-/// - `APEX_ODOM_COST_TOL` / `APEX_ODOM_PARAM_TOL` (per-dataset default)
+/// - `APEX_ODOM_COST_TOL` / `APEX_ODOM_PARAM_TOL` (preset default)
 fn odom_lm_config(max_iterations: usize, dataset: &str) -> LevenbergMarquardtConfig {
-    // Tuned arms start from the sweep-winning library presets so the bench
-    // and the library share one definition of the tuned defaults.
-    let mut config = if matches!(dataset, "M3500" | "mit" | "city10000" | "ring" | "cubicle") {
+    let is_2d = matches!(dataset, "M3500" | "mit" | "city10000" | "ring");
+    let mut config = if is_2d {
         LevenbergMarquardtConfig::for_2d_pose_graph()
-    } else if dataset == "parking-garage" {
+    } else {
         LevenbergMarquardtConfig::for_large_3d_pose_graph()
-    } else {
-        LevenbergMarquardtConfig::new()
     };
-    let (default_damping, default_diag) = match dataset {
-        "M3500" | "mit" | "city10000" | "ring" | "cubicle" => (1e-4, (1.0, 1.0)),
-        // parking-garage: λ0=1e-5 keeps the unweighted cost at the accurate
-        // 0.6279 while the looser tolerance stops the plateau early
-        "parking-garage" => (1e-5, (1e-6, 1e32)),
-        _ => (1e-4, (1e-6, 1e32)),
-    };
-    let default_tol = if dataset == "parking-garage" {
-        1e-3
+    let (default_damping, default_diag, default_tol) = if is_2d {
+        (1e-4, (1.0, 1.0), 1e-4)
     } else {
-        1e-4
+        (1e-5, (1e-6, 1e32), 1e-3)
     };
     config = config
         .with_max_iterations(max_iterations)
@@ -352,8 +379,8 @@ fn graph_size(graph: &apex_io::Graph, is_3d: bool) -> (usize, usize) {
 
 /// Update SE2 graph vertices from tiny-solver optimization result
 ///
-/// Generic over the vector type, because tiny-solver may link a different
-/// `nalgebra` release than this crate.
+/// tiny-solver stores SE2 variables as `[theta, x, y]` (`helper.rs`).
+/// Generic over the vector type, because tiny-solver links its own `nalgebra` release.
 fn update_se2_graph_from_tiny_solver<V: std::ops::Index<usize, Output = f64>>(
     graph: &mut apex_io::Graph,
     tiny_solver_result: &std::collections::HashMap<String, V>,
@@ -364,13 +391,15 @@ fn update_se2_graph_from_tiny_solver<V: std::ops::Index<usize, Output = f64>>(
             && let Ok(id) = id_str.parse::<usize>()
             && let Some(vertex) = graph.vertices_se2.get_mut(&id)
         {
-            // tiny-solver SE2 format: [x, y, theta]
-            vertex.pose = SE2::from_xy_angle(var_value[0], var_value[1], var_value[2]);
+            // tiny-solver SE2 format: [theta, x, y]
+            vertex.pose = SE2::from_xy_angle(var_value[1], var_value[2], var_value[0]);
         }
     }
 }
 
 /// Update SE3 graph vertices from tiny-solver optimization result
+///
+/// tiny-solver stores SE3 variables as `[qx, qy, qz, qw, tx, ty, tz]` (`manifold/se3.rs`).
 fn update_se3_graph_from_tiny_solver<V: std::ops::Index<usize, Output = f64>>(
     graph: &mut apex_io::Graph,
     tiny_solver_result: &std::collections::HashMap<String, V>,
@@ -382,9 +411,9 @@ fn update_se3_graph_from_tiny_solver<V: std::ops::Index<usize, Output = f64>>(
             && let Ok(id) = id_str.parse::<usize>()
             && let Some(vertex) = graph.vertices_se3.get_mut(&id)
         {
-            // tiny-solver SE3 format: [tx, ty, tz, qx, qy, qz, qw]
-            let translation = Vector3::new(var_value[0], var_value[1], var_value[2]);
-            let rotation = Quaternion::new(var_value[6], var_value[3], var_value[4], var_value[5]);
+            // tiny-solver SE3 format: [qx, qy, qz, qw, tx, ty, tz]
+            let translation = Vector3::new(var_value[4], var_value[5], var_value[6]);
+            let rotation = Quaternion::new(var_value[3], var_value[0], var_value[1], var_value[2]);
             vertex.pose = SE3::from_translation_quaternion(translation, rotation);
         }
     }
@@ -631,7 +660,10 @@ fn is_converged(status: &OptimizationStatus) -> bool {
 
 fn apex_solver_se2(dataset: &Dataset) -> BenchmarkResult {
     let mut graph = match G2oLoader::load(dataset.file.as_str()) {
-        Ok(g) => g,
+        Ok(mut g) => {
+            repair_graph_information_spd(&mut g);
+            g
+        }
         Err(e) => {
             return BenchmarkResult::failed(dataset.name, "apex-solver", "Rust", &e.to_string());
         }
@@ -651,6 +683,22 @@ fn apex_solver_se2(dataset: &Dataset) -> BenchmarkResult {
             let se2_data = dvector![vertex.x(), vertex.y(), vertex.theta()];
             let key = problem.add_variable(ManifoldType::SE2, se2_data);
             var_keys.insert(id, key);
+        }
+    }
+
+    // Anchor first pose to eliminate gauge freedom (matching GTSAM/Ceres/g2o)
+    if let Some(&first_id) = vertex_ids.first()
+        && let Some(&first_key) = var_keys.get(&first_id)
+    {
+        for dof in 0..3 {
+            if let Err(e) = problem.fix_variable(first_key, dof) {
+                return BenchmarkResult::failed(
+                    dataset.name,
+                    "apex-solver",
+                    "Rust",
+                    &e.to_string(),
+                );
+            }
         }
     }
 
@@ -724,7 +772,10 @@ fn apex_solver_se2(dataset: &Dataset) -> BenchmarkResult {
 
 fn apex_solver_se3(dataset: &Dataset) -> BenchmarkResult {
     let mut graph = match G2oLoader::load(dataset.file.as_str()) {
-        Ok(g) => g,
+        Ok(mut g) => {
+            repair_graph_information_spd(&mut g);
+            g
+        }
         Err(e) => {
             return BenchmarkResult::failed(dataset.name, "apex-solver", "Rust", &e.to_string());
         }
@@ -746,6 +797,22 @@ fn apex_solver_se3(dataset: &Dataset) -> BenchmarkResult {
             let se3_data = dvector![trans.x, trans.y, trans.z, quat.w, quat.i, quat.j, quat.k];
             let key = problem.add_variable(ManifoldType::SE3, se3_data);
             var_keys.insert(id, key);
+        }
+    }
+
+    // Anchor first pose to eliminate gauge freedom (matching GTSAM/Ceres/g2o)
+    if let Some(&first_id) = vertex_ids.first()
+        && let Some(&first_key) = var_keys.get(&first_id)
+    {
+        for dof in 0..6 {
+            if let Err(e) = problem.fix_variable(first_key, dof) {
+                return BenchmarkResult::failed(
+                    dataset.name,
+                    "apex-solver",
+                    "Rust",
+                    &e.to_string(),
+                );
+            }
         }
     }
 
@@ -820,15 +887,125 @@ fn apex_solver_se3(dataset: &Dataset) -> BenchmarkResult {
     }
 }
 
+/// Build a `factrs` problem directly from the already SPD-repaired `apex_io::Graph`.
+/// Using the shared repaired graph guarantees `factrs` optimizes the exact same
+/// Ω-weighted objective as all other solvers even on `cubicle.g2o`.
+fn build_factrs_problem(raw_graph: &apex_io::Graph, is_3d: bool) -> (FactrsGraph, FactrsValues) {
+    assign_symbols!(X: FactrsSE2, FactrsSE3);
+
+    let mut graph = FactrsGraph::new();
+    let mut values = FactrsValues::new();
+
+    if is_3d {
+        let mut ids: Vec<_> = raw_graph.vertices_se3.keys().copied().collect();
+        ids.sort();
+        if let Some(&first_id) = ids.first()
+            && let Some(v0) = raw_graph.vertices_se3.get(&first_id)
+        {
+            let q = v0.rotation();
+            let t = v0.translation();
+            let rot = FactrsSO3::from_xyzw(q.i, q.j, q.k, q.w);
+            let var = FactrsSE3::from_rot_trans(rot, FactrsVector3::new(t.x, t.y, t.z));
+            let prior_noise =
+                FactrsGaussianNoise::<6>::from_diag_covs(1e-6, 1e-6, 1e-6, 1e-6, 1e-6, 1e-6);
+            graph.add_factor(fac![
+                PriorResidual::new(var),
+                X(first_id as u32),
+                prior_noise
+            ]);
+        }
+        for &id in &ids {
+            if let Some(v) = raw_graph.vertices_se3.get(&id) {
+                let q = v.rotation();
+                let t = v.translation();
+                let rot = FactrsSO3::from_xyzw(q.i, q.j, q.k, q.w);
+                values.insert(
+                    X(id as u32),
+                    FactrsSE3::from_rot_trans(rot, FactrsVector3::new(t.x, t.y, t.z)),
+                );
+            }
+        }
+        for edge in &raw_graph.edges_se3 {
+            let q = edge.measurement.rotation_quaternion();
+            let t = edge.measurement.translation();
+            let rot = FactrsSO3::from_xyzw(q.i, q.j, q.k, q.w);
+            let meas = FactrsSE3::from_rot_trans(rot, FactrsVector3::new(t.x, t.y, t.z));
+
+            // Permute .g2o [tx, ty, tz, rx, ry, rz] -> factrs [rx, ry, rz, tx, ty, tz]
+            let m = &edge.information;
+            let mut inf_rt = FactrsMatrix6::zeros();
+            for r in 0..3 {
+                for c in 0..3 {
+                    inf_rt[(r, c)] = m[(r + 3, c + 3)];
+                    inf_rt[(r, c + 3)] = m[(r + 3, c)];
+                    inf_rt[(r + 3, c)] = m[(r, c + 3)];
+                    inf_rt[(r + 3, c + 3)] = m[(r, c)];
+                }
+            }
+            let noise = FactrsGaussianNoise::from_matrix_inf(inf_rt.as_view())
+                .unwrap_or_else(|| FactrsGaussianNoise::<6>::from_scalar_sigma(1.0));
+            graph.add_factor(fac![
+                BetweenResidual::new(meas),
+                (X(edge.from as u32), X(edge.to as u32)),
+                noise
+            ]);
+        }
+    } else {
+        let mut ids: Vec<_> = raw_graph.vertices_se2.keys().copied().collect();
+        ids.sort();
+        if let Some(&first_id) = ids.first()
+            && let Some(v0) = raw_graph.vertices_se2.get(&first_id)
+        {
+            let var = FactrsSE2::new(v0.theta(), v0.x(), v0.y());
+            graph.add_factor(fac![
+                PriorResidual::new(var),
+                X(first_id as u32),
+                1e-6 as cov
+            ]);
+        }
+        for &id in &ids {
+            if let Some(v) = raw_graph.vertices_se2.get(&id) {
+                values.insert(X(id as u32), FactrsSE2::new(v.theta(), v.x(), v.y()));
+            }
+        }
+        for edge in &raw_graph.edges_se2 {
+            let meas = FactrsSE2::new(
+                edge.measurement.angle(),
+                edge.measurement.x(),
+                edge.measurement.y(),
+            );
+            // Permute .g2o [x, y, theta] -> factrs [theta, x, y]
+            let m = &edge.information;
+            #[rustfmt::skip]
+            let inf_rt = FactrsMatrix3::new(
+                m[(2, 2)], m[(0, 2)], m[(1, 2)],
+                m[(0, 2)], m[(0, 0)], m[(0, 1)],
+                m[(1, 2)], m[(0, 1)], m[(1, 1)],
+            );
+            let noise = FactrsGaussianNoise::from_matrix_inf(inf_rt.as_view())
+                .unwrap_or_else(|| FactrsGaussianNoise::<3>::from_scalar_sigma(1.0));
+            graph.add_factor(fac![
+                BetweenResidual::new(meas),
+                (X(edge.from as u32), X(edge.to as u32)),
+                noise
+            ]);
+        }
+    }
+
+    (graph, values)
+}
+
 fn factrs_benchmark(dataset: &Dataset) -> BenchmarkResult {
-    // Load raw G2O graph for unified cost computation (without factrs prior)
+    // Load raw G2O graph and apply shared SPD repair
     let mut raw_graph = match G2oLoader::load(dataset.file.as_str()) {
-        Ok(g) => g,
+        Ok(mut g) => {
+            repair_graph_information_spd(&mut g);
+            g
+        }
         Err(e) => return BenchmarkResult::failed(dataset.name, "factrs", "Rust", &e.to_string()),
     };
 
-    // Compute initial cost from original G2O graph BEFORE factrs adds prior
-    // factrs adds a prior factor on the second vertex which is NOT in the original file
+    // Compute initial cost from repaired G2O graph
     let initial_cost = if dataset.is_3d {
         compute_se3_cost_metrics(&raw_graph)
     } else {
@@ -836,21 +1013,7 @@ fn factrs_benchmark(dataset: &Dataset) -> BenchmarkResult {
     };
     let (n_vertices, n_edges) = graph_size(&raw_graph, dataset.is_3d);
 
-    // Catch panics from factrs parsing/loading
-    let file = dataset.file.clone();
-    let load_result = panic::catch_unwind(|| load_g20(file.as_str()));
-
-    let (graph, init) = match load_result {
-        Ok((g, i)) => (g, i),
-        Err(_) => {
-            return BenchmarkResult::failed(
-                dataset.name,
-                "factrs",
-                "Rust",
-                "failed to load dataset (panic)",
-            );
-        }
-    };
+    let (graph, init) = build_factrs_problem(&raw_graph, dataset.is_3d);
 
     // Start timing
     let start = Instant::now();
@@ -930,31 +1093,239 @@ fn factrs_benchmark(dataset: &Dataset) -> BenchmarkResult {
     }
 }
 
+/// Information-weighted SE2 between factor for `tiny-solver`.
+/// Variable layout: `[theta, x, y]`. Residual: `sqrt_info * log(T_meas^-1 * T0^-1 * T1)`.
+struct TinyWeightedBetweenSE2 {
+    dx: f64,
+    dy: f64,
+    dtheta: f64,
+    sqrt_info: tiny_na::Matrix3<f64>,
+}
+
+impl<T: tiny_na::RealField> TinyFactor<T> for TinyWeightedBetweenSE2 {
+    fn residual_func(&self, params: &[tiny_na::DVector<T>]) -> tiny_na::DVector<T> {
+        let p0 = &params[0];
+        let p1 = &params[1];
+        let t0 = tiny_na::Isometry2::new(
+            tiny_na::Vector2::new(p0[1].clone(), p0[2].clone()),
+            p0[0].clone(),
+        );
+        let t1 = tiny_na::Isometry2::new(
+            tiny_na::Vector2::new(p1[1].clone(), p1[2].clone()),
+            p1[0].clone(),
+        );
+        let meas = tiny_na::Isometry2::new(
+            tiny_na::Vector2::new(
+                T::from_f64(self.dx).unwrap_or_else(T::zero),
+                T::from_f64(self.dy).unwrap_or_else(T::zero),
+            ),
+            T::from_f64(self.dtheta).unwrap_or_else(T::zero),
+        );
+        let err = meas.inverse() * (t0.inverse() * t1);
+        let theta = err.rotation.angle();
+        let theta_sq = theta.clone() * theta.clone();
+        let half = T::from_f64(0.5).unwrap_or_else(T::zero);
+        let six = T::from_f64(6.0).unwrap_or_else(T::one);
+        let twenty_four = T::from_f64(24.0).unwrap_or_else(T::one);
+        let (a, b) = if theta_sq < T::from_f64(1e-10).unwrap_or_else(T::zero) {
+            (
+                T::one() - theta_sq.clone() / six,
+                theta.clone() * half - theta.clone() * theta_sq / twenty_four,
+            )
+        } else {
+            (
+                theta.clone().sin() / theta.clone(),
+                (T::one() - theta.clone().cos()) / theta.clone(),
+            )
+        };
+        let det = a.clone() * a.clone() + b.clone() * b.clone();
+        let tx = err.translation.x.clone();
+        let ty = err.translation.y.clone();
+        let x_tan = (a.clone() * tx.clone() + b.clone() * ty.clone()) / det.clone();
+        let y_tan = (-b * tx + a * ty) / det;
+        let r = tiny_na::Vector3::new(x_tan, y_tan, theta);
+        let w = self.sqrt_info.cast::<T>() * r;
+        tiny_na::DVector::from_column_slice(w.as_slice())
+    }
+}
+
+/// Information-weighted SE3 between factor for `tiny-solver`.
+/// Variable layout: `[qx, qy, qz, qw, tx, ty, tz]`.
+/// `TinySE3::log()` returns `[rx, ry, rz, tx, ty, tz]`; `sqrt_info` is pre-permuted to match.
+struct TinyWeightedBetweenSE3 {
+    meas_inv_qxyzw: [f64; 4],
+    meas_inv_xyz: [f64; 3],
+    sqrt_info_rt: tiny_na::Matrix6<f64>,
+}
+
+impl<T: tiny_na::RealField> TinyFactor<T> for TinyWeightedBetweenSE3 {
+    fn residual_func(&self, params: &[tiny_na::DVector<T>]) -> tiny_na::DVector<T> {
+        let t0 = TinySE3::from_vec(params[0].as_view());
+        let t1 = TinySE3::from_vec(params[1].as_view());
+        let meas_inv_vec = tiny_na::DVector::from_vec(vec![
+            T::from_f64(self.meas_inv_qxyzw[0]).unwrap_or_else(T::zero),
+            T::from_f64(self.meas_inv_qxyzw[1]).unwrap_or_else(T::zero),
+            T::from_f64(self.meas_inv_qxyzw[2]).unwrap_or_else(T::zero),
+            T::from_f64(self.meas_inv_qxyzw[3]).unwrap_or_else(T::one),
+            T::from_f64(self.meas_inv_xyz[0]).unwrap_or_else(T::zero),
+            T::from_f64(self.meas_inv_xyz[1]).unwrap_or_else(T::zero),
+            T::from_f64(self.meas_inv_xyz[2]).unwrap_or_else(T::zero),
+        ]);
+        let meas_inv = TinySE3::from_vec(meas_inv_vec.as_view());
+        let err = meas_inv.compose(&(t0.inverse().compose(&t1)));
+        let r_log = err.log();
+        let r_vec = tiny_na::Vector6::from_column_slice(r_log.as_slice());
+        let w = self.sqrt_info_rt.cast::<T>() * r_vec;
+        tiny_na::DVector::from_column_slice(w.as_slice())
+    }
+}
+
+fn tiny_sqrt_info_3(m: &nalgebra::SMatrix<f64, 3, 3>) -> tiny_na::Matrix3<f64> {
+    let mat = tiny_na::Matrix3::new(
+        m[(0, 0)],
+        m[(0, 1)],
+        m[(0, 2)],
+        m[(1, 0)],
+        m[(1, 1)],
+        m[(1, 2)],
+        m[(2, 0)],
+        m[(2, 1)],
+        m[(2, 2)],
+    );
+    match mat.cholesky() {
+        Some(chol) => chol.l().transpose(),
+        None => {
+            let eig = mat.symmetric_eigen();
+            let roots =
+                tiny_na::Vector3::from_iterator(eig.eigenvalues.iter().map(|v| v.max(0.0).sqrt()));
+            tiny_na::Matrix3::from_diagonal(&roots) * eig.eigenvectors.transpose()
+        }
+    }
+}
+
+fn tiny_sqrt_info_6_rt(m: &nalgebra::SMatrix<f64, 6, 6>) -> tiny_na::Matrix6<f64> {
+    // Permute .g2o [tx, ty, tz, rx, ry, rz] -> tiny-solver SE3::log [rx, ry, rz, tx, ty, tz]
+    let mut mat = tiny_na::Matrix6::zeros();
+    for r in 0..3 {
+        for c in 0..3 {
+            mat[(r, c)] = m[(r + 3, c + 3)];
+            mat[(r, c + 3)] = m[(r + 3, c)];
+            mat[(r + 3, c)] = m[(r, c + 3)];
+            mat[(r + 3, c + 3)] = m[(r, c)];
+        }
+    }
+    match mat.cholesky() {
+        Some(chol) => chol.l().transpose(),
+        None => {
+            let eig = mat.symmetric_eigen();
+            let roots = tiny_na::SVector::<f64, 6>::from_iterator(
+                eig.eigenvalues.iter().map(|v| v.max(0.0).sqrt()),
+            );
+            tiny_na::Matrix6::from_diagonal(&roots) * eig.eigenvectors.transpose()
+        }
+    }
+}
+
+fn build_tiny_solver_problem(
+    raw_graph: &apex_io::Graph,
+    is_3d: bool,
+) -> (
+    TinyProblem,
+    std::collections::HashMap<String, tiny_na::DVector<f64>>,
+) {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    let mut problem = TinyProblem::new();
+    let mut init_values: HashMap<String, tiny_na::DVector<f64>> = HashMap::new();
+
+    if is_3d {
+        let mut ids: Vec<_> = raw_graph.vertices_se3.keys().copied().collect();
+        ids.sort();
+        let first_id = ids.first().copied();
+        for id in ids {
+            if let Some(v) = raw_graph.vertices_se3.get(&id) {
+                let q = v.rotation();
+                let t = v.translation();
+                let name = format!("x{id}");
+                if Some(id) == first_id {
+                    // Hold first pose constant (tiny-solver forbids fix_variable on manifold vars)
+                    for dof in 0..7 {
+                        problem.fix_variable(&name, dof);
+                    }
+                } else {
+                    problem.set_variable_manifold(&name, Arc::new(TinySE3Manifold));
+                }
+                init_values.insert(
+                    name,
+                    tiny_na::DVector::from_column_slice(&[q.i, q.j, q.k, q.w, t.x, t.y, t.z]),
+                );
+            }
+        }
+        for edge in &raw_graph.edges_se3 {
+            let id0 = format!("x{}", edge.from);
+            let id1 = format!("x{}", edge.to);
+            let q = edge.measurement.rotation_quaternion();
+            let t = edge.measurement.translation();
+            let meas_vec =
+                tiny_na::DVector::from_column_slice(&[q.i, q.j, q.k, q.w, t.x, t.y, t.z]);
+            let meas = TinySE3::from_vec(meas_vec.as_view());
+            let meas_inv = meas.inverse();
+            let mq = meas_inv.rot.to_vec();
+            let mt = meas_inv.xyz;
+            let factor = TinyWeightedBetweenSE3 {
+                meas_inv_qxyzw: [mq[0], mq[1], mq[2], mq[3]],
+                meas_inv_xyz: [mt[0], mt[1], mt[2]],
+                sqrt_info_rt: tiny_sqrt_info_6_rt(&edge.information),
+            };
+            problem.add_residual_block(6, &[&id0, &id1], Box::new(factor), None);
+        }
+    } else {
+        let mut ids: Vec<_> = raw_graph.vertices_se2.keys().copied().collect();
+        ids.sort();
+        if let Some(&first_id) = ids.first() {
+            let name = format!("x{first_id}");
+            for dof in 0..3 {
+                problem.fix_variable(&name, dof);
+            }
+        }
+        for id in ids {
+            if let Some(v) = raw_graph.vertices_se2.get(&id) {
+                init_values.insert(
+                    format!("x{id}"),
+                    tiny_na::DVector::from_column_slice(&[v.theta(), v.x(), v.y()]),
+                );
+            }
+        }
+        for edge in &raw_graph.edges_se2 {
+            let id0 = format!("x{}", edge.from);
+            let id1 = format!("x{}", edge.to);
+            let factor = TinyWeightedBetweenSE2 {
+                dx: edge.measurement.x(),
+                dy: edge.measurement.y(),
+                dtheta: edge.measurement.angle(),
+                sqrt_info: tiny_sqrt_info_3(&edge.information),
+            };
+            problem.add_residual_block(3, &[&id0, &id1], Box::new(factor), None);
+        }
+    }
+
+    (problem, init_values)
+}
+
 fn tiny_solver_benchmark(dataset: &Dataset) -> BenchmarkResult {
-    // Load raw G2O graph for unified cost computation
+    // Load raw G2O graph and apply shared SPD repair
     let mut raw_graph = match G2oLoader::load(dataset.file.as_str()) {
-        Ok(g) => g,
+        Ok(mut g) => {
+            repair_graph_information_spd(&mut g);
+            g
+        }
         Err(e) => {
             return BenchmarkResult::failed(dataset.name, "tiny-solver", "Rust", &e.to_string());
         }
     };
 
-    // Catch panics from tiny-solver parsing/loading
-    let file = dataset.file.clone();
-    let load_result = panic::catch_unwind(|| load_tiny_g2o(file.as_str()));
-
-    let (graph, init) = match load_result {
-        Ok((g, i)) => (g, i),
-        Err(_) => {
-            return BenchmarkResult::failed(
-                dataset.name,
-                "tiny-solver",
-                "Rust",
-                "failed to load dataset (panic)",
-            );
-        }
-    };
-
+    let (graph, init) = build_tiny_solver_problem(&raw_graph, dataset.is_3d);
     let lm = LevenbergMarquardtOptimizer::default();
 
     // Update raw graph with initial values from tiny-solver to ensure consistent baseline
@@ -976,18 +1347,19 @@ fn tiny_solver_benchmark(dataset: &Dataset) -> BenchmarkResult {
     let start = Instant::now();
 
     // Use Levenberg-Marquardt optimizer
-    let result = black_box(lm.optimize(&graph, &init, None));
+    let summary = black_box(lm.optimize(&graph, &init, None));
 
     // Stop timing
     let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+    let iters = summary.num_successful_steps + summary.num_unsuccessful_steps;
 
-    match result {
-        Some(final_values) => {
+    match summary.termination_type {
+        TerminationType::Convergence | TerminationType::NoConvergence => {
             // Update raw graph with optimized values from tiny-solver
             if dataset.is_3d {
-                update_se3_graph_from_tiny_solver(&mut raw_graph, &final_values);
+                update_se3_graph_from_tiny_solver(&mut raw_graph, &summary.parameters);
             } else {
-                update_se2_graph_from_tiny_solver(&mut raw_graph, &final_values);
+                update_se2_graph_from_tiny_solver(&mut raw_graph, &summary.parameters);
             }
 
             // Compute final cost from updated graph using unified cost function
@@ -997,6 +1369,7 @@ fn tiny_solver_benchmark(dataset: &Dataset) -> BenchmarkResult {
                 compute_se2_cost_metrics(&raw_graph)
             };
 
+            let converged = matches!(summary.termination_type, TerminationType::Convergence);
             BenchmarkResult::success(
                 Run {
                     dataset: dataset.name,
@@ -1004,15 +1377,14 @@ fn tiny_solver_benchmark(dataset: &Dataset) -> BenchmarkResult {
                     language: "Rust",
                 },
                 elapsed_ms,
-                true, // Successfully converged
-                None, // tiny-solver doesn't expose iteration count
+                converged,
+                Some(iters),
                 initial_cost,
                 final_cost,
             )
             .with_size(n_vertices, n_edges)
         }
-        None => {
-            // Optimization failed (NaN, solve failed, or other error)
+        TerminationType::Failure => {
             BenchmarkResult::diverged(dataset.name, "tiny-solver", "Rust", elapsed_ms)
         }
     }

@@ -23,7 +23,7 @@
 //! - "A micro Lie theory for state estimation in robotics" - Solà et al.
 
 use crate::ElementResult;
-use crate::util::check_param_block;
+use crate::util::{check_param_block, skew, so3_q_matrix};
 use crate::{
     LieGroup, Tangent,
     so3::{SO3, SO3Tangent},
@@ -42,7 +42,7 @@ use std::{
 /// SE_2(3) group element representing extended pose transformations in 3D.
 ///
 /// Stored as a flat `SVector<f64, 10>` = [tx, ty, tz, qw, qx, qy, qz, vx, vy, vz].
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SE23 {
     /// Flat parameter storage: [tx, ty, tz, qw, qx, qy, qz, vx, vy, vz]
     params: SVector<f64, 10>,
@@ -301,7 +301,7 @@ impl LieGroup for SE23 {
                 .copy_from(&rotation_matrix);
             jac_self
                 .fixed_view_mut::<3, 3>(0, 3)
-                .copy_from(&(-rotation_matrix * SO3Tangent::new(*vector).hat()));
+                .copy_from(&(-rotation_matrix * skew(vector)));
             jac_self.fixed_view_mut::<3, 3>(0, 6).fill(0.0);
         }
 
@@ -329,7 +329,7 @@ impl LieGroup for SE23 {
             .copy_from(&rotation_matrix);
 
         // Top-middle: [t]× R
-        let top_middle = SO3Tangent::new(translation).hat() * rotation_matrix;
+        let top_middle = skew(&translation) * rotation_matrix;
         adjoint_matrix
             .fixed_view_mut::<3, 3>(0, 3)
             .copy_from(&top_middle);
@@ -340,7 +340,7 @@ impl LieGroup for SE23 {
             .copy_from(&rotation_matrix);
 
         // Bottom-middle: [v]× R
-        let bottom_middle = SO3Tangent::new(velocity).hat() * rotation_matrix;
+        let bottom_middle = skew(&velocity) * rotation_matrix;
         adjoint_matrix
             .fixed_view_mut::<3, 3>(6, 3)
             .copy_from(&bottom_middle);
@@ -435,7 +435,7 @@ impl LieGroup for SE23 {
 /// - ρ: translational component
 /// - θ: rotational component (axis-angle)
 /// - ν: velocity component
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SE23Tangent {
     /// Internal data: [ρ_x, ρ_y, ρ_z, θ_x, θ_y, θ_z, ν_x, ν_y, ν_z]
     data: Vector9<f64>,
@@ -487,49 +487,6 @@ impl SE23Tangent {
             data: Vector9::from_column_slice(&components),
         }
     }
-
-    /// Compute the Q matrix for SE_2(3) Jacobians (same as SE(3)).
-    fn q_matrix(rho: Vector3<f64>, theta: Vector3<f64>) -> Matrix3<f64> {
-        let rho_skew = SO3Tangent::new(rho).hat();
-        let theta_skew = SO3Tangent::new(theta).hat();
-        let theta_squared = theta.norm_squared();
-
-        let a = 0.5;
-        let mut b = 1.0 / 6.0 + 1.0 / 120.0 * theta_squared;
-        let mut c = -1.0 / 24.0 + 1.0 / 720.0 * theta_squared;
-        // d = (1/2)(c - 3e); Taylor series of that combination near θ = 0.
-        let mut d = -1.0 / 120.0 + theta_squared / 2520.0;
-
-        if theta_squared > crate::SMALL_ANGLE_THRESHOLD {
-            let theta_norm = theta_squared.sqrt();
-            let theta_norm_3 = theta_norm * theta_squared;
-            let theta_norm_4 = theta_squared * theta_squared;
-            let theta_norm_5 = theta_norm_3 * theta_squared;
-            let sin_theta = theta_norm.sin();
-            let cos_theta = theta_norm.cos();
-
-            b = (theta_norm - sin_theta) / theta_norm_3;
-            c = (1.0 - theta_squared / 2.0 - cos_theta) / theta_norm_4;
-            let e = (theta_norm - sin_theta - theta_norm_3 / 6.0) / theta_norm_5;
-            d = 0.5 * (c - 3.0 * e);
-        }
-
-        let rho_skew_theta_skew = rho_skew * theta_skew;
-        let theta_skew_rho_skew = theta_skew * rho_skew;
-        let theta_skew_rho_skew_theta_skew = theta_skew * rho_skew * theta_skew;
-        let rho_skew_theta_skew_sq2 = rho_skew * theta_skew * theta_skew;
-
-        let m1 = rho_skew;
-        let m2 = theta_skew_rho_skew + rho_skew_theta_skew + theta_skew_rho_skew_theta_skew;
-        let m3 = rho_skew_theta_skew_sq2
-            - rho_skew_theta_skew_sq2.transpose()
-            - 3.0 * theta_skew_rho_skew_theta_skew;
-        // The last term needs both θₓρₓθ²ₓ and θ²ₓρₓθₓ, not just one.
-        let m4 = theta_skew_rho_skew_theta_skew * theta_skew
-            + theta_skew * theta_skew_rho_skew_theta_skew;
-
-        m1 * a + m2 * b - m3 * c - m4 * d
-    }
 }
 
 impl Tangent<SE23> for SE23Tangent {
@@ -562,8 +519,8 @@ impl Tangent<SE23> for SE23Tangent {
         let nu = self.nu();
 
         let theta_right_jac = SO3Tangent::new(theta).right_jacobian();
-        let q_rho = Self::q_matrix(-rho, -theta);
-        let q_nu = Self::q_matrix(-nu, -theta);
+        let q_rho = so3_q_matrix(&(-rho), &(-theta));
+        let q_nu = so3_q_matrix(&(-nu), &(-theta));
 
         // Block structure similar to SE(3) but extended for velocity
         jac.fixed_view_mut::<3, 3>(0, 0).copy_from(&theta_right_jac);
@@ -583,8 +540,8 @@ impl Tangent<SE23> for SE23Tangent {
         let nu = self.nu();
 
         let theta_left_jac = SO3Tangent::new(theta).left_jacobian();
-        let q_rho = Self::q_matrix(rho, theta);
-        let q_nu = Self::q_matrix(nu, theta);
+        let q_rho = so3_q_matrix(&rho, &theta);
+        let q_nu = so3_q_matrix(&nu, &theta);
 
         jac.fixed_view_mut::<3, 3>(0, 0).copy_from(&theta_left_jac);
         jac.fixed_view_mut::<3, 3>(3, 3).copy_from(&theta_left_jac);
@@ -603,8 +560,8 @@ impl Tangent<SE23> for SE23Tangent {
         let nu = self.nu();
 
         let theta_right_inv_jac = SO3Tangent::new(theta).right_jacobian_inv();
-        let q_rho = Self::q_matrix(-rho, -theta);
-        let q_nu = Self::q_matrix(-nu, -theta);
+        let q_rho = so3_q_matrix(&(-rho), &(-theta));
+        let q_nu = so3_q_matrix(&(-nu), &(-theta));
 
         jac.fixed_view_mut::<3, 3>(0, 0)
             .copy_from(&theta_right_inv_jac);
@@ -630,8 +587,8 @@ impl Tangent<SE23> for SE23Tangent {
         let nu = self.nu();
 
         let theta_left_inv_jac = SO3Tangent::new(theta).left_jacobian_inv();
-        let q_rho = Self::q_matrix(rho, theta);
-        let q_nu = Self::q_matrix(nu, theta);
+        let q_rho = so3_q_matrix(&rho, &theta);
+        let q_nu = so3_q_matrix(&nu, &theta);
 
         jac.fixed_view_mut::<3, 3>(0, 0)
             .copy_from(&theta_left_inv_jac);
@@ -653,7 +610,7 @@ impl Tangent<SE23> for SE23Tangent {
     fn hat(&self) -> <SE23 as LieGroup>::LieAlgebra {
         let mut lie_alg = SMatrix::<f64, 5, 5>::zeros();
 
-        let theta_hat = SO3Tangent::new(self.theta()).hat();
+        let theta_hat = skew(&self.theta());
         lie_alg.view_mut((0, 0), (3, 3)).copy_from(&theta_hat);
 
         let rho = self.rho();
@@ -729,9 +686,9 @@ impl Tangent<SE23> for SE23Tangent {
 
     fn small_adj(&self) -> <SE23 as LieGroup>::JacobianMatrix {
         let mut small_adj = Matrix9::zeros();
-        let rho_skew = SO3Tangent::new(self.rho()).hat();
-        let theta_skew = SO3Tangent::new(self.theta()).hat();
-        let nu_skew = SO3Tangent::new(self.nu()).hat();
+        let rho_skew = skew(&self.rho());
+        let theta_skew = skew(&self.theta());
+        let nu_skew = skew(&self.nu());
 
         // Block structure:
         // [θ×   ρ×   0 ]

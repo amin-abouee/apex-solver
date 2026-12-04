@@ -145,26 +145,13 @@ impl Problem {
         self.add_residual_block_with_noise(variable_keys, factor, loss_func, NoiseModel::null())
     }
 
-    /// Register a residual block with a measurement noise model, validated as
-    /// in [`Self::add_residual_block`].
-    ///
-    /// The model carries the square-root information `S`; residuals and
-    /// Jacobians are whitened (`S·r`, `S·J`) before the robust-loss corrector,
-    /// so the optimized objective is `Σ ½·ρ(‖S·r‖²)` — the Ω-weighted
-    /// objective g2o-style benchmarks report. Its dimension must equal the
-    /// factor's `residual_dim()`.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::add_residual_block`], plus a noise model of the wrong
-    /// dimension or one given to a factor that whitens internally.
-    pub fn add_residual_block_with_noise(
-        &mut self,
+    /// Validate residual-block arguments without mutating `self`.
+    pub(crate) fn validate_residual_block_args(
+        &self,
         variable_keys: &[VarKey],
-        factor: Box<dyn Factor + Send + Sync>,
-        loss_func: Option<Box<dyn LossFunction + Send + Sync>>,
-        noise: NoiseModel,
-    ) -> CoreResult<FactorKey> {
+        factor: &dyn Factor,
+        noise: &NoiseModel,
+    ) -> CoreResult<()> {
         if noise.dim() != 0 && noise.dim() != factor.residual_dim() {
             return Err(CoreError::DimensionMismatch {
                 what: "noise model",
@@ -212,8 +199,32 @@ impl Problem {
             }
             .log());
         }
+        Ok(())
+    }
 
-        let new_residual_dimension = residual_dim;
+    /// Register a residual block with a measurement noise model, validated as
+    /// in [`Self::add_residual_block`].
+    ///
+    /// The model carries the square-root information `S`; residuals and
+    /// Jacobians are whitened (`S·r`, `S·J`) before the robust-loss corrector,
+    /// so the optimized objective is `Σ ½·ρ(‖S·r‖²)` — the Ω-weighted
+    /// objective g2o-style benchmarks report. Its dimension must equal the
+    /// factor's `residual_dim()`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::add_residual_block`], plus a noise model of the wrong
+    /// dimension or one given to a factor that whitens internally.
+    pub fn add_residual_block_with_noise(
+        &mut self,
+        variable_keys: &[VarKey],
+        factor: Box<dyn Factor + Send + Sync>,
+        loss_func: Option<Box<dyn LossFunction + Send + Sync>>,
+        noise: NoiseModel,
+    ) -> CoreResult<FactorKey> {
+        self.validate_residual_block_args(variable_keys, factor.as_ref(), &noise)?;
+
+        let new_residual_dimension = factor.residual_dim();
         let row_start = self.total_residual_dimension;
         let fk = self.residual_blocks.insert_with_key(|fk| {
             ResidualBlock::with_noise(fk, row_start, variable_keys, factor, loss_func, noise)
@@ -301,7 +312,7 @@ impl Problem {
     /// Remove a residual block.
     ///
     /// The row layout is left with a hole, which every assembly path assumes is
-    /// absent; [`Self::compact_residual_rows`] closes it, and is run for you
+    /// absent; internal row compaction closes it, and is run for you
     /// before the next solve.
     pub fn remove_residual_block(&mut self, block_id: FactorKey) -> Option<ResidualBlock> {
         if let Some(block) = self.residual_blocks.remove(block_id) {
@@ -605,6 +616,11 @@ impl Problem {
 
     pub fn unfix_variable(&mut self, var_key: VarKey) {
         self.fixed_variable_indexes.remove(var_key);
+    }
+
+    /// Tangent-space indices held fixed on `var_key` via [`Self::fix_variable`].
+    pub fn fixed_indices(&self, var_key: VarKey) -> Option<&HashSet<usize>> {
+        self.fixed_variable_indexes.get(var_key)
     }
 
     /// Constrain tangent-space component `idx` of `var_key` to `[lower, upper]`.
@@ -1173,8 +1189,8 @@ mod tests {
         let mut p = Problem::new(JacobianMode::Sparse);
         let a = p.add_variable(ManifoldType::SE2, dvector![0.1, 0.2, 0.05]);
         let b = p.add_variable(ManifoldType::SE2, dvector![1.0, 0.1, 0.02]);
-        let p0 = p.add_variable(ManifoldType::RN, dvector![0.3, 0.4, 0.5]);
-        let p1 = p.add_variable(ManifoldType::RN, dvector![0.6, 0.7, 0.8]);
+        let p0 = p.add_variable(ManifoldType::SE2, dvector![0.3, 0.4, 0.5]);
+        let p1 = p.add_variable(ManifoldType::SE2, dvector![0.6, 0.7, 0.8]);
 
         // Camera-major insertion: each landmark's rows end up scattered.
         for (x, y) in [(a, p0), (a, p1), (b, p0), (b, p1)] {
@@ -1247,8 +1263,8 @@ mod tests {
         let mut p = Problem::new(JacobianMode::Sparse);
         let a = p.add_variable(ManifoldType::SE2, dvector![0.1, 0.2, 0.05]);
         let b = p.add_variable(ManifoldType::SE2, dvector![1.0, 0.1, 0.02]);
-        let p0 = p.add_variable(ManifoldType::RN, dvector![0.3, 0.4, 0.5]);
-        let p1 = p.add_variable(ManifoldType::RN, dvector![0.6, 0.7, 0.8]);
+        let p0 = p.add_variable(ManifoldType::SE2, dvector![0.3, 0.4, 0.5]);
+        let p1 = p.add_variable(ManifoldType::SE2, dvector![0.6, 0.7, 0.8]);
 
         // Camera-major insertion: each landmark's rows end up scattered.
         for (x, y) in [(a, p0), (a, p1), (b, p0), (b, p1)] {
@@ -1624,7 +1640,7 @@ mod tests {
         use super::*;
         use crate::factors::visual::projection::ProjectionFactor;
         use crate::factors::{BundleAdjustment, Factor};
-        use apex_camera_models::PinholeCamera;
+        use apex_sensor_models::camera::PinholeCamera;
         use nalgebra::Matrix2xX;
         use rn::Rn;
 

@@ -12,6 +12,47 @@ pub fn skew(v: &Vector3<f64>) -> Matrix3<f64> {
     Matrix3::new(0.0, -v.z, v.y, v.z, 0.0, -v.x, -v.y, v.x, 0.0)
 }
 
+/// Equation 180: `Q(ρ, θ)` left-coupling matrix for SE(3) and SE₂(3) Jacobians.
+#[inline]
+#[must_use]
+pub(crate) fn so3_q_matrix(rho: &Vector3<f64>, theta: &Vector3<f64>) -> Matrix3<f64> {
+    let rho_skew = skew(rho);
+    let theta_skew = skew(theta);
+    let theta_squared = theta.norm_squared();
+
+    let a = 0.5;
+    let mut b = 1.0 / 6.0 + 1.0 / 120.0 * theta_squared;
+    let mut c = -1.0 / 24.0 + 1.0 / 720.0 * theta_squared;
+    // d = (1/2)(c - 3e); Taylor series of that combination near θ = 0.
+    let mut d = -1.0 / 120.0 + theta_squared / 2520.0;
+
+    if theta_squared > crate::SMALL_ANGLE_THRESHOLD {
+        let theta_norm = theta_squared.sqrt();
+        let theta_norm_3 = theta_norm * theta_squared;
+        let theta_norm_4 = theta_squared * theta_squared;
+        let theta_norm_5 = theta_norm_3 * theta_squared;
+        let sin_theta = theta_norm.sin();
+        let cos_theta = theta_norm.cos();
+
+        b = (theta_norm - sin_theta) / theta_norm_3;
+        c = (1.0 - theta_squared / 2.0 - cos_theta) / theta_norm_4;
+        let e = (theta_norm - sin_theta - theta_norm_3 / 6.0) / theta_norm_5;
+        d = 0.5 * (c - 3.0 * e);
+    }
+
+    let tr = theta_skew * rho_skew;
+    let rt = rho_skew * theta_skew;
+    let trt = tr * theta_skew;
+    let rt_t2 = rt * theta_skew;
+    // The last term needs both θₓρₓθ²ₓ (= trt·θₓ) and θ²ₓρₓθₓ (= θₓ·trt).
+    let trt2 = trt * theta_skew;
+    let t2rt = theta_skew * trt;
+
+    rho_skew * a + (tr + rt + trt) * b
+        - (rt_t2 - rt_t2.transpose() - trt * 3.0) * c
+        - (trt2 + t2rt) * d
+}
+
 /// Rate limiter for diagnostics raised from per-residual code.
 ///
 /// Every call is counted, but [`WarnOnce::hit`] returns the running count only

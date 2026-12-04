@@ -54,13 +54,13 @@ fn free_local_columns(
 /// Build the symbolic sparsity structure for the Jacobian matrix.
 ///
 /// Blocks are visited in `residual_row_start_idx` order, matching
-/// [`AssemblyWorkspace`](crate::linearizer::AssemblyWorkspace) `block_order`
+/// [`AssemblyWorkspace`] `block_order`
 /// and therefore the order [`assemble_sparse`] pushes Jacobian values in.
 /// That shared order is load-bearing: `new_from_argsort` pairs the pushed
 /// values with these pairs positionally, so any disagreement silently
 /// permutes `J`'s rows against `r`. Slotmap iteration order coincides with
 /// row order only until rows are regrouped
-/// ([`Problem::group_rows_for_elimination`](crate::core::problem::Problem::group_rows_for_elimination)),
+/// (`Problem::group_rows_for_elimination`),
 /// which is exactly when the Schur path needs assembly to be right.
 pub fn build_symbolic_structure(
     problem: &Problem,

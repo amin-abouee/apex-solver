@@ -27,7 +27,7 @@ use common::{
 };
 use std::io::Write;
 
-use apex_camera_models::CameraModel;
+use apex_sensor_models::camera::CameraModel;
 use apex_solver::JacobianMode;
 use apex_solver::apex_manifolds::se3::SE3;
 use apex_solver::apex_manifolds::se23::{SE23, SE23Tangent};
@@ -245,7 +245,7 @@ fn vio_imu_gnss_recovers_trajectory_with_biases() -> Result<(), Box<dyn std::err
 
 #[test]
 fn mono_ba_recovers_poses_with_behind_camera_landmark() -> Result<(), Box<dyn std::error::Error>> {
-    let cam = apex_camera_models::PinholeCamera::from([500.0, 500.0, 320.0, 240.0]);
+    let cam = apex_sensor_models::camera::PinholeCamera::from([500.0, 500.0, 320.0, 240.0]);
     let view_times = [0.0f64, 0.4, 0.8];
     let truth_poses: Vec<SE3> = view_times.iter().map(|t| Trajectory::pose(*t)).collect();
 
@@ -310,7 +310,7 @@ fn mono_ba_recovers_poses_with_behind_camera_landmark() -> Result<(), Box<dyn st
             }
         }
         let observations = Matrix2xX::from_columns(&obs);
-        let factor: ProjectionFactor<apex_camera_models::PinholeCamera, BundleAdjustment> =
+        let factor: ProjectionFactor<apex_sensor_models::camera::PinholeCamera, BundleAdjustment> =
             ProjectionFactor::new(observations, cam);
         problem.add_residual_block_with_noise(
             &[pose_keys[k], lm_keys[k]],
@@ -601,14 +601,17 @@ fn gnss_constellation_recovers_position_clock_and_velocity()
         let rho = (s_pos - x_true).norm() + b_true;
         problem.add_residual_block(
             &[pos_key, bias_key],
-            Box::new(PseudorangeFactor::new(s_pos, rho)),
+            Box::new(PseudorangeFactor::<apex_solver::apex_manifolds::rn::Rn>::new(s_pos, rho)),
             None,
         )?;
         let f_hat = (s_pos - x_true).normalize();
         let rho_dot = f_hat.dot(&(s_vel - v_true));
         problem.add_residual_block(
             &[pos_key, vel_key],
-            Box::new(DopplerFactor::new(s_pos, s_vel, rho_dot)),
+            Box::new(DopplerFactor::<
+                apex_solver::apex_manifolds::rn::Rn,
+                apex_solver::apex_manifolds::rn::Rn,
+            >::new(s_pos, s_vel, rho_dot)),
             None,
         )?;
     }
@@ -800,15 +803,13 @@ fn loop_closure_with_rotation_prior_closes_the_loop() -> Result<(), Box<dyn std:
     // rotation must match the start's) + translation prior back at origin.
     problem.add_residual_block_with_noise(
         &[keys[3]],
-        Box::new(PoseRotationPrior::new(poses[0].clone())),
+        Box::new(PoseRotationPrior::<SE3>::from_pose(&poses[0])),
         None,
         NoiseModel::from_sigmas(&[0.01; 3]).unwrap_or_else(|e| panic!("{e}")),
     )?;
     problem.add_residual_block_with_noise(
         &[keys[3]],
-        Box::new(apex_solver::factors::pose::PoseTranslationPrior::new(
-            Vector3::zeros(),
-        )),
+        Box::new(apex_solver::factors::pose::PoseTranslationPrior::<SE3>::new(Vector3::zeros())),
         None,
         NoiseModel::from_sigmas(&[0.005; 3]).unwrap_or_else(|e| panic!("{e}")),
     )?;
@@ -833,7 +834,7 @@ fn loop_closure_with_rotation_prior_closes_the_loop() -> Result<(), Box<dyn std:
 
 #[test]
 fn smart_factor_pose_only_ba_recovers_poses() -> Result<(), Box<dyn std::error::Error>> {
-    let cam = apex_camera_models::PinholeCamera::from([500.0, 500.0, 320.0, 240.0]);
+    let cam = apex_sensor_models::camera::PinholeCamera::from([500.0, 500.0, 320.0, 240.0]);
     // Well-spread depths and lateral offsets, wide baseline: a narrow slab
     // of points is near-degenerate for structure-less multi-view factors.
     let points = [
@@ -878,7 +879,8 @@ fn smart_factor_pose_only_ba_recovers_poses() -> Result<(), Box<dyn std::error::
                     .unwrap_or_else(|e| panic!("{e}"))
             })
             .collect();
-        let smart = SmartProjectionFactor::new(obs, cam).unwrap_or_else(|e| panic!("{e}"));
+        let smart =
+            SmartProjectionFactor::<_, SE3>::new(obs, cam).unwrap_or_else(|e| panic!("{e}"));
         problem.add_residual_block(&keys, Box::new(smart), None)?;
     }
     // Pose-only smart factors are marginally determined on their own (the
@@ -909,7 +911,7 @@ fn smart_factor_pose_only_ba_recovers_poses() -> Result<(), Box<dyn std::error::
 
 #[test]
 fn inverse_depth_factor_slides_along_ray_for_distant_landmarks() {
-    let cam = apex_camera_models::PinholeCamera::from([500.0, 500.0, 320.0, 240.0]);
+    let cam = apex_sensor_models::camera::PinholeCamera::from([500.0, 500.0, 320.0, 240.0]);
     let pose_i = SE3::identity();
     let pose_j = SE3::from_isometry(nalgebra::Isometry3::from_parts(
         nalgebra::Translation3::new(-0.8, 0.05, 0.0),
@@ -924,7 +926,7 @@ fn inverse_depth_factor_slides_along_ray_for_distant_landmarks() {
     let p_cj = pose_j.act(&p_w, None, None);
     let uv_j = cam.project(&p_cj).unwrap_or_else(|e| panic!("{e}"));
 
-    let factor = InverseDepthFactor::new(uv_j, cam);
+    let factor = InverseDepthFactor::<_, SE3>::new(uv_j, cam);
     let mut residual = vec![0.0; 2];
     factor.linearize(
         &[
@@ -984,9 +986,11 @@ fn barometer_and_attitude_factors_constrain_a_hover() -> Result<(), Box<dyn std:
     // GNSS velocity (zero for a hover).
     problem.add_residual_block_with_noise(
         &[pose_key],
-        Box::new(apex_solver::factors::pose::PoseTranslationPrior::new(
-            Vector3::new(0.0, 0.0, 50.0),
-        )),
+        Box::new(
+            apex_solver::factors::pose::PoseTranslationPrior::<SE3>::new(Vector3::new(
+                0.0, 0.0, 50.0,
+            )),
+        ),
         None,
         NoiseModel::from_sigmas(&[0.1; 3]).unwrap_or_else(|e| panic!("{e}")),
     )?;
@@ -1045,7 +1049,11 @@ fn bearing_range_and_gps_velocity_graph() -> Result<(), Box<dyn std::error::Erro
     )?;
     problem.add_residual_block_with_noise(
         &[vel_key],
-        Box::new(GpsVelocityFactor::new(Trajectory::velocity(0.2))),
+        Box::new(
+            GpsVelocityFactor::<apex_solver::apex_manifolds::rn::Rn>::new(Trajectory::velocity(
+                0.2,
+            )),
+        ),
         None,
         NoiseModel::from_sigmas(&[0.05; 3]).unwrap_or_else(|e| panic!("{e}")),
     )?;

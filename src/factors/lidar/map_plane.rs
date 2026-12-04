@@ -218,7 +218,7 @@ impl<G: ActsOnPoints3> LidarMapPlaneFactor<G> {
         Self::new(point_l, plane, sigma)
     }
 
-    /// The residual standard deviation the factor whitens with [m].
+    /// The residual standard deviation the factor whitens with \[m\].
     pub fn sigma(&self) -> f64 {
         self.sigma
     }
@@ -266,11 +266,7 @@ impl<G: ActsOnPoints3 + Send + Sync + 'static> Factor for LidarMapPlaneFactor<G>
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
-        expect_manifolds(
-            variables,
-            &[G::NAME, "SE3"],
-            "LidarMapPlaneFactor expects [pose, SE3 T_SL]",
-        )
+        expect_manifolds(variables, &[G::NAME, "SE3"], "LidarMapPlaneFactor")
     }
 }
 

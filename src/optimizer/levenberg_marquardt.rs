@@ -145,10 +145,8 @@
 use crate::core::problem::Problem;
 use crate::error::ErrorLogging;
 use crate::linalg::{
-    CovarianceOptions, Damping, DenseCholeskySolver, DenseMode, DenseQRSolver, ExplicitDenseSchur,
-    ExplicitSchurVariant, ExplicitSparseSchur, ImplicitSparseSchur, JacobianMode, LinearSolver,
-    LinearSolverType, SchurPreconditioner, SparseCholeskySolver, SparseMode, SparseQRSolver,
-    StructureAware,
+    CovarianceOptions, Damping, ExplicitSchurVariant, LinearSolver, LinearSolverType,
+    SchurPreconditioner,
 };
 use crate::optimizer::{
     AssemblyBackend, ConvergenceParams, InitializedState, IterationStats, OptObserverVec,
@@ -355,9 +353,9 @@ pub struct LevenbergMarquardtConfig {
     /// residuals are whitened by their measurement information matrix. Set
     /// `apply_variance_scaling` for unweighted least squares, where the noise
     /// scale `σ̂² = 2·cost/(m−n)` must be estimated from the fit. See
-    /// [`CovarianceOptions`](crate::linalg::covariance::CovarianceOptions).
+    /// [`CovarianceOptions`].
     pub covariance_options: CovarianceOptions,
-    /// [`ExplicitSparseSchur`] sub-variant (for
+    /// [`ExplicitSparseSchur`](crate::linalg::LinearSolverType::ExplicitSparseSchur) sub-variant (for
     /// [`LinearSolverType::ExplicitSparseSchur`]).
     ///
     /// - [`ExplicitSchurVariant::Sparse`]: form S, sparse Cholesky. Most
@@ -612,7 +610,7 @@ impl LevenbergMarquardtConfig {
         self
     }
 
-    /// Set the [`ExplicitSparseSchur`] sub-variant (ignored by
+    /// Set the [`ExplicitSparseSchur`](crate::linalg::LinearSolverType::ExplicitSparseSchur) sub-variant (ignored by
     /// [`LinearSolverType::ImplicitSparseSchur`] and
     /// [`LinearSolverType::ExplicitDenseSchur`]).
     pub fn with_schur_variant(mut self, variant: ExplicitSchurVariant) -> Self {
@@ -1393,116 +1391,27 @@ impl LevenbergMarquardt {
     }
 
     /// Run optimization, dispatching based on `problem.jacobian_mode`.
-    ///
-    /// - `JacobianMode::Dense` → `DenseCholesky`, `DenseQR` or `ExplicitDenseSchur`
-    /// - `JacobianMode::Sparse` → `SparseCholesky`, `SparseQR`,
-    ///   `ExplicitSparseSchur` or `ImplicitSparseSchur`
-    ///
-    /// A solver that does not match the problem's Jacobian mode is rejected
-    /// with [`OptimizerError::InvalidParameters`] rather than silently replaced,
-    /// matching Gauss-Newton and Dog Leg. Previously a mismatch ran Cholesky in
-    /// the problem's own mode, so the solver actually used could differ from the
-    /// configured one with no signal.
     pub fn optimize(&mut self, problem: &mut Problem) -> crate::optimizer::OptimizeResult {
-        // Chunk-wise elimination sweeps rows in chunk order, so each eliminated
-        // variable's rows must be adjacent. Regroup before any structure is
-        // built from the current layout — row order is a labelling, so this
-        // leaves the problem and its cost unchanged.
-        if matches!(
-            self.config.linear_solver_type,
-            LinearSolverType::ExplicitSparseSchur | LinearSolverType::ImplicitSparseSchur
-        ) {
-            problem.group_rows_for_elimination();
-        }
+        let dispatch = crate::optimizer::DispatchLinearConfig {
+            linear_solver_type: self.config.linear_solver_type,
+            schur_variant: self.config.schur_variant,
+            schur_preconditioner: self.config.schur_preconditioner,
+            schur_cg_max_iterations: self.config.schur_cg_max_iterations,
+            schur_cg_tolerance: self.config.schur_cg_tolerance,
+            schur_cg_q_tolerance: self.config.schur_cg_q_tolerance,
+        };
+        crate::optimizer::dispatch_optimize("Levenberg-Marquardt", problem, &dispatch, self)
+    }
+}
 
-        // Built once here and moved into the chosen arm: the Schur solver needs
-        // the variable index map to size its block structure, and rebuilding
-        // the state inside `optimize_with_mode` would repeat the symbolic
-        // construction and the initial cost evaluation.
-        let state = crate::optimizer::initialize_optimization_state(problem)?;
-
-        match problem.jacobian_mode {
-            JacobianMode::Dense => match self.config.linear_solver_type {
-                LinearSolverType::DenseQR => {
-                    let mut solver = DenseQRSolver::new();
-                    self.optimize_with_mode::<DenseMode>(problem, &mut solver, state)
-                }
-                LinearSolverType::DenseCholesky => {
-                    let mut solver = DenseCholeskySolver::new();
-                    self.optimize_with_mode::<DenseMode>(problem, &mut solver, state)
-                }
-                LinearSolverType::ExplicitDenseSchur => {
-                    let mut solver = ExplicitDenseSchur::new();
-                    solver
-                        .initialize_structure(
-                            &state.variables,
-                            &state.variable_index_map,
-                            &problem.schur_landmark_keys,
-                        )?;
-                    self.optimize_with_mode::<DenseMode>(problem, &mut solver, state)
-                }
-                other => Err(OptimizerError::UnsupportedSolver {
- optimizer: "Levenberg-Marquardt",
- mode: "dense",
- supported: "DenseCholesky, DenseQR and ExplicitDenseSchur",
- requested: other,
- }
- .log()),
-            },
-            JacobianMode::Sparse => match self.config.linear_solver_type {
-                LinearSolverType::SparseQR => {
-                    let mut solver = SparseQRSolver::new();
-                    self.optimize_with_mode::<SparseMode>(problem, &mut solver, state)
-                }
-                LinearSolverType::ExplicitSparseSchur => {
-                    let mut solver = ExplicitSparseSchur::new()
-                        .with_variant(self.config.schur_variant)
-                        .with_preconditioner(self.config.schur_preconditioner)
-                        .with_cg_params(
-                            self.config.schur_cg_max_iterations,
-                            self.config.schur_cg_tolerance,
-                        )
-                        .with_cg_q_tolerance(self.config.schur_cg_q_tolerance);
-                    solver
-                        .initialize_structure(
-                            &state.variables,
-                            &state.variable_index_map,
-                            &problem.schur_landmark_keys,
-                        )?;
-                    self.optimize_with_mode::<SparseMode>(problem, &mut solver, state)
-                }
-                LinearSolverType::ImplicitSparseSchur => {
-                    // Never forms S, so it is a different solver type rather
-                    // than a mode of the explicit one — this is what keeps
-                    // both the O(kept_dof²) buffer and `JᵀJ` itself out of
-                    // the picture entirely.
-                    let mut solver = ImplicitSparseSchur::with_config(
-                        self.config.schur_cg_max_iterations,
-                        self.config.schur_cg_tolerance,
-                        self.config.schur_preconditioner,
-                    )
-                    .with_cg_q_tolerance(self.config.schur_cg_q_tolerance);
-                    solver
-                        .initialize_structure(
-                            &state.variables,
-                            &state.variable_index_map,
-                            &problem.schur_landmark_keys,
-                        )?;
-                    self.optimize_with_mode::<SparseMode>(problem, &mut solver, state)
-                }
-                LinearSolverType::SparseCholesky => {
-                    let mut solver = SparseCholeskySolver::new();
-                    self.optimize_with_mode::<SparseMode>(problem, &mut solver, state)
-                }
-                other => Err(OptimizerError::UnsupportedSolver {
- optimizer: "Levenberg-Marquardt",
- mode: "sparse",
- supported: "SparseCholesky, SparseQR, ExplicitSparseSchur and ImplicitSparseSchur",
- requested: other,
- }
- .log()),
-            },
-        }
+impl crate::optimizer::OptimizeRunner for LevenbergMarquardt {
+    fn run_with_mode<M: AssemblyBackend>(
+        &mut self,
+        problem: &mut Problem,
+        linear_solver: &mut dyn LinearSolver<M>,
+        state: InitializedState,
+    ) -> crate::optimizer::OptimizeResult {
+        self.optimize_with_mode::<M>(problem, linear_solver, state)
     }
 }
 impl crate::optimizer::Optimizer for LevenbergMarquardt {
@@ -1518,6 +1427,7 @@ mod tests {
     use crate::core::VarKey;
     use crate::core::variable::ManifoldVariable;
     use crate::factors::Factor;
+    use crate::linalg::{JacobianMode, SparseCholeskySolver, SparseMode};
     use crate::optimizer::OptimizationStatus;
     use faer::prelude::ReborrowMut;
     use nalgebra::dvector;

@@ -37,7 +37,8 @@
 use std::marker::PhantomData;
 
 use apex_manifolds::LieGroup;
-use apex_manifolds::capability::ActsOnPoints3;
+use apex_manifolds::capability::{ActsOnPoints3, RigidPose};
+use apex_manifolds::rn::Rn;
 use apex_manifolds::se3::SE3;
 use faer::prelude::ReborrowMut;
 use nalgebra::{Matrix3, SMatrix, Vector3};
@@ -45,32 +46,34 @@ use nalgebra::{Matrix3, SMatrix, Vector3};
 use crate::core::variable::ManifoldVariable;
 use crate::factors::Factor;
 use crate::factors::FactorResult;
-use crate::factors::common::group_point::{act_point, expect_two_states};
+use crate::factors::common::group_point::act_point;
 use crate::factors::common::math::skew;
-use crate::factors::common::validate::expect_block_sizes;
-use crate::factors::imu::preintegration::ImuPreintegration;
-use crate::factors::imu::types::{SpeedAndBias, SpeedAndBiasExt};
+use crate::factors::common::validate::{expect_count, expect_manifold, expect_size};
+use crate::factors::imu::ImuPreintegration;
+use crate::factors::imu::{SpeedAndBias, SpeedAndBiasExt};
 
-/// GPS synchronous factor: connects `T_WS` (robot pose) and `T_GW`
-/// (GPS-to-world) to a 3D GPS position measurement.
-pub struct GpsFactor<G: ActsOnPoints3> {
+/// GPS synchronous factor: connects `T_WS` (robot pose on `G`) and `T_GW`
+/// (GPS-to-world transform on `F`) to a 3D GPS position measurement.
+#[derive(Clone, Debug)]
+pub struct GpsFactor<G: ActsOnPoints3 = SE3, F: ActsOnPoints3 = G> {
     /// GPS measurement in the GPS frame [m].
     measurement: Vector3<f64>,
     /// Sensor-to-antenna lever arm in the sensor frame [m].
     antenna_offset: Vector3<f64>,
     /// Square-root information matrix (3×3 upper-triangular, `W` s.t. `Wᵀ W = Σ⁻¹`).
     sqrt_information: SMatrix<f64, 3, 3>,
-    group: PhantomData<fn() -> G>,
+    _groups: PhantomData<fn() -> (G, F)>,
 }
 
-impl<G: ActsOnPoints3> GpsFactor<G> {
+impl<G: ActsOnPoints3, F: ActsOnPoints3> GpsFactor<G, F> {
     /// Create a GPS factor.
     ///
     /// # Arguments
-    /// * `measurement` — GPS position in GPS frame [m]
-    /// * `antenna_offset` — sensor-to-antenna lever arm in sensor frame [m]
+    /// * `measurement` — GPS position in GPS frame \[m\]
+    /// * `antenna_offset` — sensor-to-antenna lever arm in sensor frame \[m\]
     /// * `sqrt_information` — 3×3 square-root information matrix `W` so that
     ///   the noise covariance satisfies `W^T W = Σ⁻¹`
+    #[must_use]
     pub fn new(
         measurement: Vector3<f64>,
         antenna_offset: Vector3<f64>,
@@ -80,13 +83,14 @@ impl<G: ActsOnPoints3> GpsFactor<G> {
             measurement,
             antenna_offset,
             sqrt_information,
-            group: PhantomData,
+            _groups: PhantomData,
         }
     }
 
     /// Create a GPS factor with isotropic noise (scalar standard deviation).
     ///
     /// The information matrix is `(1/σ²)·I` and the square-root is `(1/σ)·I`.
+    #[must_use]
     pub fn new_isotropic(
         measurement: Vector3<f64>,
         antenna_offset: Vector3<f64>,
@@ -97,8 +101,10 @@ impl<G: ActsOnPoints3> GpsFactor<G> {
     }
 }
 
-impl<G: ActsOnPoints3 + Send + Sync + 'static> Factor for GpsFactor<G> {
-    /// Compute the weighted 3D residual and optional 3×12 Jacobian.
+impl<G: ActsOnPoints3 + Send + Sync + 'static, F: ActsOnPoints3 + Send + Sync + 'static> Factor
+    for GpsFactor<G, F>
+{
+    /// Compute the weighted 3D residual and optional `3 × (G::DOF + F::DOF)` Jacobian.
     fn linearize(
         &self,
         params: &[&[f64]],
@@ -106,7 +112,7 @@ impl<G: ActsOnPoints3 + Send + Sync + 'static> Factor for GpsFactor<G> {
         jacobian: Option<faer::mat::MatMut<'_, f64>>,
     ) {
         let t_ws = G::from_param_slice(params[0]);
-        let t_gw = G::from_param_slice(params[1]);
+        let t_gw = F::from_param_slice(params[1]);
 
         // Antenna position in the world frame, then in the GPS frame.
         let antenna = act_point(&t_ws, &self.antenna_offset);
@@ -126,16 +132,14 @@ impl<G: ActsOnPoints3 + Send + Sync + 'static> Factor for GpsFactor<G> {
         // `act` Jacobians, then weighted by sqrt_info.
         let de_dws = -(predicted.d_point * antenna.d_state);
         let de_dgw = -predicted.d_state;
+        let j_ws = self.sqrt_information * de_dws;
+        let j_gw = self.sqrt_information * de_dgw;
         for row in 0..3 {
             for col in 0..G::DOF {
-                let mut ws = 0.0;
-                let mut gw = 0.0;
-                for k in 0..3 {
-                    ws += self.sqrt_information[(row, k)] * de_dws[(k, col)];
-                    gw += self.sqrt_information[(row, k)] * de_dgw[(k, col)];
-                }
-                *jac.rb_mut().get_mut(row, col) = ws;
-                *jac.rb_mut().get_mut(row, G::DOF + col) = gw;
+                *jac.rb_mut().get_mut(row, col) = j_ws[(row, col)];
+            }
+            for col in 0..F::DOF {
+                *jac.rb_mut().get_mut(row, G::DOF + col) = j_gw[(row, col)];
             }
         }
     }
@@ -145,11 +149,13 @@ impl<G: ActsOnPoints3 + Send + Sync + 'static> Factor for GpsFactor<G> {
     }
 
     fn jacobian_shape(&self) -> (usize, usize) {
-        (3, 2 * G::DOF)
+        (3, G::DOF + F::DOF)
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
-        expect_two_states::<G>(variables, "GpsFactor")
+        expect_count(variables, 2, "GpsFactor")?;
+        expect_manifold(variables[0], 0, G::NAME, "GpsFactor")?;
+        expect_manifold(variables[1], 1, F::NAME, "GpsFactor")
     }
 
     /// This factor whitens with the 3×3 sqrt-information supplied at construction,
@@ -185,26 +191,25 @@ impl<G: ActsOnPoints3 + Send + Sync + 'static> Factor for GpsFactor<G> {
 /// the `−½·g·Δt²` term above reinstates gravity — exactly as the IMU factors do
 /// when forming their gravity-corrected state.
 ///
-/// # Parameter Layout (3 blocks, 21 DOF)
+/// # Parameter Layout (`G: RigidPose`, `SpeedAndBias(9)`, `F: ActsOnPoints3`)
 ///
 /// ```text
-/// params[0]: T_WS  — SE3 at keyframe t_k (7D, 6 DOF)
-/// params[1]: sb_k  — SpeedAndBias at t_k  (9D, 9 DOF)
-/// params[2]: T_GW  — GPS-to-world         (7D, 6 DOF)
+/// params[0]: T_WS  — robot pose/state at keyframe t_k
+/// params[1]: sb_k  — SpeedAndBias at t_k  (9D Rn, 9 DOF)
+/// params[2]: T_GW  — GPS-to-world transform
 /// ```
 ///
-/// # Jacobians (3×21)
+/// # Jacobians (`3 × (G::DOF + 9 + F::DOF)`)
 ///
 /// ```text
-/// ∂e/∂δρ_WS = −C_GW · C_WS_k
-/// ∂e/∂δθ_WS =  C_GW · C_WS_k · [Δp_body + ΔR · r_SA]×
-/// ∂e/∂v_k   = −C_GW · Δt · I₃
-/// ∂e/∂b_g   = −C_GW · C_WS_k · dp_db_g
-/// ∂e/∂b_a   = −C_GW · C_WS_k · c_doubleintegral
-/// ∂e/∂δρ_GW = −C_GW
-/// ∂e/∂δθ_GW =  C_GW · [t_antenna_W]×
+/// ∂e/∂δρ_WS = −D_point · C_WS_k
+/// ∂e/∂δθ_WS =  D_point · C_WS_k · [Δp_body + ΔR · r_SA]×
+/// ∂e/∂v_k   = −D_point · Δt · I₃
+/// ∂e/∂b_g   = −D_point · C_WS_k · dp_db_g
+/// ∂e/∂b_a   = −D_point · C_WS_k · c_doubleintegral
+/// ∂e/∂δ_GW  = −D_state(T_GW, t_antenna_W)
 /// ```
-pub struct GpsAsyncFactor {
+pub struct GpsAsyncFactor<G: RigidPose = SE3, F: ActsOnPoints3 = SE3> {
     /// GPS measurement in the GPS frame [m].
     measurement: Vector3<f64>,
     /// Sensor-to-antenna lever arm in the sensor frame [m].
@@ -213,16 +218,18 @@ pub struct GpsAsyncFactor {
     sqrt_information: SMatrix<f64, 3, 3>,
     /// IMU preintegration from keyframe time `t_k` to GPS timestamp `t_g`.
     preintegration: ImuPreintegration,
+    _groups: PhantomData<fn() -> (G, F)>,
 }
 
-impl GpsAsyncFactor {
+impl<G: RigidPose, F: ActsOnPoints3> GpsAsyncFactor<G, F> {
     /// Create an asynchronous GPS factor.
     ///
     /// # Arguments
-    /// * `measurement`      — GPS position in GPS frame [m]
-    /// * `antenna_offset`   — sensor-to-antenna lever arm in sensor frame [m]
+    /// * `measurement`      — GPS position in GPS frame \[m\]
+    /// * `antenna_offset`   — sensor-to-antenna lever arm in sensor frame \[m\]
     /// * `sqrt_information` — 3×3 square-root information matrix
     /// * `preintegration`   — IMU preintegration from `t_k` to `t_g`
+    #[must_use]
     pub fn new(
         measurement: Vector3<f64>,
         antenna_offset: Vector3<f64>,
@@ -234,10 +241,12 @@ impl GpsAsyncFactor {
             antenna_offset,
             sqrt_information,
             preintegration,
+            _groups: PhantomData,
         }
     }
 
     /// Create with isotropic noise (scalar standard deviation).
+    #[must_use]
     pub fn new_isotropic(
         measurement: Vector3<f64>,
         antenna_offset: Vector3<f64>,
@@ -249,8 +258,10 @@ impl GpsAsyncFactor {
     }
 }
 
-impl Factor for GpsAsyncFactor {
-    /// Compute the weighted 3D residual and optional 3×21 Jacobian.
+impl<G: RigidPose + Send + Sync + 'static, F: ActsOnPoints3 + Send + Sync + 'static> Factor
+    for GpsAsyncFactor<G, F>
+{
+    /// Compute the weighted 3D residual and optional `3 × (G::DOF + 9 + F::DOF)` Jacobian.
     fn linearize(
         &self,
         params: &[&[f64]],
@@ -258,20 +269,16 @@ impl Factor for GpsAsyncFactor {
         jacobian: Option<faer::mat::MatMut<'_, f64>>,
     ) {
         debug_assert_eq!(params.len(), 3, "GpsAsyncFactor expects 3 parameter blocks");
-        debug_assert_eq!(params[0].len(), 7, "params[0] must be SE3 (7D)");
         debug_assert_eq!(params[1].len(), 9, "params[1] must be SpeedAndBias (9D)");
-        debug_assert_eq!(params[2].len(), 7, "params[2] must be SE3 (7D)");
 
         let preint = &self.preintegration;
 
-        let t_ws_k = SE3::from_param_slice(params[0]);
+        let t_ws_k = G::from_param_slice(params[0]);
         let sb_k = SpeedAndBias::from_column_slice(params[1]);
-        let t_gw = SE3::from_param_slice(params[2]);
+        let t_gw = F::from_param_slice(params[2]);
 
-        let c_ws_k: Matrix3<f64> = t_ws_k.rotation_so3().rotation_matrix();
-        let c_gw: Matrix3<f64> = t_gw.rotation_so3().rotation_matrix();
-        let p_k = t_ws_k.translation();
-        let t_gw_pos = t_gw.translation();
+        let c_ws_k: Matrix3<f64> = t_ws_k.rotation();
+        let p_k = t_ws_k.position();
 
         let v_k = sb_k.velocity(); // world frame
 
@@ -288,12 +295,6 @@ impl Factor for GpsAsyncFactor {
             + preint.c_doubleintegral() * db_a;
 
         // Propagate position to GPS time.
-        //
-        // The preintegrated `acc_doubleintegral` is gravity-free — the IMU
-        // factors add gravity when they build their gravity-corrected state —
-        // so it has to be reinstated here too. Leaving it out biases the
-        // predicted antenna position by ½·g·Δt², which is 0.44 m after only
-        // 0.3 s and grows quadratically.
         let gravity = Vector3::new(0.0, 0.0, preint.imu_params().g);
         let p_propagated =
             p_k + v_k * delta_t - 0.5 * gravity * delta_t * delta_t + c_ws_k * delta_p_body;
@@ -301,16 +302,11 @@ impl Factor for GpsAsyncFactor {
         // Rotation at GPS time (first-order)
         let c_ws_g = c_ws_k * delta_r;
 
-        // Antenna position in world frame
+        // Antenna position in world frame, then transformed through F.
         let t_antenna_w = p_propagated + c_ws_g * self.antenna_offset;
+        let predicted = act_point(&t_gw, &t_antenna_w);
 
-        // Predicted GPS measurement
-        let predicted = c_gw * t_antenna_w + t_gw_pos;
-
-        // Unweighted residual
-        let raw_err = self.measurement - predicted;
-
-        // Weighted residual
+        let raw_err = self.measurement - predicted.world;
         let weighted_err = self.sqrt_information * raw_err;
         for i in 0..3 {
             residual[i] = weighted_err[i];
@@ -319,65 +315,42 @@ impl Factor for GpsAsyncFactor {
         let Some(mut jac) = jacobian else {
             return;
         };
+        jac.rb_mut().fill(0.0);
 
-        // ── Jacobians ─────────────────────────────────────────────────────────
-        //
-        // Right SE3 perturbation for T_WS(t_k): T → T ⊕ [δρ, δθ]
-        //   p_k → p_k + C_WS_k · δρ
-        //   C_WS_k → C_WS_k · (I + [δθ]×)
-        //
-        // Under this perturbation:
-        //   p_propagated → p_propagated + C_WS_k·δρ − C_WS_k·[Δp_body]×·δθ
-        //   C_WS_g·r_SA → C_WS_g·r_SA − C_WS_k·[ΔR·r_SA]×·δθ
-        //   δt_antenna_W = C_WS_k·δρ − C_WS_k·([Δp_body]× + [ΔR·r_SA]×)·δθ
-        //
-        //   ∂e/∂δρ_WS = −C_GW·C_WS_k
-        //   ∂e/∂δθ_WS =  C_GW·C_WS_k·[Δp_body + ΔR·r_SA]×
-        //
-        // For sb_k = [v, b_g, b_a]:
-        //   p_propagated += v·Δt + C_WS_k·dp_db_g·δb_g + C_WS_k·c_dbl·δb_a
-        //
-        //   ∂e/∂v_k  = −C_GW · Δt · I₃
-        //   ∂e/∂b_g  = −C_GW · C_WS_k · dp_db_g
-        //   ∂e/∂b_a  = −C_GW · C_WS_k · c_doubleintegral
-        //
-        // For T_GW: same as GpsFactor, evaluated at propagated t_antenna_W:
-        //   ∂e/∂δρ_GW = −C_GW
-        //   ∂e/∂δθ_GW =  C_GW · [t_antenna_W]×
-
+        let d_pt = predicted.d_point;
         let delta_r_r_sa = delta_r * self.antenna_offset;
         let theta_arm = skew(&(delta_p_body + delta_r_r_sa));
-        let t_ant_hat = skew(&t_antenna_w);
 
-        // Block 0: T_WS (cols 0–5)
-        let de_drho_ws = -(c_gw * c_ws_k);
-        let de_dtheta_ws = c_gw * c_ws_k * theta_arm;
-
-        // Block 1: sb_k (cols 6–14)  [v(3) | b_g(3) | b_a(3)]
-        let de_dv = -(c_gw * delta_t);
-        let de_dbg = -(c_gw * c_ws_k * preint.dp_db_g());
-        let de_dba = -(c_gw * c_ws_k * preint.c_doubleintegral());
-
-        // Block 2: T_GW (cols 15–20)
-        let de_drho_gw = -c_gw;
-        let de_dtheta_gw = c_gw * t_ant_hat;
-
-        let mut j_raw = SMatrix::<f64, 3, 21>::zeros();
-        // T_WS block
-        j_raw.fixed_view_mut::<3, 3>(0, 0).copy_from(&de_drho_ws);
-        j_raw.fixed_view_mut::<3, 3>(0, 3).copy_from(&de_dtheta_ws);
-        // sb_k block
-        j_raw.fixed_view_mut::<3, 3>(0, 6).copy_from(&de_dv);
-        j_raw.fixed_view_mut::<3, 3>(0, 9).copy_from(&de_dbg);
-        j_raw.fixed_view_mut::<3, 3>(0, 12).copy_from(&de_dba);
-        // T_GW block
-        j_raw.fixed_view_mut::<3, 3>(0, 15).copy_from(&de_drho_gw);
-        j_raw.fixed_view_mut::<3, 3>(0, 18).copy_from(&de_dtheta_gw);
-
-        let j_weighted = self.sqrt_information * j_raw;
+        // Block 0: T_WS (leading 6 DOF [δρ, δθ]; remaining cols of SE23 stay zero)
+        let w_dpt = self.sqrt_information * d_pt;
+        let de_drho_ws = -(w_dpt * c_ws_k);
+        let de_dtheta_ws = w_dpt * c_ws_k * theta_arm;
         for row in 0..3 {
-            for col in 0..21 {
-                *jac.rb_mut().get_mut(row, col) = j_weighted[(row, col)];
+            for col in 0..3 {
+                *jac.rb_mut().get_mut(row, col) = de_drho_ws[(row, col)];
+                *jac.rb_mut().get_mut(row, 3 + col) = de_dtheta_ws[(row, col)];
+            }
+        }
+
+        // Block 1: sb_k (9 DOF at offset G::DOF) [v(3) | b_g(3) | b_a(3)]
+        let sb_off = G::DOF;
+        let de_dv = -(w_dpt * delta_t);
+        let de_dbg = -(w_dpt * c_ws_k * preint.dp_db_g());
+        let de_dba = -(w_dpt * c_ws_k * preint.c_doubleintegral());
+        for row in 0..3 {
+            for col in 0..3 {
+                *jac.rb_mut().get_mut(row, sb_off + col) = de_dv[(row, col)];
+                *jac.rb_mut().get_mut(row, sb_off + 3 + col) = de_dbg[(row, col)];
+                *jac.rb_mut().get_mut(row, sb_off + 6 + col) = de_dba[(row, col)];
+            }
+        }
+
+        // Block 2: T_GW (F::DOF at offset G::DOF + 9)
+        let gw_off = G::DOF + 9;
+        let j_gw = -(self.sqrt_information * predicted.d_state);
+        for row in 0..3 {
+            for col in 0..F::DOF {
+                *jac.rb_mut().get_mut(row, gw_off + col) = j_gw[(row, col)];
             }
         }
     }
@@ -387,15 +360,15 @@ impl Factor for GpsAsyncFactor {
     }
 
     fn jacobian_shape(&self) -> (usize, usize) {
-        (3, 21)
+        (3, G::DOF + 9 + F::DOF)
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
-        expect_block_sizes(
-            variables,
-            &[SE3::REP_SIZE, 9, SE3::REP_SIZE],
-            "GpsAsyncFactor expects [SE3 T_WS, speed-and-bias (9D), SE3 T_GW]",
-        )
+        expect_count(variables, 3, "GpsAsyncFactor")?;
+        expect_manifold(variables[0], 0, G::NAME, "GpsAsyncFactor")?;
+        expect_manifold(variables[1], 1, Rn::NAME, "GpsAsyncFactor")?;
+        expect_size(variables[1], 1, 9, "GpsAsyncFactor")?;
+        expect_manifold(variables[2], 2, F::NAME, "GpsAsyncFactor")
     }
 
     /// This factor whitens with the 3×3 sqrt-information supplied at construction,
@@ -415,10 +388,8 @@ mod tests {
     use apex_manifolds::se3::{SE3, SE3Tangent};
     use nalgebra::{DMatrix, DVector, UnitQuaternion, Vector3};
 
-    use crate::factors::imu::preintegration::ImuPreintegration;
-    use crate::factors::imu::types::{
-        ImuMeasurement, ImuParameters, ImuSensorReadings, SpeedAndBias,
-    };
+    use crate::factors::imu::ImuPreintegration;
+    use crate::factors::imu::{ImuMeasurement, ImuParameters, ImuSensorReadings, SpeedAndBias};
 
     fn identity_pose() -> DVector<f64> {
         DVector::from_vec(vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0])
@@ -829,6 +800,138 @@ mod tests {
                     jac[(row, 15 + col)],
                     fd
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn gps_and_async_se23_with_se3_frame_fd() {
+        use apex_manifolds::se23::{SE23, SE23Tangent};
+
+        const EPS: f64 = 1e-6;
+        const TOL: f64 = 1e-4;
+
+        let q_ws = UnitQuaternion::from_euler_angles(0.25, -0.35, 0.55);
+        let q_gw = UnitQuaternion::from_euler_angles(-0.15, 0.2, -0.4);
+        let se23 = SE23::new(
+            Vector3::new(3.0, -1.5, 2.0),
+            Vector3::new(0.5, -0.2, 0.1),
+            q_ws,
+        );
+        let t_gw = SE3::new(Vector3::new(-4.0, 2.0, 1.0), q_gw);
+        let r_sa = Vector3::new(0.3, -0.2, 0.4);
+        let dt = 0.2;
+        let v_k = se23.velocity();
+        let preint = make_preint(dt, v_k);
+
+        // 1. GpsFactor::<SE23, SE3>
+        let f_sync = GpsFactor::<SE23, SE3>::new_isotropic(Vector3::new(1.0, 2.0, 3.0), r_sa, 0.5);
+        let (r_cols, c_cols) = f_sync.jacobian_shape();
+        assert_eq!((r_cols, c_cols), (3, SE23::DOF + SE3::DOF));
+        let mut r0 = vec![0.0; 3];
+        let mut jac = faer::Mat::<f64>::zeros(3, c_cols);
+        f_sync.linearize(
+            &[se23.as_param_slice(), t_gw.as_param_slice()],
+            &mut r0,
+            Some(jac.as_mut()),
+        );
+        for col in 0..SE23::DOF {
+            let mut tan = vec![0.0; SE23::DOF];
+            tan[col] = EPS;
+            let p = se23.right_plus(&SE23Tangent::from_slice(&tan), None, None);
+            let mut rp = vec![0.0; 3];
+            f_sync.linearize(&[p.as_param_slice(), t_gw.as_param_slice()], &mut rp, None);
+            for row in 0..3 {
+                let fd = (rp[row] - r0[row]) / EPS;
+                assert!((fd - *jac.get(row, col)).abs() < TOL);
+            }
+        }
+        for col in 0..SE3::DOF {
+            let mut tan = [0.0; 6];
+            tan[col] = EPS;
+            let p = t_gw.right_plus(&SE3Tangent::from_slice(&tan), None, None);
+            let mut rp = vec![0.0; 3];
+            f_sync.linearize(&[se23.as_param_slice(), p.as_param_slice()], &mut rp, None);
+            for row in 0..3 {
+                let fd = (rp[row] - r0[row]) / EPS;
+                assert!((fd - *jac.get(row, SE23::DOF + col)).abs() < TOL);
+            }
+        }
+
+        // 2. GpsAsyncFactor::<SE23, SE3> with dirty Jacobian buffer
+        let f_async = GpsAsyncFactor::<SE23, SE3>::new_isotropic(
+            Vector3::new(2.0, -1.0, 4.0),
+            r_sa,
+            0.5,
+            preint,
+        );
+        let mut sb_vec = DVector::zeros(9);
+        sb_vec[0] = v_k.x;
+        sb_vec[1] = v_k.y;
+        sb_vec[2] = v_k.z;
+        let (_, total_cols) = f_async.jacobian_shape();
+        assert_eq!(total_cols, SE23::DOF + 9 + SE3::DOF);
+        let mut r0 = vec![0.0; 3];
+        let mut jac =
+            faer::Mat::<f64>::from_fn(3, total_cols, |r, c| (r * total_cols + c + 1) as f64);
+        f_async.linearize(
+            &[
+                se23.as_param_slice(),
+                sb_vec.as_slice(),
+                t_gw.as_param_slice(),
+            ],
+            &mut r0,
+            Some(jac.as_mut()),
+        );
+        for col in 0..SE23::DOF {
+            let mut tan = vec![0.0; SE23::DOF];
+            tan[col] = EPS;
+            let p = se23.right_plus(&SE23Tangent::from_slice(&tan), None, None);
+            let mut rp = vec![0.0; 3];
+            f_async.linearize(
+                &[p.as_param_slice(), sb_vec.as_slice(), t_gw.as_param_slice()],
+                &mut rp,
+                None,
+            );
+            for row in 0..3 {
+                let fd = (rp[row] - r0[row]) / EPS;
+                assert!(
+                    (fd - *jac.get(row, col)).abs() < TOL,
+                    "async SE23 col {col} row {row}: fd={fd} ana={}",
+                    jac.get(row, col)
+                );
+            }
+        }
+        for col in 0..9 {
+            let sb_p = perturb_sb(sb_vec.as_slice(), col, EPS);
+            let mut rp = vec![0.0; 3];
+            f_async.linearize(
+                &[
+                    se23.as_param_slice(),
+                    sb_p.as_slice(),
+                    t_gw.as_param_slice(),
+                ],
+                &mut rp,
+                None,
+            );
+            for row in 0..3 {
+                let fd = (rp[row] - r0[row]) / EPS;
+                assert!((fd - *jac.get(row, SE23::DOF + col)).abs() < TOL);
+            }
+        }
+        for col in 0..SE3::DOF {
+            let mut tan = [0.0; 6];
+            tan[col] = EPS;
+            let p = t_gw.right_plus(&SE3Tangent::from_slice(&tan), None, None);
+            let mut rp = vec![0.0; 3];
+            f_async.linearize(
+                &[se23.as_param_slice(), sb_vec.as_slice(), p.as_param_slice()],
+                &mut rp,
+                None,
+            );
+            for row in 0..3 {
+                let fd = (rp[row] - r0[row]) / EPS;
+                assert!((fd - *jac.get(row, SE23::DOF + 9 + col)).abs() < TOL);
             }
         }
     }

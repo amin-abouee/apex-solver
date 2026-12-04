@@ -11,10 +11,10 @@ condition that decides when the machinery applies at all.
 Partition the normal equations
 
 $$
-\begin{bmatrix} H_{kk} & H_{ke}\ H_{ek} & H_{ee}\end{bmatrix}
-\begin{bmatrix}\delta_k\ \delta_e\end{bmatrix}
+\begin{bmatrix} H_{kk} & H_{ke} \\ H_{ek} & H_{ee} \end{bmatrix}
+\begin{bmatrix} \delta_k \\ \delta_e \end{bmatrix}
 =
-\begin{bmatrix}g_k\ g_e\end{bmatrix}
+\begin{bmatrix} g_k \\ g_e \end{bmatrix}
 $$
 
 into the kept variables $k$ and the eliminated ones $e$. Solving the second
@@ -86,7 +86,10 @@ variables.
 the global-to-local column maps for both spaces, and the offsets that place
 each block in the reduced system's column space. `SchurOrdering` chooses the
 elimination order, which is what controls the fill-in; `PatternFingerprint`
-identifies the sparsity pattern so a cached ordering can be reused.
+hashes the sparsity pattern of $H$ / $J$ so `ChunkLayout`, `ExplicitSparseSchur`
+(the verified pattern, `s_bitmap`, and extraction cache), and
+`ImplicitSparseSchur` (the visibility index) reuse cached layouts across solves
+and rebuild automatically when sparsity changes.
 
 `ReducedSystem` is the result: $S$ (dense in the retained variables — it
 typically is), the reduced gradient, and the retained inverses and right-hand
@@ -99,7 +102,7 @@ sides for back-substitution.
 
 | | `ExplicitSparseSchur` | `ImplicitSparseSchur` |
 |---|---|---|
-| forms $S$ | yes, dense in `kept_dof²` | never |
+| forms $S$ | yes, dense in `kept_dof²` (selectable via `ExplicitSchurVariant::{Sparse, Iterative, Chunked}`) | never |
 | solves the reduced system | sparse Cholesky (or PCG) | PCG on a matrix-free operator |
 | memory | quadratic in the retained set | linear in `nnz(J)` |
 | cost | fastest per iteration | more iterations, cheaper each |
@@ -237,8 +240,9 @@ measurement, not a rule of thumb.
 `SchurOrdering` decides the order in which eliminated variables are processed.
 Eliminate a landmark whose keyframes are far apart and the intermediate
 structure fills in; eliminate a spatially coherent one and it does not. The
-crate computes an ordering from the pattern and fingerprints it, so a repeated
-solve reuses it. The order does not change the mathematics — it changes the
+the crate fingerprints the matrix sparsity pattern via `PatternFingerprint` so
+repeated solves with unchanged structure reuse the cached chunk layout and
+extraction caches. The order does not change the mathematics — it changes the
 arithmetic.
 
 </div>

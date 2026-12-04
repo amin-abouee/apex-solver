@@ -37,17 +37,22 @@
 //!
 //! [`ProjectionFactor`]: crate::factors::visual::projection::ProjectionFactor
 
-use apex_camera_models::{CameraModel, ProjectionError};
-use apex_manifolds::LieGroup;
-use apex_manifolds::se3::SE3;
-use faer::prelude::ReborrowMut;
-use nalgebra::{DMatrix, Matrix3, SMatrix, SVector, Vector2, Vector3};
+use std::marker::PhantomData;
 use std::sync::atomic::{AtomicU8, Ordering};
+
+use apex_manifolds::capability::ActsOnPoints3;
+use apex_manifolds::se3::SE3;
+use apex_sensor_models::camera::{CameraModel, ProjectionError};
+use faer::prelude::ReborrowMut;
+use nalgebra::{DMatrix, SMatrix, SVector, Vector2, Vector3};
 use tracing::warn;
 
 use crate::core::variable::ManifoldVariable;
 use crate::error::ErrorLogging;
 use crate::factors::common::cheirality::{CHEIRALITY_BASE_PENALTY, CHEIRALITY_DEPTH_SCALE};
+use crate::factors::common::group_point::{MAX_ACT_DOF, act_point};
+use crate::factors::common::math::skew;
+use crate::factors::common::validate::expect_manifolds;
 use crate::factors::{Factor, FactorError, FactorResult};
 
 /// Failure mode of the internal triangulation, exposed for graph-building
@@ -64,8 +69,9 @@ pub enum TriangulationStatus {
     InvalidProjection,
 }
 
-/// Structure-less multi-view reprojection factor over N poses.
-pub struct SmartProjectionFactor<CAM: CameraModel> {
+/// Structure-less multi-view reprojection factor over N [`ActsOnPoints3`] poses (defaulting to [`SE3`]).
+#[derive(Debug)]
+pub struct SmartProjectionFactor<CAM: CameraModel, G: ActsOnPoints3 = SE3> {
     /// Pixel observations, one per connected pose.
     pub observations: Vec<Vector2<f64>>,
     /// Shared camera model (fixed intrinsics).
@@ -79,21 +85,10 @@ pub struct SmartProjectionFactor<CAM: CameraModel> {
     /// Stored atomically because `Factor::linearize` takes `&self` from
     /// parallel residual-evaluation threads.
     status: AtomicU8,
+    _group: PhantomData<fn() -> G>,
 }
 
-/// `(∂(T·p)/∂(δρ, δθ), ∂(T·p)/∂p)` from SE(3)'s own `act`.
-///
-/// The group already reports the derivatives of its action in its right
-/// convention; re-deriving `[R | −R·[p]ₓ]` by hand would be a second copy of
-/// that convention, free to drift from it.
-fn act_jacobians(pose: &SE3, point: &Vector3<f64>) -> (SMatrix<f64, 3, 6>, Matrix3<f64>) {
-    let mut j_pose = SE3::zero_jacobian();
-    let mut j_point = Matrix3::zeros();
-    let _ = pose.act(point, Some(&mut j_pose), Some(&mut j_point));
-    (j_pose.fixed_view::<3, 6>(0, 0).into_owned(), j_point)
-}
-
-impl<CAM: CameraModel> SmartProjectionFactor<CAM> {
+impl<CAM: CameraModel, G: ActsOnPoints3> SmartProjectionFactor<CAM, G> {
     /// Create the factor from pixel observations and a shared camera model.
     pub fn new(observations: Vec<Vector2<f64>>, camera: CAM) -> FactorResult<Self> {
         let n = observations.len();
@@ -109,6 +104,7 @@ impl<CAM: CameraModel> SmartProjectionFactor<CAM> {
             sigmas: vec![1.0; n],
             verbose: false,
             status: AtomicU8::new(0),
+            _group: PhantomData,
         })
     }
 
@@ -132,17 +128,20 @@ impl<CAM: CameraModel> SmartProjectionFactor<CAM> {
     }
 
     /// Enable verbose degeneracy warnings.
+    #[must_use]
     pub fn with_verbose(mut self) -> Self {
         self.verbose = true;
         self
     }
 
     /// Number of connected poses / observations.
+    #[must_use]
     pub fn num_observations(&self) -> usize {
         self.observations.len()
     }
 
     /// Outcome of the most recent internal triangulation.
+    #[must_use]
     pub fn status(&self) -> TriangulationStatus {
         match self.status.load(Ordering::Relaxed) {
             1 => TriangulationStatus::RankDeficient,
@@ -165,18 +164,18 @@ impl<CAM: CameraModel> SmartProjectionFactor<CAM> {
     /// Triangulate the landmark from the current pose estimates by DLT on the
     /// unprojected bearing rays. Returns `None` when the system is
     /// rank-deficient or the point lands at infinity.
-    fn triangulate(&self, poses: &[SE3]) -> Option<Vector3<f64>> {
+    fn triangulate(&self, poses: &[G]) -> Option<Vector3<f64>> {
         let n = poses.len();
         let mut a = DMatrix::<f64>::zeros(3 * n, 4);
         for (i, pose) in poses.iter().enumerate() {
             // An observation outside the model's domain makes triangulation
             // fail; the caller records the status, so it is not logged here.
             let ray = self.camera.unproject(&self.observations[i]).ok()?;
-            let r = pose.rotation_so3().rotation_matrix();
-            let t = pose.translation();
-            let d_x = Matrix3::new(0.0, -ray.z, ray.y, ray.z, 0.0, -ray.x, -ray.y, ray.x, 0.0);
-            let block = d_x * r;
-            let rhs = d_x * t;
+            // Pose action is affine in p: pose.act(&p) = M * p + t, extracted at p = 0.
+            let at_zero = act_point(pose, &Vector3::zeros());
+            let d_x = skew(&ray);
+            let block = d_x * at_zero.d_point;
+            let rhs = d_x * at_zero.world;
             for row in 0..3 {
                 for col in 0..4 {
                     a[(3 * i + row, col)] = if col < 3 { block[(row, col)] } else { rhs[row] };
@@ -215,15 +214,14 @@ impl<CAM: CameraModel> SmartProjectionFactor<CAM> {
             let mut g = SVector::<f64, 3>::zeros();
             let mut converged = true;
             for (i, pose) in poses.iter().enumerate() {
-                let p_cam = pose.act(&point, None, None);
-                let Ok(uv) = self.camera.project(&p_cam) else {
+                let acted = act_point(pose, &point);
+                let Ok(uv) = self.camera.project(&acted.world) else {
                     converged = false;
                     break;
                 };
                 let r = uv - self.observations[i];
-                let d_uv_d_pc = self.camera.jacobian_point(&p_cam);
-                let rot = pose.rotation_so3().rotation_matrix();
-                let b = d_uv_d_pc * rot;
+                let d_uv_d_pc = self.camera.jacobian_point(&acted.world);
+                let b = d_uv_d_pc * acted.d_point;
                 hll += b.transpose() * b;
                 g += b.transpose() * r;
             }
@@ -242,37 +240,29 @@ impl<CAM: CameraModel> SmartProjectionFactor<CAM> {
         Some(point)
     }
 
-    /// Whitened per-view blocks: `(r_i, A_i, B_i)` with
-    /// `A_i = ∂uv_i/∂pose_i / σ_i` and `B_i = ∂uv_i/∂point / σ_i`.
-    fn view_blocks(
+    /// Whitened per-view Jacobian blocks: `(A_i, B_i)` with
+    /// `A_i = ∂uv_i/∂pose_i / σ_i` (columns `0..G::DOF` populated) and `B_i = ∂uv_i/∂point / σ_i`.
+    fn view_jacobians(
         &self,
         i: usize,
-        pose: &SE3,
+        pose: &G,
         point: &Vector3<f64>,
         p_cam: &Vector3<f64>,
-    ) -> (SVector<f64, 2>, SMatrix<f64, 2, 6>, SMatrix<f64, 2, 3>) {
+    ) -> (SMatrix<f64, 2, MAX_ACT_DOF>, SMatrix<f64, 2, 3>) {
         let inv_sigma = 1.0 / self.sigmas[i];
-        // Callers handle points behind the camera before this; a projection
-        // that still fails yields a zero pixel, an unlogged per-residual
-        // fallback.
-        let uv = self
-            .camera
-            .project(p_cam)
-            .unwrap_or_else(|_| Vector2::zeros());
-        let r = (uv - self.observations[i]) * inv_sigma;
         let d_uv_d_pc = self.camera.jacobian_point(p_cam);
-        // ∂p_cam/∂pose and ∂p_cam/∂point come from SE(3)'s own `act`.
-        let (d_pc_d_pose, d_pc_d_point) = act_jacobians(pose, point);
-        let a = (d_uv_d_pc.clone() * d_pc_d_pose) * inv_sigma;
-        let b = (d_uv_d_pc * d_pc_d_point) * inv_sigma;
-        (r, a, b)
+        let d_uv_d_pc = SMatrix::<f64, 2, 3>::from_fn(|r, c| d_uv_d_pc[(r, c)]);
+        let acted = act_point(pose, point);
+        let a = (d_uv_d_pc * acted.d_state) * inv_sigma;
+        let b = (d_uv_d_pc * acted.d_point) * inv_sigma;
+        (a, b)
     }
 
     /// Write the smooth cheirality penalty for every observation, with the
     /// gradient flowing into each pose through `∂z_i/∂pose_i`.
     fn write_cheirality_penalty(
         &self,
-        poses: &[SE3],
+        poses: &[G],
         point: &Vector3<f64>,
         depth_deficit: f64,
         residual: &mut [f64],
@@ -284,18 +274,16 @@ impl<CAM: CameraModel> SmartProjectionFactor<CAM> {
             residual[2 * i + 1] = penalty;
         }
         let Some(mut jac) = jacobian else { return };
+        jac.rb_mut().fill(0.0);
         let d_pen_d_z = -CHEIRALITY_DEPTH_SCALE;
         for (i, pose) in poses.iter().enumerate() {
             // The penalty depends on the camera-frame depth z = (T·p)_2, so its
             // gradient is row 2 of ∂(T·p)/∂pose.
-            let (d_pc_d_pose, _) = act_jacobians(pose, point);
-            for c in 0..3 {
-                let d_t = d_pen_d_z * d_pc_d_pose[(2, c)];
-                let d_r = d_pen_d_z * d_pc_d_pose[(2, 3 + c)];
-                *jac.rb_mut().get_mut(2 * i, 6 * i + c) = d_t;
-                *jac.rb_mut().get_mut(2 * i + 1, 6 * i + c) = d_t;
-                *jac.rb_mut().get_mut(2 * i, 6 * i + 3 + c) = d_r;
-                *jac.rb_mut().get_mut(2 * i + 1, 6 * i + 3 + c) = d_r;
+            let acted = act_point(pose, point);
+            for c in 0..G::DOF {
+                let d_col = d_pen_d_z * acted.d_state[(2, c)];
+                *jac.rb_mut().get_mut(2 * i, G::DOF * i + c) = d_col;
+                *jac.rb_mut().get_mut(2 * i + 1, G::DOF * i + c) = d_col;
             }
         }
     }
@@ -313,18 +301,12 @@ impl<CAM: CameraModel> SmartProjectionFactor<CAM> {
             residual[2 * i + 1] = CHEIRALITY_BASE_PENALTY;
         }
         if let Some(mut jac) = jacobian {
-            let rows = 2 * self.observations.len();
-            let cols = 6 * self.observations.len();
-            for r in 0..rows {
-                for c in 0..cols {
-                    *jac.rb_mut().get_mut(r, c) = 0.0;
-                }
-            }
+            jac.rb_mut().fill(0.0);
         }
     }
 }
 
-impl<CAM: CameraModel> Clone for SmartProjectionFactor<CAM> {
+impl<CAM: CameraModel, G: ActsOnPoints3> Clone for SmartProjectionFactor<CAM, G> {
     fn clone(&self) -> Self {
         Self {
             observations: self.observations.clone(),
@@ -332,28 +314,27 @@ impl<CAM: CameraModel> Clone for SmartProjectionFactor<CAM> {
             sigmas: self.sigmas.clone(),
             verbose: self.verbose,
             status: AtomicU8::new(self.status.load(Ordering::Relaxed)),
+            _group: PhantomData,
         }
     }
 }
 
-impl<CAM: CameraModel> Factor for SmartProjectionFactor<CAM> {
+impl<CAM: CameraModel, G: ActsOnPoints3> Factor for SmartProjectionFactor<CAM, G> {
     fn linearize(
         &self,
         params: &[&[f64]],
         residual: &mut [f64],
         jacobian: Option<faer::mat::MatMut<'_, f64>>,
     ) {
+        const { assert!(G::DOF <= MAX_ACT_DOF) };
         let n = self.observations.len();
         debug_assert_eq!(
             params.len(),
             n,
             "SmartProjectionFactor expects one pose per observation"
         );
-        for (i, p) in params.iter().enumerate() {
-            debug_assert_eq!(p.len(), 7, "params[{i}] must be SE3 (7D)");
-        }
 
-        let poses: Vec<SE3> = params.iter().map(|p| SE3::from_param_slice(p)).collect();
+        let poses: Vec<G> = params.iter().map(|p| G::from_param_slice(p)).collect();
 
         let Some(point) = self.triangulate(&poses) else {
             if self.verbose {
@@ -371,29 +352,33 @@ impl<CAM: CameraModel> Factor for SmartProjectionFactor<CAM> {
             .iter()
             .map(|pose| pose.act(&point, None, None).z)
             .fold(f64::INFINITY, f64::min);
-        if min_z <= apex_camera_models::MIN_DEPTH {
+        if min_z <= apex_sensor_models::camera::MIN_DEPTH {
             if self.verbose {
                 warn!("SmartProjectionFactor: cheirality violation (min z = {min_z})");
             }
             self.set_status(TriangulationStatus::CheiralityViolation);
-            let depth_deficit = (apex_camera_models::MIN_DEPTH - min_z).max(0.0);
+            let depth_deficit = (apex_sensor_models::camera::MIN_DEPTH - min_z).max(0.0);
             self.write_cheirality_penalty(&poses, &point, depth_deficit, residual, jacobian);
             return;
         }
 
         // Whitened per-view residuals and Jacobian blocks.
+        let need_jac = jacobian.is_some();
         let mut r_w: Vec<SVector<f64, 2>> = Vec::with_capacity(n);
-        let mut a_list: Vec<SMatrix<f64, 2, 6>> = Vec::with_capacity(n);
-        let mut b_list: Vec<SMatrix<f64, 2, 3>> = Vec::with_capacity(n);
+        let mut a_list: Vec<SMatrix<f64, 2, MAX_ACT_DOF>> =
+            Vec::with_capacity(if need_jac { n } else { 0 });
+        let mut b_list: Vec<SMatrix<f64, 2, 3>> = Vec::with_capacity(if need_jac { n } else { 0 });
         for (i, pose) in poses.iter().enumerate() {
             let p_cam = pose.act(&point, None, None);
             match self.camera.project(&p_cam) {
                 Ok(uv) => {
                     let inv_sigma = 1.0 / self.sigmas[i];
                     r_w.push((uv - self.observations[i]) * inv_sigma);
-                    let (_, a, b) = self.view_blocks(i, pose, &point, &p_cam);
-                    a_list.push(a);
-                    b_list.push(b);
+                    if need_jac {
+                        let (a, b) = self.view_jacobians(i, pose, &point, &p_cam);
+                        a_list.push(a);
+                        b_list.push(b);
+                    }
                 }
                 Err(ProjectionError::PointBehindCamera { z, min_z }) => {
                     if self.verbose {
@@ -429,6 +414,8 @@ impl<CAM: CameraModel> Factor for SmartProjectionFactor<CAM> {
             residual[2 * i + 1] = r_w[i][1];
         }
 
+        let Some(mut jac) = jacobian else { return };
+
         // Implicit Schur: M_j = Hll⁻¹ B_jᵀ A_j, J(i,j) = δ_ij A_i − B_i M_j.
         let mut hll = SMatrix::<f64, 3, 3>::zeros();
         for b in &b_list {
@@ -439,24 +426,20 @@ impl<CAM: CameraModel> Factor for SmartProjectionFactor<CAM> {
                 warn!("SmartProjectionFactor: singular point Hessian — treating as degenerate");
             }
             self.set_status(TriangulationStatus::RankDeficient);
-            self.write_constant_penalty(residual, jacobian);
+            self.write_constant_penalty(residual, Some(jac));
             return;
         };
-        let Some(mut jac) = jacobian else { return };
-        let m_blocks: Vec<SMatrix<f64, 3, 6>> = (0..n)
+        let m_blocks: Vec<SMatrix<f64, 3, MAX_ACT_DOF>> = (0..n)
             .map(|j| hll_inv * (b_list[j].transpose() * a_list[j]))
             .collect();
 
         for (j, m_j) in m_blocks.iter().enumerate() {
             for (i, b_i) in b_list.iter().enumerate() {
-                let block = if i == j {
-                    a_list[i] - b_i * m_j
-                } else {
-                    -b_i * m_j
-                };
                 for r in 0..2 {
-                    for c in 0..6 {
-                        *jac.rb_mut().get_mut(2 * i + r, 6 * j + c) = block[(r, c)];
+                    for c in 0..G::DOF {
+                        let base = if i == j { a_list[i][(r, c)] } else { 0.0 };
+                        let schur: f64 = (0..3).map(|k| b_i[(r, k)] * m_j[(k, c)]).sum();
+                        *jac.rb_mut().get_mut(2 * i + r, G::DOF * j + c) = base - schur;
                     }
                 }
             }
@@ -468,16 +451,15 @@ impl<CAM: CameraModel> Factor for SmartProjectionFactor<CAM> {
     }
 
     fn jacobian_shape(&self) -> (usize, usize) {
-        (2 * self.observations.len(), 6 * self.observations.len())
+        (
+            2 * self.observations.len(),
+            G::DOF * self.observations.len(),
+        )
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
-        crate::factors::common::validate::expect_uniform_blocks(
-            variables,
-            self.observations.len(),
-            SE3::REP_SIZE,
-            "SmartProjectionFactor",
-        )
+        let expected = vec![G::NAME; self.observations.len()];
+        expect_manifolds(variables, &expected, "SmartProjectionFactor")
     }
 
     /// This factor whitens with per-observation sigmas and its internal Schur elimination,
@@ -490,9 +472,10 @@ impl<CAM: CameraModel> Factor for SmartProjectionFactor<CAM> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use apex_camera_models::PinholeCamera;
-    use apex_manifolds::Tangent;
     use apex_manifolds::se3::SE3Tangent;
+    use apex_manifolds::{LieGroup, Tangent};
+    use apex_sensor_models::camera::PinholeCamera;
+    use nalgebra::Matrix3;
 
     type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -629,7 +612,7 @@ mod tests {
         let point = Vector3::new(0.2, -0.1, 4.0);
         let pose = SE3::identity();
         let obs = cam.project(&pose.act(&point, None, None))?;
-        let factor = SmartProjectionFactor::new(vec![obs, obs], cam)?;
+        let factor = SmartProjectionFactor::<_, SE3>::new(vec![obs, obs], cam)?;
         let pose_vec: Vec<f64> = pose.as_param_slice().to_vec();
         let mut residual = vec![0.0; factor.residual_dim()];
         factor.linearize(&[&pose_vec, &pose_vec], &mut residual, None);
@@ -653,7 +636,7 @@ mod tests {
         ));
         let obs_a = cam.project(&pose_a.act(&point, None, None))?;
         let obs_b = Vector2::new(320.0, 240.0); // principal-point ray
-        let factor = SmartProjectionFactor::new(vec![obs_a, obs_b], cam)?;
+        let factor = SmartProjectionFactor::<_, SE3>::new(vec![obs_a, obs_b], cam)?;
         let a_vec: Vec<f64> = pose_a.as_param_slice().to_vec();
         let b_vec: Vec<f64> = pose_b.as_param_slice().to_vec();
         let mut residual = vec![0.0; factor.residual_dim()];
@@ -740,12 +723,74 @@ mod tests {
 
     #[test]
     fn rejects_empty_observations() {
-        assert!(SmartProjectionFactor::new(Vec::new(), camera()).is_err());
+        assert!(SmartProjectionFactor::<PinholeCamera>::new(Vec::new(), camera()).is_err());
         assert!(
-            SmartProjectionFactor::new(vec![Vector2::zeros()], camera())
+            SmartProjectionFactor::<PinholeCamera>::new(vec![Vector2::zeros()], camera())
                 .unwrap_or_else(|e| panic!("{e}"))
                 .with_sigmas(vec![1.0, 1.0])
                 .is_err()
         );
+    }
+
+    #[test]
+    fn matches_fd_for_se23_views() -> TestResult<()> {
+        use crate::factors::common::conformance::{Block, finite_diff_jacobian_parity};
+        use apex_manifolds::se23::SE23;
+        use nalgebra::UnitQuaternion;
+
+        let cam = camera();
+        let point = Vector3::new(0.2, -0.1, 4.0);
+        let poses = [
+            SE23::new(
+                Vector3::new(0.0, 0.0, 0.0),
+                Vector3::new(0.2, 0.1, -0.1),
+                UnitQuaternion::identity(),
+            ),
+            SE23::new(
+                Vector3::new(0.5, 0.0, 0.0),
+                Vector3::new(-0.1, 0.3, 0.0),
+                UnitQuaternion::from_euler_angles(0.0, 0.02, 0.0),
+            ),
+            SE23::new(
+                Vector3::new(-0.4, 0.1, 0.0),
+                Vector3::new(0.1, -0.2, 0.2),
+                UnitQuaternion::from_euler_angles(0.0, -0.01, 0.01),
+            ),
+        ];
+        let obs: Vec<Vector2<f64>> = poses
+            .iter()
+            .map(|p| cam.project(&p.act(&point, None, None)))
+            .collect::<Result<_, _>>()?;
+        let factor = SmartProjectionFactor::<PinholeCamera, SE23>::new(obs, cam)?;
+        let blocks: Vec<Block> = poses.iter().map(Block::lie).collect();
+        finite_diff_jacobian_parity(&factor, &blocks, 1e-3)?;
+        Ok(())
+    }
+
+    #[test]
+    fn matches_fd_for_sim3_views() -> TestResult<()> {
+        use crate::factors::common::conformance::{Block, finite_diff_jacobian_parity};
+        use apex_manifolds::sim3::{Sim3, Sim3Tangent};
+
+        let cam = camera();
+        let point = Vector3::new(0.2, -0.1, 4.0);
+        let poses: Vec<Sim3> = [
+            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            [0.5, 0.0, 0.0, 0.0, 0.02, 0.0, 0.05],
+            [-0.4, 0.1, 0.0, 0.0, -0.01, 0.01, -0.03],
+        ]
+        .iter()
+        .map(|t| Sim3Tangent::from_slice(t).exp(None))
+        .collect();
+        // Nudge one observation so the Jacobian is checked away from a zero residual.
+        let mut obs: Vec<Vector2<f64>> = poses
+            .iter()
+            .map(|p| cam.project(&p.act(&point, None, None)))
+            .collect::<Result<_, _>>()?;
+        obs[1].x += 0.01;
+        let factor = SmartProjectionFactor::<PinholeCamera, Sim3>::new(obs, cam)?;
+        let blocks: Vec<Block> = poses.iter().map(Block::lie).collect();
+        finite_diff_jacobian_parity(&factor, &blocks, 1e-2)?;
+        Ok(())
     }
 }

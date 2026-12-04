@@ -49,6 +49,7 @@ contract; every chapter uses it.
   |---|---:|---:|---|
   | `SE3` | 7 | 6 | `[tx, ty, tz, qw, qx, qy, qz]` |
   | `SE2` | 3 | 3 | `[tx, ty, θ]` |
+  | `SO2` | 1 | 1 | `[θ]` |
   | `SE23` | 10 | 9 | `[tx, ty, tz, qw, qx, qy, qz, vx, vy, vz]` |
   | `SGal3` | 11 | 10 | the `SE23` layout plus `time` |
   | `SO3` | 4 | 3 | `[qw, qx, qy, qz]` |
@@ -71,7 +72,7 @@ contract; every chapter uses it.
 | Convention | Who applies it | Registration |
 |---|---|---|
 | The factor returns the raw residual | most factors | give a `NoiseModel` |
-| The factor whitens internally | GICP, smart factors, preintegration | **must** be `NoiseModel::null()` |
+| The factor whitens internally | GICP, smart factors, preintegration, `MarginalPriorFactor`, inverse-range factors | **must** be `NoiseModel::null()` |
 
 </div>
 
@@ -105,16 +106,19 @@ model whitens twice and silently over-weights the block.
 - Angles are radians; distances metres; timestamps `f64` seconds.
 - Bearings are unit vectors in the camera frame; the crate does not
   re-normalize them (the caller does).
-- Camera poses are world-to-camera: $\mathbf{p}_C = R\mathbf{p}_W + \mathbf{t}$.
+- Camera poses are world-to-camera ($\mathbf{p}_C = R\mathbf{p}_W + \mathbf{t}$)
+  for `ProjectionFactor` and `SmartProjectionFactor`; `BearingReprojectionFactor`
+  takes the camera-in-world pose $T_{wc}$ ($\mathbf{q} = R_{wc}^\top(\mathbf{p}_W - \mathbf{t}_{wc})$).
 - Plane parameters are $(\mathbf{n}, d)$ with $\mathbf{n}$ a unit normal and
   $\mathbf{n}^\top\mathbf{x} + d = 0$; a fit may also carry the centroid
   $\mathbf{q}$ with $d = -\mathbf{n}^\top\mathbf{q}$.
 
 ## 6. Error and outcome policy
 
-- `unwrap`, `expect`, `panic!`, `todo!`, `unimplemented!` and
-  `#[allow(...)]` are denied crate-wide, tests included. Findings are fixed,
-  never silenced.
+- `clippy::unwrap_used`, `clippy::expect_used`, `clippy::print_stdout`,
+  `clippy::print_stderr`, and `clippy::dbg_macro` are denied across the
+  workspace (with `allow-panic-in-tests = false` in `clippy.toml`). Findings
+  are fixed, never silenced.
 - `unsafe` is forbidden.
 - Structural impossibilities are typed errors (`CoreError`, `LinAlgError`,
   `MarginalizationError`, `OptimizerError`).

@@ -5,11 +5,15 @@
 //! every front end (odometry, loop closure, marginalization anchoring).
 
 pub mod between;
+pub mod hand_eye;
 pub mod partial_prior;
 pub mod prior;
 pub mod relative_4dof;
+pub mod rotation_closure;
 
 pub use between::BetweenFactor;
+pub use hand_eye::HandEyeClosureFactor;
 pub use partial_prior::{PoseRotationPrior, PoseTranslationPrior};
 pub use prior::{EuclideanPriorFactor, PriorFactor};
 pub use relative_4dof::Relative4DofFactor;
+pub use rotation_closure::RotationClosureFactor;

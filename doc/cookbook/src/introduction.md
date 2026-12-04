@@ -13,7 +13,7 @@ derivation, to the code that ships.
 | **II — Optimizers and Linear Solvers** | Gauss–Newton, Levenberg–Marquardt, Dog Leg, damping, the dense and sparse linear solvers, the Schur complement, and how to choose between them |
 | **III — The Factors** | every factor family in the crate: pose and priors, visual geometry, photometric, IMU, LiDAR, ranging, motion models, navigation, and the four decorators that reshape a factor's blocks |
 | **IV — Marginalization** | turning a set of variables into a Gaussian prior, and the FEJ consistency rule that keeps a sliding window honest |
-| **V — Tools and Appendices** | Rerun observers, benchmarks, the 1.4 → 1.5 → 1.6 migration, and the crate's neighbours |
+| **V — Tools and Appendices** | Rerun observers, benchmarks, the 1.4 → 1.5 → 1.6 → 1.7 migration, and the crate's neighbours |
 
 ## Why this crate deserves a book
 
@@ -36,27 +36,28 @@ breaks when it is violated, and which line of code enforces it.
 
 | Area | Lines | What lives there |
 |---|---|---|
-| `core/` | 8 283 | `Problem`, `Variable`, `ResidualBlock`, `NoiseModel`, the loss family, the `Corrector`, marginalization |
-| `factors/` | 25 717 | nine factor families, the four decorators, shared utilities |
-| `linalg/` | 12 230 | dense and sparse linear solvers, the Schur complement, covariance, damping |
-| `linearizer/` | 2 026 | residual/Jacobian assembly, sparse and dense, the evaluation policy |
-| `optimizer/` | 8 310 | Gauss–Newton, Levenberg–Marquardt, Dog Leg, the `Optimizer` trait |
-| `observers/` | 3 125 | Rerun visualisation of the solve |
-| crates | — | `apex-manifolds`, `apex-camera-models`, `apex-io` |
+| `core/` | 9 399 | `Problem`, `Variable`, `ResidualBlock`, `NoiseModel`, losses, `Corrector`, marginalization, `jacobian_check` diagnostics |
+| `factors/` | 30 964 | nine factor families, the four decorators, shared utilities |
+| `linalg/` | 12 988 | dense and sparse linear solvers, the Schur complement, covariance, damping |
+| `linearizer/` | 2 222 | residual/Jacobian assembly, sparse and dense, the evaluation policy |
+| `optimizer/` | 8 155 | Gauss–Newton, Levenberg–Marquardt, Dog Leg, the `Optimizer` trait |
+| `observers/` | 3 020 | Rerun visualisation of the solve |
+| crates | — | `apex-manifolds`, `apex-sensor-models`, `apex-io` |
 
 </div>
 
 The crate's own quality bars are strict and worth stating, because they shape
 the code you read: no `unwrap` or `expect` (denied crate-wide, tests
-included), no `unsafe`, typed errors throughout, and a test suite of roughly
-850 tests over 61 000 lines.
+included), no `unsafe`, typed errors throughout, and a test suite of 1 067
+tests over 67 791 lines in 128 `.rs` files.
 
 ## The neighbours
 
-Three sub-crates carry their own cookbooks and should be read alongside this
-one: `apex-manifolds` (the groups and their Jacobians),
-`apex-camera-models` (projection and unprojection), and `apex-io` (the
-recording formats). This book assumes their vocabulary — right perturbations,
+Three companion crates carry their own cookbooks and should be read alongside this
+one: `apex-manifolds` (the groups and their Jacobians, in this repository),
+`apex-sensor-models` (projection and unprojection, separate repository), and `apex-io` (the
+recording formats, separate repository). Continuous-time B-splines live in `apex-cv`.
+This book assumes their vocabulary — right perturbations,
 $SE_2(3)$ tangents, unit bearings — and derives only what the solver itself
 needs.
 

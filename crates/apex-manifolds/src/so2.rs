@@ -23,7 +23,7 @@ use std::{
 ///
 /// Stored as a single angle θ (radians). UnitComplex is derived on demand for
 /// math operations, keeping storage minimal and contiguous.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SO2 {
     /// Rotation angle in radians
     theta: f64,
@@ -134,15 +134,25 @@ impl LieGroup for SO2 {
         }
     }
 
-    /// Rotation action on a 3-vector (operates on the xy-plane).
+    /// Rotation action on a 3-vector (operates on the xy-plane; z is unchanged).
+    ///
+    /// Note: `jacobian_self` (`Matrix1<f64>`) is left untouched because `∂(g ⊙ v)/∂θ`
+    /// is `3×1` and cannot fit into `Self::JacobianMatrix = Matrix1<f64>`.
     fn act(
         &self,
         vector: &Vector3<f64>,
         _jacobian_self: Option<&mut Self::JacobianMatrix>,
-        _jacobian_vector: Option<&mut Matrix3<f64>>,
+        jacobian_vector: Option<&mut Matrix3<f64>>,
     ) -> Vector3<f64> {
+        let rot = self.unit_complex();
         let point2d = Vector2::new(vector.x, vector.y);
-        let rotated = self.unit_complex() * point2d;
+        let rotated = rot * point2d;
+        if let Some(jac_vec) = jacobian_vector {
+            let mut m = Matrix3::identity();
+            m.fixed_view_mut::<2, 2>(0, 0)
+                .copy_from(&rot.to_rotation_matrix().into_inner());
+            *jac_vec = m;
+        }
         Vector3::new(rotated.x, rotated.y, vector.z)
     }
 
@@ -203,7 +213,7 @@ impl LieGroup for SO2 {
 /// SO(2) tangent space element representing elements in the Lie algebra so(2).
 ///
 /// Internally represented as a single scalar (angle in radians).
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SO2Tangent {
     /// Internal data: angle (radians)
     data: f64,
@@ -239,8 +249,7 @@ impl Tangent<SO2> for SO2Tangent {
     /// SO2 exponential map.
     ///
     /// # Arguments
-    /// * `tangent` - Tangent vector (angle)
-    /// * `jacobian` - Optional Jacobian matrix of the SE(3) element wrt this.
+    /// * `jacobian` - Optional Jacobian matrix of the SO(2) element wrt this.
     fn exp(&self, jacobian: Option<&mut <SO2 as LieGroup>::JacobianMatrix>) -> SO2 {
         let angle = self.angle();
         let complex = UnitComplex::new(angle);
@@ -769,5 +778,26 @@ mod tests {
         let t = SO2Tangent::random();
         let recovered = SO2Tangent::from_slice(t.as_slice());
         assert!(t.is_approx(&recovered, 1e-14));
+    }
+
+    #[test]
+    fn so2_act_and_vector_jacobian_match_fd() {
+        let r = SO2::from_angle(0.7);
+        let v = Vector3::new(1.5, -0.8, 2.3);
+        let mut jac_v = Matrix3::zeros();
+        let res = r.act(&v, None, Some(&mut jac_v));
+        let expected = Vector3::new(
+            0.7_f64.cos() * v.x - 0.7_f64.sin() * v.y,
+            0.7_f64.sin() * v.x + 0.7_f64.cos() * v.y,
+            v.z,
+        );
+        assert!((res - expected).norm() < 1e-12);
+        let eps = 1e-6;
+        for col in 0..3 {
+            let mut e = Vector3::zeros();
+            e[col] = eps;
+            let fd = (r.act(&(v + e), None, None) - r.act(&(v - e), None, None)) / (2.0 * eps);
+            assert!((fd - jac_v.column(col)).norm() < 1e-8);
+        }
     }
 }

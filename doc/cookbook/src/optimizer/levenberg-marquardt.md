@@ -50,11 +50,11 @@ quadratic model is
 
 $$
 L(0) - L(\delta) = -\mathbf{g}^\top\delta - \tfrac12\delta^\top H\delta
-= \tfrac12\delta^\top(H + \lambda D)\delta
-= \tfrac12\delta^\top(-\mathbf{g})
+= \tfrac12\delta^\top H\delta + \lambda\delta^\top D\delta
+= \tfrac12\delta^\top(\lambda D\delta - \mathbf{g})
 $$
 
-using $(H+\lambda D)\delta = -\mathbf{g}$. The *actual* decrease is
+substituting $-\mathbf{g} = (H + \lambda D)\delta$. The *actual* decrease is
 $F(\mathbf{x}_k) - F(\mathbf{x}_k + \delta)$. Their ratio is the gain ratio
 $\rho$: it is one when the model is exact, zero when the model predicted no
 descent, and negative when the step made things worse. That is why the
@@ -105,11 +105,16 @@ step quality continuously.
 
 | Field | Default | Meaning |
 |---|---|---|
-| `damping` | — | the initial $\lambda$ |
-| `damping_min`, `damping_max` | — | bounds on $\lambda$ |
-| `damping_increase_factor` | 10.0 | Marquardt's rejection multiplier |
-| `damping_decrease_factor` | 0.3 | Marquardt's acceptance multiplier |
-| `damping_nu` | 2.0 | Nielsen's escalation factor |
+| `damping` | `1e-4` | initial $\lambda$ |
+| `damping_min`, `damping_max` | `1e-12`, `1e12` | bounds on $\lambda$ |
+| `damping_increase_factor` | `10.0` | Marquardt's rejection multiplier |
+| `damping_decrease_factor` | `0.3` | Marquardt's acceptance multiplier |
+| `damping_nu` | `2.0` | Nielsen's escalation factor |
+| `damping_update` | `DampingUpdate::Nielsen` | damping update policy (`Nielsen` or `Marquardt`) |
+| `max_consecutive_rejected_steps` | `5` | consecutive rejections before `StalledNoProgress` |
+| `min_diagonal`, `max_diagonal` | `1e-6`, `1e32` | clamp bounds on the Marquardt diagonal $D$ |
+| `min_relative_decrease` | `1e-3` | minimum $\rho$ to accept a trial step |
+| `min_step_quality`, `good_step_quality` | `0.0`, `0.75` | Marquardt's step-quality band thresholds |
 
 plus the shared skeleton: `linear_solver_type`, `max_iterations`, the three
 tolerances, `timeout`, `min_cost_threshold`.

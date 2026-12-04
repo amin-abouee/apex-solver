@@ -32,19 +32,22 @@ use apex_solver::factors::imu::{
 };
 use apex_solver::factors::lidar::{
     DistanceField, IcpFactor, LidarEdgeFactor, LidarMapPlaneFactor, LidarMapPlanesFactor,
-    LidarPlaneBundleFactor, LidarPlaneMomentFactor, LidarSubmapFieldFactor, Plane, PlaneMatch,
-    PointMoments, PrecomputedPlane, SubmapAlignmentFactor, lidar_plane_factor_isotropic,
+    LidarPlaneBundleFactor, LidarPlaneMomentFactor, LidarSubmapFieldFactor, Moments, Plane,
+    PlaneMatch, PrecomputedPlane, SubmapAlignmentFactor, lidar_plane_factor_isotropic,
 };
 use apex_solver::factors::navigation::{GpsAsyncFactor, GpsFactor};
 use apex_solver::factors::ranging::bearing::BearingFactor;
 use apex_solver::factors::ranging::range::PosePoseRangeFactor;
+use apex_solver::factors::visual::{BearingReprojectionFactor, SampsonEssentialFactor};
 use apex_solver::factors::visual::{
     DepthFactor, EssentialMatrixConstraint, EssentialMatrixFactor, HomogeneousPointFactor,
     OneSidedDepthFactor,
 };
 use apex_solver::factors::visual::{IntensityImage, PhotometricPatchFactor};
 use apex_solver::factors::visual::{InverseDepthBearingFactor, InverseDepthPlaneFactor};
-use apex_solver::factors::visual::{InverseRangeProjectionFactor, StereoInverseRangeFactor};
+use apex_solver::factors::visual::{
+    InverseRangeBarrierFactor, InverseRangeProjectionFactor, StereoInverseRangeFactor,
+};
 use apex_solver::factors::visual::{PhotometricTwoViewFactor, PlanePoint, ReferenceView};
 use nalgebra::{DVector, UnitQuaternion, Vector2, Vector3, Vector4};
 
@@ -147,11 +150,99 @@ fn gravity_frame_imu_factor_recovers_a_tilted_world() -> Result<(), Box<dyn std:
     Ok(())
 }
 
+/// The same tilted world through `se23::CalibratedCombinedImuFactor`: with the
+/// states, biases and the 26-DoF calibration held at the truth, the free world
+/// gravity block (`+up` specific force, nominally `(0, 0, g)`) comes back.
+#[test]
+fn calibrated_combined_imu_factor_recovers_world_gravity() -> Result<(), Box<dyn std::error::Error>>
+{
+    use apex_solver::factors::imu::{IMU_CALIBRATION_DIM, ImuMeasurement, ImuSensorReadings};
+    let tilt = UnitQuaternion::from_euler_angles(0.015, -0.01, 0.0);
+    let gravity_up = tilt * Vector3::new(0.0, 0.0, imu_params().g);
+    let accel = Vector3::new(0.3, -0.2, 0.05);
+    let rate = Vector3::new(0.0, 0.0, 0.4);
+    let attitude = |t: f64| UnitQuaternion::from_scaled_axis(rate * t);
+    let state_at = |t: f64| SE23::new(accel * (0.5 * t * t), accel * t, attitude(t));
+    let key_times: Vec<f64> = (0..=6).map(|k| k as f64 * 0.5).collect();
+
+    let mut problem = Problem::new(JacobianMode::Sparse);
+    let calib = problem.add_variable(ManifoldType::RN, DVector::zeros(IMU_CALIBRATION_DIM));
+    for i in 0..IMU_CALIBRATION_DIM {
+        problem.fix_variable(calib, i)?;
+    }
+    let gravity = problem.add_variable(
+        ManifoldType::RN,
+        DVector::from_column_slice(&[0.0, 0.0, imu_params().g]),
+    );
+    let keys: Vec<_> = key_times
+        .iter()
+        .map(|t| {
+            let state = problem.add_variable(
+                ManifoldType::SE23,
+                DVector::from_column_slice(state_at(*t).as_param_slice()),
+            );
+            let bias = problem.add_variable(ManifoldType::RN, DVector::zeros(6));
+            for i in 0..9 {
+                problem.fix_variable(state, i)?;
+            }
+            for i in 0..6 {
+                problem.fix_variable(bias, i)?;
+            }
+            Ok((state, bias))
+        })
+        .collect::<Result<Vec<_>, apex_solver::core::CoreError>>()?;
+    for k in 0..keys.len() - 1 {
+        let (t0, t1) = (key_times[k], key_times[k + 1]);
+        let samples: Vec<ImuMeasurement> = (0..=500)
+            .map(|i| {
+                let t = t0 + (t1 - t0) * f64::from(i) / 500.0;
+                ImuMeasurement::new(
+                    t,
+                    ImuSensorReadings {
+                        gyroscopes: rate,
+                        accelerometers: attitude(t).inverse() * (accel + gravity_up),
+                    },
+                )
+            })
+            .collect();
+        let preint =
+            ImuPreintegration::new(samples.into(), imu_params(), t0, t1, &SpeedAndBias::zeros());
+        problem.add_residual_block(
+            &[
+                keys[k].0,
+                keys[k].1,
+                keys[k + 1].0,
+                keys[k + 1].1,
+                calib,
+                gravity,
+            ],
+            Box::new(se23::CalibratedCombinedImuFactor::new(preint)),
+            None,
+        )?;
+    }
+    let mut solver = lm_solver(100);
+    let result = solver
+        .optimize(&mut problem)
+        .unwrap_or_else(|e| panic!("gravity estimation failed: {e}"));
+    let estimated = Vector3::from_column_slice(result.parameters[gravity].as_param_slice());
+    let direction_error = estimated.angle(&gravity_up);
+    let magnitude_error = (estimated.norm() - gravity_up.norm()).abs();
+    assert!(
+        direction_error < 2e-5,
+        "gravity direction error {direction_error:.2e} rad"
+    );
+    assert!(
+        magnitude_error < 1e-4,
+        "gravity magnitude error {magnitude_error:.2e} m/s²"
+    );
+    Ok(())
+}
+
 /// Two views of a textured wall through one camera extrinsic: from a nudged
 /// start, the current body pose comes back, the extrinsic held.
 #[test]
 fn photometric_two_view_factor_recovers_a_pose() -> Result<(), Box<dyn std::error::Error>> {
-    use apex_solver::apex_camera_models::{CameraModel, PinholeCamera};
+    use apex_solver::apex_sensor_models::camera::{CameraModel, PinholeCamera};
     use std::sync::Arc;
     let camera = PinholeCamera::from([400.0, 400.0, 320.0, 240.0]);
     let t_sc = SE3::new(
@@ -566,9 +657,7 @@ fn gps_factor_recovers_poses_and_the_frame_transform() -> Result<(), Box<dyn std
     for (k, key) in pose_keys.iter().enumerate() {
         problem.add_residual_block_with_noise(
             &[*key],
-            Box::new(apex_solver::factors::pose::PoseRotationPrior::new(
-                poses[k].clone(),
-            )),
+            Box::new(apex_solver::factors::pose::PoseRotationPrior::<SE3>::from_pose(&poses[k])),
             None,
             NoiseModel::from_sigmas(&[1e-3; 3]).unwrap_or_else(|e| panic!("{e}")),
         )?;
@@ -580,9 +669,7 @@ fn gps_factor_recovers_poses_and_the_frame_transform() -> Result<(), Box<dyn std
     // one pose leaves the frame translation as the only free frame DOF.
     problem.add_residual_block_with_noise(
         &[frame_key],
-        Box::new(apex_solver::factors::pose::PoseRotationPrior::new(
-            t_gw.clone(),
-        )),
+        Box::new(apex_solver::factors::pose::PoseRotationPrior::<SE3>::from_pose(&t_gw)),
         None,
         NoiseModel::from_sigmas(&[1e-4; 3]).unwrap_or_else(|e| panic!("{e}")),
     )?;
@@ -693,16 +780,16 @@ fn gps_async_factor_uses_a_fix_between_keyframes() -> Result<(), Box<dyn std::er
     anchor_rn(&mut problem, sb_key, sb_ref.as_slice())?;
     problem.add_residual_block_with_noise(
         &[pose_key],
-        Box::new(apex_solver::factors::pose::PoseRotationPrior::new(
-            truth[0].0.clone(),
-        )),
+        Box::new(apex_solver::factors::pose::PoseRotationPrior::<SE3>::from_pose(&truth[0].0)),
         None,
         NoiseModel::from_sigmas(&[1e-5; 3]).unwrap_or_else(|e| panic!("{e}")),
     )?;
 
     problem.add_residual_block(
         &[pose_key, sb_key, frame_key],
-        Box::new(GpsAsyncFactor::new_isotropic(measured, lever, 0.02, preint)),
+        Box::new(GpsAsyncFactor::<SE3, SE3>::new_isotropic(
+            measured, lever, 0.02, preint,
+        )),
         None,
     )?;
 
@@ -1151,7 +1238,7 @@ fn essential_matrix_factors_recover_rotation_and_direction()
 
     problem.add_residual_block_with_noise(
         &[key],
-        Box::new(EssentialMatrixFactor::new(p1, p2).unwrap_or_else(|e| panic!("{e}"))),
+        Box::new(EssentialMatrixFactor::<SE3>::new(p1, p2).unwrap_or_else(|e| panic!("{e}"))),
         None,
         NoiseModel::from_sigmas(&[1e-3; 12]).unwrap_or_else(|e| panic!("{e}")),
     )?;
@@ -1159,7 +1246,7 @@ fn essential_matrix_factors_recover_rotation_and_direction()
     problem.add_residual_block_with_noise(
         &[key],
         Box::new(
-            EssentialMatrixConstraint::new(t_21.rotation_so3(), trans / trans.norm())
+            EssentialMatrixConstraint::<SE3>::new(t_21.rotation_so3(), trans / trans.norm())
                 .unwrap_or_else(|e| panic!("{e}")),
         ),
         None,
@@ -1234,7 +1321,7 @@ fn depth_factors_place_a_homogeneous_landmark() -> Result<(), Box<dyn std::error
     // fight the reading above; it only guards against the landmark coming closer.
     problem.add_residual_block(
         &[pose_key, lm_key, extrinsics_key],
-        Box::new(OneSidedDepthFactor::new_from_stdev(depth_true, 0.05)),
+        Box::new(OneSidedDepthFactor::<SE3>::new_from_stdev(depth_true, 0.05)),
         None,
     )?;
     // Lateral position comes from the dehomogenized-point prior.
@@ -1289,9 +1376,7 @@ fn icp_and_lidar_plane_factors_align_two_scans() -> Result<(), Box<dyn std::erro
     // Rotation is not observable from three planes plus one point each.
     problem.add_residual_block_with_noise(
         &[key_b],
-        Box::new(apex_solver::factors::pose::PoseRotationPrior::new(
-            t_wb.clone(),
-        )),
+        Box::new(apex_solver::factors::pose::PoseRotationPrior::<SE3>::from_pose(&t_wb)),
         None,
         NoiseModel::from_sigmas(&[1e-5; 3]).unwrap_or_else(|e| panic!("{e}")),
     )?;
@@ -1309,7 +1394,7 @@ fn icp_and_lidar_plane_factors_align_two_scans() -> Result<(), Box<dyn std::erro
             problem.add_residual_block(
                 &[key_a, key_b],
                 Box::new(IcpFactor::<SE3, _>::new(
-                    PrecomputedPlane::new(*point_on_plane, *normal),
+                    PrecomputedPlane::new(*point_on_plane, *normal)?,
                     p_b,
                     0.02,
                 )),
@@ -1324,7 +1409,7 @@ fn icp_and_lidar_plane_factors_align_two_scans() -> Result<(), Box<dyn std::erro
                     *point_on_plane,
                     *normal,
                     0.02,
-                )),
+                )?),
                 None,
             )?;
         }
@@ -1583,7 +1668,7 @@ fn lidar_submap_field_factors_register_a_scan_and_a_submap()
 #[test]
 fn photometric_patch_factor_recovers_a_navigation_state() -> Result<(), Box<dyn std::error::Error>>
 {
-    use apex_camera_models::{CameraModel, PinholeCamera};
+    use apex_sensor_models::camera::{CameraModel, PinholeCamera};
 
     let texture = |x: f64, y: f64| {
         100.0 + 40.0 * (0.15 * x).sin() + 30.0 * (0.11 * y).cos() + 20.0 * (0.05 * (x + y)).sin()
@@ -1907,7 +1992,7 @@ fn lidar_plane_moment_factor_aligns_frames_through_shared_planes()
                 })
                 .collect()
         };
-        let frames: Vec<PointMoments> = truths
+        let frames: Vec<Moments> = truths
             .iter()
             .enumerate()
             .map(|(f, truth)| {
@@ -1915,7 +2000,7 @@ fn lidar_plane_moment_factor_aligns_frames_through_shared_planes()
                     .iter()
                     .map(|w| truth.rotation_matrix().transpose() * (w - truth.translation()))
                     .collect();
-                PointMoments::from_points(&body)
+                Moments::from_points(&body)
             })
             .collect();
         problem.add_residual_block(
@@ -1923,7 +2008,7 @@ fn lidar_plane_moment_factor_aligns_frames_through_shared_planes()
             Box::new(
                 LidarPlaneMomentFactor::<SE23>::new(
                     frames,
-                    PointMoments::from_points(&patch(-0.2)),
+                    Moments::from_points(&patch(-0.2)),
                     0.02,
                 )
                 .unwrap_or_else(|e| panic!("{e}")),
@@ -2014,7 +2099,7 @@ fn aggregated_plane_moment_factors_align_frames_like_the_parts()
                 })
                 .collect()
         };
-        let frames: Vec<PointMoments> = truths
+        let frames: Vec<Moments> = truths
             .iter()
             .enumerate()
             .map(|(f, truth)| {
@@ -2022,14 +2107,14 @@ fn aggregated_plane_moment_factors_align_frames_like_the_parts()
                     .iter()
                     .map(|w| truth.rotation_matrix().transpose() * (w - truth.translation()))
                     .collect();
-                PointMoments::from_points(&body)
+                Moments::from_points(&body)
             })
             .collect();
         parts.push(AggregatePart {
             factor: Box::new(
                 LidarPlaneMomentFactor::<SE23>::new(
                     frames,
-                    PointMoments::from_points(&patch(-0.2)),
+                    Moments::from_points(&patch(-0.2)),
                     0.02,
                 )
                 .unwrap_or_else(|e| panic!("{e}")),
@@ -2184,7 +2269,7 @@ fn motion_constraints_pin_a_stopped_ground_vehicle() -> Result<(), Box<dyn std::
 #[test]
 fn extrinsic_projection_recovers_the_camera_to_body_transform()
 -> Result<(), Box<dyn std::error::Error>> {
-    use apex_camera_models::{CameraModel, PinholeCamera};
+    use apex_sensor_models::camera::{CameraModel, PinholeCamera};
     use apex_solver::factors::visual::ExtrinsicProjectionFactor;
 
     let camera = PinholeCamera::from([480.0, 480.0, 320.0, 240.0]);
@@ -2254,7 +2339,7 @@ fn extrinsic_projection_recovers_the_camera_to_body_transform()
             anchor_rn(&mut problem, landmark_key, &[point.x, point.y, point.z])?;
             problem.add_residual_block_with_noise(
                 &[pose_keys[k], extrinsics_key, landmark_key],
-                Box::new(ExtrinsicProjectionFactor::new(camera, uv)),
+                Box::new(ExtrinsicProjectionFactor::<_, SE3>::new(camera, uv)),
                 None,
                 NoiseModel::from_sigmas(&[1.0; 2]).unwrap_or_else(|e| panic!("{e}")),
             )?;
@@ -2294,7 +2379,7 @@ fn extrinsic_projection_recovers_the_camera_to_body_transform()
 /// through motion, so the scenario keeps the platform translating and rotating.
 #[test]
 fn time_offset_projection_recovers_the_clock_offset() -> Result<(), Box<dyn std::error::Error>> {
-    use apex_camera_models::{CameraModel, PinholeCamera};
+    use apex_sensor_models::camera::{CameraModel, PinholeCamera};
     use apex_solver::apex_manifolds::so3::SO3Tangent;
     use apex_solver::factors::visual::TimeOffsetProjectionFactor;
 
@@ -2377,7 +2462,9 @@ fn time_offset_projection_recovers_the_clock_offset() -> Result<(), Box<dyn std:
             anchor_rn(&mut problem, landmark_key, &[point.x, point.y, point.z])?;
             problem.add_residual_block_with_noise(
                 &[state_keys[k], extrinsics_key, landmark_key, offset_key],
-                Box::new(TimeOffsetProjectionFactor::new(camera, uv, body_rate)),
+                Box::new(TimeOffsetProjectionFactor::<_, SE23>::new(
+                    camera, uv, body_rate,
+                )),
                 None,
                 NoiseModel::from_sigmas(&[1.0; 2]).unwrap_or_else(|e| panic!("{e}")),
             )?;
@@ -2415,7 +2502,7 @@ fn time_offset_projection_recovers_the_clock_offset() -> Result<(), Box<dyn std:
 #[test]
 fn stereo_inverse_range_factors_recover_ranges_and_a_pose() -> Result<(), Box<dyn std::error::Error>>
 {
-    use apex_solver::apex_camera_models::{
+    use apex_solver::apex_sensor_models::camera::{
         CameraModel, DistortionModel, KannalaBrandtCamera, PinholeParams,
     };
 
@@ -2497,6 +2584,12 @@ fn stereo_inverse_range_factors_recover_ranges_and_a_pose() -> Result<(), Box<dy
             DVector::from_vec(vec![rho * (1.0 + 0.3 * (f * 0.9).cos())]),
         );
         range_keys.push(key);
+        // Every range is in front, so the barrier must leave the solve alone.
+        problem.add_residual_block(
+            &[key],
+            Box::new(InverseRangeBarrierFactor::new(1e-3)?),
+            None,
+        )?;
 
         let stereo = StereoInverseRangeFactor::<KannalaBrandtCamera>::new(
             bearing,
@@ -2637,29 +2730,83 @@ fn every_exported_factor_is_exercised_by_an_integration_test() {
         include_str!("../src/factors/imu/se23/mod.rs"),
         include_str!("../src/factors/imu/sgal3/mod.rs"),
     ];
+    const WRAPPER_MODULES: &[&str] = &[
+        include_str!("../src/factors/aggregate.rs"),
+        include_str!("../src/factors/held.rs"),
+        include_str!("../src/factors/offset.rs"),
+        include_str!("../src/factors/projected.rs"),
+    ];
     const SUITES: &[&str] = &[
         include_str!("factor_integration.rs"),
         include_str!("factor_coverage.rs"),
     ];
 
-    // Aliases that are the same type under another name; covering one covers all.
-    const ALIASES: &[&str] = &["RegularDepthFactor"];
+    // Aliases / internal descriptor structs that are covered through their primary type.
+    const ALIASES: &[&str] = &["RegularDepthFactor", "AggregatePart"];
+
+    fn is_ident_char(b: u8) -> bool {
+        b.is_ascii_alphanumeric() || b == b'_'
+    }
+
+    fn contains_ident(haystack: &str, ident: &str) -> bool {
+        let bytes = haystack.as_bytes();
+        let mut start = 0;
+        while let Some(pos) = haystack[start..].find(ident) {
+            let idx = start + pos;
+            let end = idx + ident.len();
+            let left_ok = idx == 0 || !is_ident_char(bytes[idx - 1]);
+            let right_ok = end == bytes.len() || !is_ident_char(bytes[end]);
+            if left_ok && right_ok {
+                return true;
+            }
+            start = end;
+        }
+        false
+    }
 
     let mut exported: Vec<String> = Vec::new();
     for source in MODULES {
+        let mut stmt = String::new();
+        let mut in_pub_use = false;
         for line in source.lines() {
-            let line = line.trim();
-            if !line.starts_with("pub use ") {
-                continue;
+            let trimmed = line.trim();
+            if !in_pub_use {
+                if trimmed.starts_with("pub use ") {
+                    stmt.clear();
+                    stmt.push_str(trimmed);
+                    in_pub_use = !trimmed.ends_with(';');
+                }
+            } else {
+                stmt.push(' ');
+                stmt.push_str(trimmed);
+                if trimmed.ends_with(';') {
+                    in_pub_use = false;
+                }
             }
-            for name in line
-                .trim_start_matches("pub use ")
-                .trim_end_matches(';')
-                .replace(['{', '}'], " ")
-                .split([',', ' '])
-            {
-                let name = name.rsplit("::").next().unwrap_or(name).trim();
-                if name.ends_with("Factor") && !ALIASES.contains(&name) {
+            if !in_pub_use && !stmt.is_empty() {
+                let body = stmt
+                    .trim_start_matches("pub use ")
+                    .trim_end_matches(';')
+                    .replace(['{', '}'], " ");
+                for name in body.split([',', ' ']) {
+                    let name = name.rsplit("::").next().unwrap_or(name).trim();
+                    if name.ends_with("Factor") && !ALIASES.contains(&name) {
+                        exported.push(name.to_string());
+                    }
+                }
+                stmt.clear();
+            }
+        }
+    }
+    for source in WRAPPER_MODULES {
+        for line in source.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("pub struct ") {
+                let name = rest
+                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .next()
+                    .unwrap_or("");
+                if !name.is_empty() && !ALIASES.contains(&name) {
                     exported.push(name.to_string());
                 }
             }
@@ -2675,11 +2822,684 @@ fn every_exported_factor_is_exercised_by_an_integration_test() {
 
     let missing: Vec<&String> = exported
         .iter()
-        .filter(|name| !SUITES.iter().any(|s| s.contains(name.as_str())))
+        .filter(|name| !SUITES.iter().any(|s| contains_ident(s, name)))
         .collect();
     assert!(
         missing.is_empty(),
         "these exported factors have no integration coverage: {missing:?}\n\
          Add a scenario to tests/factor_coverage.rs."
     );
+}
+
+/// The Sampson-weighted epipolar factor recovers rotation and translation
+/// direction from noise-free unit bearings, to solver precision; scale is the
+/// factor's null direction, which Levenberg-Marquardt damping handles.
+#[test]
+fn sampson_essential_factor_recovers_rotation_and_direction()
+-> Result<(), Box<dyn std::error::Error>> {
+    let t_21 = SE3::new(
+        Vector3::new(0.8, -0.2, 0.1),
+        UnitQuaternion::from_euler_angles(0.03, 0.08, -0.05),
+    );
+    let rot = t_21.rotation_so3().rotation_matrix();
+    let trans = t_21.translation();
+    let mut b1 = Vec::new();
+    let mut b2 = Vec::new();
+    for i in 0..12 {
+        let a = i as f64 * 0.5;
+        let x1 = Vector3::new(0.4 * a.cos(), 0.3 * a.sin(), 3.0 + 0.2 * a);
+        b1.push(x1.normalize());
+        b2.push((rot * x1 + trans).normalize());
+    }
+
+    let mut problem = Problem::new(JacobianMode::Sparse);
+    let key = problem.add_variable(
+        ManifoldType::SE3,
+        nudge_se3(&t_21, [0.05, 0.05, -0.05, 0.04, -0.03, 0.05]),
+    );
+    problem.add_residual_block_with_noise(
+        &[key],
+        Box::new(SampsonEssentialFactor::<SE3>::new(b1, b2)?),
+        None,
+        NoiseModel::from_sigmas(&[1e-3; 12])?,
+    )?;
+    let mut solver = lm_solver(150);
+    let result = solver.optimize(&mut problem)?;
+
+    let hat = se3_of(result.parameters[key].as_param_slice());
+    let rot_err = hat
+        .rotation_so3()
+        .between(&t_21.rotation_so3(), None, None)
+        .log(None)
+        .axis_angle()
+        .norm();
+    let dir_err = (hat.translation().normalize() - trans.normalize()).norm();
+    let cost = result.final_cost;
+    assert!(rot_err < 1e-6, "relative rotation error {rot_err:.3e} rad");
+    assert!(dir_err < 1e-6, "translation direction error {dir_err:.3e}");
+    assert!(cost < 1e-12, "final cost {cost:.3e}");
+    Ok(())
+}
+
+/// The bearing reprojection factor recovers a camera-in-world pose `T_wc`
+/// from fixed points and their measured camera-frame bearings.
+#[test]
+fn bearing_reprojection_factor_recovers_a_camera_pose() -> Result<(), Box<dyn std::error::Error>> {
+    // The camera-from-world transform puts the points about 5 m in front.
+    let camera_from_world = SE3::new(
+        Vector3::new(0.2, -0.1, 5.0),
+        UnitQuaternion::from_euler_angles(0.1, -0.2, 0.15),
+    );
+    let truth = camera_from_world.inverse(None);
+    let trans = truth.translation();
+    let points: Vec<Vector3<f64>> = (0..10)
+        .map(|i| {
+            let a = i as f64 * 0.7;
+            Vector3::new(1.5 * a.cos(), 1.2 * a.sin(), 0.3 * i as f64 - 1.0)
+        })
+        .collect();
+    let bearings: Vec<Vector3<f64>> = points
+        .iter()
+        .map(|p| camera_from_world.act(p, None, None).normalize())
+        .collect();
+
+    let mut problem = Problem::new(JacobianMode::Sparse);
+    let key = problem.add_variable(
+        ManifoldType::SE3,
+        nudge_se3(&truth, [0.1, -0.1, 0.1, 0.05, -0.04, 0.06]),
+    );
+    problem.add_residual_block_with_noise(
+        &[key],
+        Box::new(BearingReprojectionFactor::<SE3>::new(points, bearings)?),
+        None,
+        NoiseModel::from_sigmas(&[1e-3; 30])?,
+    )?;
+    let mut solver = lm_solver(100);
+    let result = solver.optimize(&mut problem)?;
+
+    let hat = se3_of(result.parameters[key].as_param_slice());
+    let t_err = (hat.translation() - trans).norm();
+    let r_err = hat
+        .rotation_so3()
+        .between(&truth.rotation_so3(), None, None)
+        .log(None)
+        .axis_angle()
+        .norm();
+    assert!(t_err < 1e-3, "translation error {t_err:.2e}");
+    assert!(r_err < 1e-3, "rotation error {r_err:.2e}");
+    Ok(())
+}
+
+// ── Calibration & spline factors ─────────────────────────────────────────────
+
+#[test]
+fn hand_eye_closure_factor_recovers_extrinsic() -> Result<(), Box<dyn std::error::Error>> {
+    use apex_solver::factors::pose::HandEyeClosureFactor;
+    let x_true = SE3::from_translation_euler(0.25, -0.1, 0.15, 0.2, -0.3, 0.4);
+    let motions = [
+        SE3::from_translation_euler(0.4, 0.1, -0.2, 0.4, 0.1, -0.2),
+        SE3::from_translation_euler(-0.3, 0.5, 0.1, -0.2, 0.5, 0.3),
+        SE3::from_translation_euler(0.2, -0.3, 0.4, 0.1, -0.4, 0.6),
+    ];
+    let mut problem = Problem::new(JacobianMode::Sparse);
+    let key = problem.add_variable(
+        ManifoldType::SE3,
+        nudge_se3(&x_true, [0.05, -0.04, 0.03, 0.06, -0.05, 0.04]),
+    );
+    for a in &motions {
+        let b = x_true
+            .inverse(None)
+            .compose(a, None, None)
+            .compose(&x_true, None, None);
+        problem.add_residual_block(
+            &[key],
+            Box::new(HandEyeClosureFactor::<SE3>::new(a.clone(), b, 0.01, 0.01)?),
+            None,
+        )?;
+    }
+    let result = lm_solver(100).optimize(&mut problem)?;
+    let hat = se3_of(result.parameters[key].as_param_slice());
+    assert!((hat.translation() - x_true.translation()).norm() < 1e-4);
+    Ok(())
+}
+
+#[test]
+fn rotation_closure_factor_recovers_rotation_and_offset() -> Result<(), Box<dyn std::error::Error>>
+{
+    use apex_solver::apex_manifolds::so3::SO3;
+    use apex_solver::factors::imu::{GyroOptions, GyroSeries};
+    use apex_solver::factors::pose::RotationClosureFactor;
+    use std::sync::Arc;
+    let hz = 200.0;
+    let times: Vec<f64> = (0..1000).map(|k| k as f64 / hz).collect();
+    let rates: Vec<Vector3<f64>> = times
+        .iter()
+        .map(|&t| {
+            Vector3::new(
+                0.8 * (1.1 * t).sin(),
+                0.7 * (0.9 * t).cos(),
+                0.5 * (1.7 * t).sin(),
+            )
+        })
+        .collect();
+    let gyro = Arc::new(GyroSeries::from_rates(
+        &times,
+        &rates,
+        GyroOptions::default(),
+    )?);
+    let r_true = UnitQuaternion::from_euler_angles(0.3, -0.2, 0.5);
+    let t_d_true = 0.012;
+    let mut problem = Problem::new(JacobianMode::Sparse);
+    let r_init = r_true * UnitQuaternion::from_euler_angles(0.04, -0.03, 0.05);
+    let r_key = problem.add_variable(
+        ManifoldType::SO3,
+        DVector::from_column_slice(SO3::new(r_init).as_param_slice()),
+    );
+    let b_key = problem.add_variable(ManifoldType::RN, DVector::zeros(3));
+    let td_key = problem.add_variable(ManifoldType::RN, DVector::from_vec(vec![0.0]));
+    for i in 0..40 {
+        let t0 = 0.5 + i as f64 * 0.08;
+        let t1 = t0 + 0.05;
+        let delta = gyro
+            .delta(t0 + t_d_true, t1 + t_d_true)
+            .ok_or("delta inside gyro")?;
+        let meas = r_true * delta.rotation * r_true.inverse();
+        problem.add_residual_block(
+            &[r_key, b_key, td_key],
+            Box::new(RotationClosureFactor::<SO3>::new(
+                Arc::clone(&gyro),
+                t0,
+                t1,
+                meas,
+                0.002,
+            )?),
+            None,
+        )?;
+    }
+    let result = lm_solver(100).optimize(&mut problem)?;
+    let r_hat = SO3::from_param_slice(result.parameters[r_key].as_param_slice()).quaternion();
+    assert!((r_hat.inverse() * r_true).angle() < 1e-3);
+    assert!((result.parameters[td_key].as_param_slice()[0] - t_d_true).abs() < 1e-3);
+    Ok(())
+}
+
+#[test]
+fn nonholonomic_extrinsic_factor_recovers_rotation() -> Result<(), Box<dyn std::error::Error>> {
+    use apex_solver::apex_manifolds::so3::SO3;
+    use apex_solver::factors::motion::NonholonomicExtrinsicFactor;
+    let r_true = UnitQuaternion::from_euler_angles(0.15, -0.1, 0.4);
+    let r_mat = r_true.to_rotation_matrix().into_inner();
+    let lever = 0.8;
+    let mut problem = Problem::new(JacobianMode::Sparse);
+    let r_init = r_true * UnitQuaternion::from_euler_angles(0.05, -0.05, 0.08);
+    let r_key = problem.add_variable(
+        ManifoldType::SO3,
+        DVector::from_column_slice(SO3::new(r_init).as_param_slice()),
+    );
+    let l_key = problem.add_variable(ManifoldType::RN, DVector::from_vec(vec![0.5]));
+    for i in 0..20 {
+        let vx = 2.0 + 0.1 * i as f64;
+        let wz = 0.3 * (0.4 * i as f64).sin() + 0.1;
+        let v_s = r_mat.transpose() * Vector3::new(vx, wz * lever, 0.0);
+        let w_s = r_mat.transpose() * Vector3::new(0.0, 0.0, wz);
+        problem.add_residual_block(
+            &[r_key, l_key],
+            Box::new(NonholonomicExtrinsicFactor::<SO3>::new(
+                v_s, w_s, 0.05, 0.01,
+            )?),
+            None,
+        )?;
+    }
+    let result = lm_solver(100).optimize(&mut problem)?;
+    let r_hat = SO3::from_param_slice(result.parameters[r_key].as_param_slice()).quaternion();
+    assert!((r_hat.inverse() * r_true).angle() < 1e-2);
+    Ok(())
+}
+
+#[test]
+fn extrinsic_lidar_plane_and_line_factors_recover_se3() -> Result<(), Box<dyn std::error::Error>> {
+    use apex_solver::factors::lidar::{
+        LidarExtrinsicFactor, LineExtrinsicFactor, PlaneExtrinsicFactor,
+    };
+    let x_true = SE3::from_translation_euler(0.12, -0.07, 0.21, 0.08, -0.11, 0.19);
+    let normals = [
+        Vector3::x(),
+        Vector3::y(),
+        Vector3::z(),
+        Vector3::new(1.0, 1.0, 0.5).normalize(),
+    ];
+    let mut problem = Problem::new(JacobianMode::Sparse);
+    let key = problem.add_variable(
+        ManifoldType::SE3,
+        nudge_se3(&x_true, [0.05, -0.04, 0.06, 0.03, -0.03, 0.04]),
+    );
+    let ref_pose = SE3::identity();
+    for (k, n) in normals.iter().enumerate() {
+        for j in 0..3 {
+            let p_tgt = Vector3::new(
+                1.0 + 0.4 * j as f64,
+                0.3 * k as f64 - 0.5,
+                2.0 + 0.2 * j as f64,
+            );
+            let p_w = x_true.act(&p_tgt, None, None);
+            let offset = -n.dot(&p_w);
+            problem.add_residual_block(
+                &[key],
+                Box::new(LidarExtrinsicFactor::<SE3>::new(
+                    ref_pose.clone(),
+                    p_tgt,
+                    *n,
+                    offset,
+                    0.02,
+                )?),
+                None,
+            )?;
+            problem.add_residual_block(
+                &[key],
+                Box::new(PlaneExtrinsicFactor::<SE3>::new(
+                    p_tgt,
+                    Plane::new(*n, offset)?,
+                    0.02,
+                )?),
+                None,
+            )?;
+        }
+    }
+    let dir = Vector3::new(1.0, 0.2, 0.0).normalize();
+    let p_line = x_true.act(&Vector3::new(0.5, 0.8, 1.5), None, None);
+    problem.add_residual_block(
+        &[key],
+        Box::new(LineExtrinsicFactor::<SE3>::new(
+            Vector3::new(0.5, 0.8, 1.5),
+            p_line,
+            dir,
+            0.02,
+        )?),
+        None,
+    )?;
+    let result = lm_solver(100).optimize(&mut problem)?;
+    let hat = se3_of(result.parameters[key].as_param_slice());
+    assert!((hat.translation() - x_true.translation()).norm() < 1e-4);
+    Ok(())
+}
+
+#[test]
+fn rig_and_reference_projection_factors_recover_pose() -> Result<(), Box<dyn std::error::Error>> {
+    use apex_solver::apex_sensor_models::camera::{CameraModel, PinholeCamera};
+    use apex_solver::factors::visual::{ReferenceProjectionFactor, RigProjectionFactor};
+    use nalgebra::{Matrix2xX, Matrix3xX};
+    let intr = [420.0, 418.0, 320.0, 240.0];
+    let cam = PinholeCamera::from(intr);
+    let pose_true = SE3::from_translation_euler(0.05, -0.03, 1.2, 0.04, -0.05, 0.02);
+    let extr_true = SE3::from_translation_euler(-0.12, 0.01, 0.02, 0.01, -0.02, 0.01);
+    let pts = [
+        Vector3::new(-0.2, -0.15, 0.0),
+        Vector3::new(0.2, -0.15, 0.1),
+        Vector3::new(0.2, 0.15, 0.0),
+        Vector3::new(-0.2, 0.15, -0.1),
+        Vector3::new(0.0, 0.0, 0.15),
+    ];
+    let mut lms = Matrix3xX::zeros(pts.len());
+    let mut obs_ref = Matrix2xX::zeros(pts.len());
+    let mut obs_rig = Matrix2xX::zeros(pts.len());
+    for (i, p) in pts.iter().enumerate() {
+        lms.set_column(i, p);
+        let q = pose_true.act(p, None, None);
+        let uv0 = cam.project(&q)?;
+        let uv1 = cam.project(&extr_true.act(&q, None, None))?;
+        obs_ref[(0, i)] = uv0.x;
+        obs_ref[(1, i)] = uv0.y;
+        obs_rig[(0, i)] = uv1.x;
+        obs_rig[(1, i)] = uv1.y;
+    }
+    let mut problem = Problem::new(JacobianMode::Sparse);
+    let p_key = problem.add_variable(
+        ManifoldType::SE3,
+        nudge_se3(&pose_true, [0.02, -0.02, 0.03, 0.02, -0.01, 0.02]),
+    );
+    let e_key = problem.add_variable(
+        ManifoldType::SE3,
+        nudge_se3(&extr_true, [0.01, -0.01, 0.01, 0.01, -0.01, 0.01]),
+    );
+    let i_key = problem.add_variable(ManifoldType::RN, DVector::from_column_slice(&intr));
+    anchor_rn(&mut problem, i_key, &intr)?;
+    anchor_se3(&mut problem, e_key, &extr_true)?;
+    problem.add_residual_block(
+        &[p_key, i_key],
+        Box::new(ReferenceProjectionFactor::<PinholeCamera, SE3>::new(
+            obs_ref,
+            lms.clone(),
+        )?),
+        None,
+    )?;
+    problem.add_residual_block(
+        &[p_key, e_key, i_key],
+        Box::new(RigProjectionFactor::<PinholeCamera, SE3>::new(
+            obs_rig, lms,
+        )?),
+        None,
+    )?;
+    let result = lm_solver(100).optimize(&mut problem)?;
+    let hat = se3_of(result.parameters[p_key].as_param_slice());
+    assert!((hat.translation() - pose_true.translation()).norm() < 1e-3);
+    Ok(())
+}
+
+#[test]
+fn scale_gravity_imu_factor_recovers_scale() -> Result<(), Box<dyn std::error::Error>> {
+    use apex_solver::apex_manifolds::so3::SO3;
+    use apex_solver::factors::imu::{ImuMeasurement, ImuSensorReadings};
+
+    let scale_true = 1.6_f64;
+    let tilt = UnitQuaternion::from_euler_angles(0.01, -0.012, 0.0);
+    let gravity = tilt * Vector3::new(0.0, 0.0, -imu_params().g);
+    let accel = Vector3::new(0.35, -0.25, 0.1);
+    let rate = Vector3::new(0.0, 0.0, 0.3);
+    let attitude = |t: f64| UnitQuaternion::from_scaled_axis(rate * t);
+    let metric_state = |t: f64| SE23::new(accel * (0.5 * t * t), accel * t, attitude(t));
+    let visual_state = |t: f64| {
+        let s = metric_state(t);
+        SE23::new(
+            s.translation() / scale_true,
+            s.velocity() / scale_true,
+            s.rotation_quaternion(),
+        )
+    };
+    let key_times: Vec<f64> = (0..=4).map(|k| k as f64 * 0.5).collect();
+
+    let mut problem = Problem::new(JacobianMode::Sparse);
+    let rot_key = problem.add_variable(
+        ManifoldType::SO3,
+        DVector::from_column_slice(SO3::new(tilt).as_param_slice()),
+    );
+    for i in 0..3 {
+        problem.fix_variable(rot_key, i)?;
+    }
+    let scale_key = problem.add_variable(ManifoldType::RN, DVector::from_vec(vec![1.1]));
+
+    let mut keys = Vec::new();
+    for &t in &key_times {
+        let s = problem.add_variable(
+            ManifoldType::SE23,
+            DVector::from_column_slice(visual_state(t).as_param_slice()),
+        );
+        let b = problem.add_variable(ManifoldType::RN, DVector::zeros(6));
+        for i in 0..9 {
+            problem.fix_variable(s, i)?;
+        }
+        for i in 0..6 {
+            problem.fix_variable(b, i)?;
+        }
+        keys.push((s, b));
+    }
+
+    for k in 0..keys.len() - 1 {
+        let (t0, t1) = (key_times[k], key_times[k + 1]);
+        let samples: Vec<ImuMeasurement> = (0..=300)
+            .map(|i| {
+                let t = t0 + (t1 - t0) * f64::from(i) / 300.0;
+                ImuMeasurement::new(
+                    t,
+                    ImuSensorReadings {
+                        gyroscopes: rate,
+                        accelerometers: attitude(t).inverse() * (accel - gravity),
+                    },
+                )
+            })
+            .collect();
+        let preint =
+            ImuPreintegration::new(samples.into(), imu_params(), t0, t1, &SpeedAndBias::zeros());
+        problem.add_residual_block(
+            &[
+                keys[k].0,
+                keys[k].1,
+                keys[k + 1].0,
+                keys[k + 1].1,
+                rot_key,
+                scale_key,
+            ],
+            Box::new(se23::ScaleGravityImuFactor::new(
+                se23::CombinedImuFactor::new(preint),
+            )),
+            None,
+        )?;
+    }
+
+    let result = lm_solver(100).optimize(&mut problem)?;
+    let scale_hat = result.parameters[scale_key].as_param_slice()[0];
+    assert!(
+        (scale_hat - scale_true).abs() < 1e-4,
+        "recovered scale {scale_hat} vs {scale_true}"
+    );
+    Ok(())
+}
+
+#[test]
+fn photometric_inverse_range_and_affine_prior_recover_affine()
+-> Result<(), Box<dyn std::error::Error>> {
+    use apex_solver::factors::visual::{
+        AffinePriorFactor, GradientImage, PhotometricInverseRangeFactor, PhotometricPoint,
+        PhotometricWeights,
+    };
+    use std::sync::Arc;
+
+    let size = 128usize;
+    let k = [120.0, 120.0, 64.0, 64.0];
+    let z = 4.0;
+    let texture = |x: f64, y: f64| {
+        128.0 + 40.0 * (3.0 * x).sin() * (2.5 * y).cos() + 25.0 * (4.0 * x + 2.0 * y).sin()
+    };
+
+    let mut data = vec![[0.0f32; 3]; size * size];
+    let intensity: Vec<f64> = (0..size * size)
+        .map(|idx| {
+            let px = (idx % size) as f64;
+            let py = (idx / size) as f64;
+            texture((px - k[2]) / k[0] * z, (py - k[3]) / k[1] * z)
+        })
+        .collect();
+    for y in 0..size {
+        for x in 0..size {
+            let i = x + y * size;
+            data[i][0] = intensity[i] as f32;
+            if x > 0 && y > 0 && x + 1 < size && y + 1 < size {
+                data[i][1] = (0.5 * (intensity[i + 1] - intensity[i - 1])) as f32;
+                data[i][2] = (0.5 * (intensity[i + size] - intensity[i - size])) as f32;
+            }
+        }
+    }
+    let image = Arc::new(GradientImage::new(size, size, Arc::new(data))?);
+    let offsets = [
+        [0.0, -1.0],
+        [-1.0, 0.0],
+        [1.0, 0.0],
+        [0.0, 1.0],
+        [-1.0, -1.0],
+        [1.0, -1.0],
+        [-1.0, 1.0],
+        [1.0, 1.0],
+    ];
+
+    let mut problem = Problem::new(JacobianMode::Sparse);
+    let host = problem.add_variable(
+        ManifoldType::SE3,
+        DVector::from_column_slice(SE3::identity().as_param_slice()),
+    );
+    let target = problem.add_variable(
+        ManifoldType::SE3,
+        DVector::from_column_slice(SE3::identity().as_param_slice()),
+    );
+    let extr = problem.add_variable(
+        ManifoldType::SE3,
+        DVector::from_column_slice(SE3::identity().as_param_slice()),
+    );
+    for v in [host, target, extr] {
+        for i in 0..6 {
+            problem.fix_variable(v, i)?;
+        }
+    }
+    let aff_h = problem.add_variable(ManifoldType::RN, DVector::zeros(2));
+    let aff_t = problem.add_variable(ManifoldType::RN, DVector::from_vec(vec![0.1, -5.0]));
+    let scale = problem.add_variable(ManifoldType::RN, DVector::from_vec(vec![1.0]));
+    anchor_rn(&mut problem, aff_h, &[0.0, 0.0])?;
+    anchor_rn(&mut problem, scale, &[1.0])?;
+    problem.add_residual_block(
+        &[aff_t],
+        Box::new(AffinePriorFactor::new(0.01, 0.001)?),
+        None,
+    )?;
+
+    for (cx, cy) in [(54.0, 54.0), (64.0, 64.0), (74.0, 74.0), (54.0, 74.0)] {
+        let mut colors = [0.0f32; 8];
+        for (c, o) in colors.iter_mut().zip(offsets) {
+            *c = texture((cx + o[0] - k[2]) / k[0] * z, (cy + o[1] - k[3]) / k[1] * z) as f32;
+        }
+        let bearing_z = 1.0 / Vector3::new((cx - k[2]) / k[0], (cy - k[3]) / k[1], 1.0).norm();
+        let rho = problem.add_variable(ManifoldType::RN, DVector::from_vec(vec![bearing_z / z]));
+        problem.fix_variable(rho, 0)?;
+        let pt = PhotometricPoint {
+            pixel: [cx, cy],
+            offsets,
+            colors,
+            weights: [1.0; 8],
+        };
+        let factor = PhotometricInverseRangeFactor::<SE3>::new(
+            pt,
+            k,
+            Arc::clone(&image),
+            PhotometricWeights::default(),
+        )?;
+        problem.add_residual_block(
+            &[host, target, extr, rho, aff_h, aff_t, scale],
+            Box::new(factor),
+            None,
+        )?;
+    }
+
+    let result = lm_solver(100).optimize(&mut problem)?;
+    let aff_t_hat = result.parameters[aff_t].as_param_slice();
+    assert!(
+        aff_t_hat[0].abs() < 1e-2 && aff_t_hat[1].abs() < 0.2,
+        "{aff_t_hat:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn wrapper_factors_and_marginal_prior_and_doppler_state_solve()
+-> Result<(), Box<dyn std::error::Error>> {
+    use apex_solver::factors::held::HeldBlocks;
+    use apex_solver::factors::marginal::MarginalPriorFactorT;
+    use apex_solver::factors::navigation::DopplerStateFactor;
+    use apex_solver::factors::offset::RightOffset;
+    use apex_solver::factors::pose::BetweenFactor;
+    use apex_solver::factors::projected::ProjectedFactor;
+    use nalgebra::DMatrix;
+
+    // 1. HeldBlocks + RightOffset + ProjectedFactor on SE3 between constraint
+    let anchor = SE3::from_translation_euler(1.0, 0.0, 0.0, 0.0, 0.0, 0.1);
+    let delta_true = SE3::from_translation_euler(0.5, 0.2, 0.0, 0.0, 0.0, 0.05);
+    let offset = SE3::from_translation_euler(0.1, 0.0, 0.0, 0.0, 0.0, 0.0);
+    let pose_true =
+        anchor
+            .compose(&delta_true, None, None)
+            .compose(&offset.inverse(None), None, None);
+
+    let between = BetweenFactor::<SE3>::new(delta_true);
+    let offset_between = RightOffset::new(between, 1, 6, offset)?;
+    let held_between = HeldBlocks::new(
+        offset_between,
+        vec![6, 6],
+        vec![Some(anchor.as_param_slice().to_vec()), None],
+    )?;
+    // Project out nothing (empty null directions slice) to exercise ProjectedFactor end-to-end.
+    let projected = ProjectedFactor::new(held_between, &[])?;
+
+    let mut prob1 = Problem::new(JacobianMode::Sparse);
+    let x1 = prob1.add_variable(
+        ManifoldType::SE3,
+        nudge_se3(&pose_true, [0.15, -0.1, 0.05, 0.02, -0.02, 0.03]),
+    );
+    prob1.add_residual_block(&[x1], Box::new(projected), None)?;
+    let res1 = lm_solver(50).optimize(&mut prob1)?;
+    let hat1 = se3_of(res1.parameters[x1].as_param_slice());
+    assert!((hat1.translation() - pose_true.translation()).norm() < 1e-6);
+
+    // 2. MarginalPriorFactorT over two SE3 variables
+    let a = SE3::from_translation_euler(0.2, -0.3, 0.1, 0.05, -0.04, 0.08);
+    let b = SE3::from_translation_euler(1.0, 0.4, -0.2, -0.02, 0.06, -0.03);
+    let mut prob2 = Problem::new(JacobianMode::Sparse);
+    let ka = prob2.add_variable(
+        ManifoldType::SE3,
+        nudge_se3(&a, [0.1, -0.1, 0.05, 0.02, 0.0, 0.0]),
+    );
+    let kb = prob2.add_variable(
+        ManifoldType::SE3,
+        nudge_se3(&b, [-0.1, 0.1, -0.05, 0.0, 0.02, 0.0]),
+    );
+    let prior_t = MarginalPriorFactorT::<SE3>::new(
+        vec![a.clone(), b.clone()],
+        DMatrix::identity(12, 12) * 10.0,
+        DVector::zeros(12),
+    )?;
+    prob2.add_residual_block(&[ka, kb], Box::new(prior_t), None)?;
+    let res2 = lm_solver(50).optimize(&mut prob2)?;
+    assert!(
+        (se3_of(res2.parameters[ka].as_param_slice()).translation() - a.translation()).norm()
+            < 1e-6
+    );
+    assert!(
+        (se3_of(res2.parameters[kb].as_param_slice()).translation() - b.translation()).norm()
+            < 1e-6
+    );
+
+    // 3. DopplerStateFactor::<SE23> recovers velocity from 4 satellites
+    let pos_true = Vector3::new(0.0, 0.0, 0.0);
+    let vel_true = Vector3::new(3.0, -2.0, 1.5);
+    let state_true = SE23::new(pos_true, vel_true, UnitQuaternion::identity());
+    let state_init = SE23::new(
+        pos_true,
+        Vector3::new(0.5, 0.5, -1.0),
+        UnitQuaternion::identity(),
+    );
+    let mut prob3 = Problem::new(JacobianMode::Sparse);
+    let ks = prob3.add_variable(
+        ManifoldType::SE23,
+        DVector::from_column_slice(state_init.as_param_slice()),
+    );
+    // Hold position + orientation (cols 0..6); leave velocity (cols 6..9) free.
+    for i in 0..6 {
+        prob3.fix_variable(ks, i)?;
+    }
+    let sats = [
+        (
+            Vector3::new(2.0e7, 0.0, 1.5e7),
+            Vector3::new(100.0, -200.0, 50.0),
+        ),
+        (
+            Vector3::new(-1.8e7, 1.2e7, 1.4e7),
+            Vector3::new(-150.0, 300.0, -80.0),
+        ),
+        (
+            Vector3::new(0.5e7, -2.1e7, 1.6e7),
+            Vector3::new(250.0, 120.0, -200.0),
+        ),
+        (
+            Vector3::new(-0.8e7, -1.0e7, 2.2e7),
+            Vector3::new(-90.0, -140.0, 310.0),
+        ),
+    ];
+    for (s_pos, s_vel) in sats {
+        let f_hat = (s_pos - pos_true).normalize();
+        let rho_dot = f_hat.dot(&(s_vel - vel_true));
+        prob3.add_residual_block(
+            &[ks],
+            Box::new(DopplerStateFactor::<SE23>::new(s_pos, s_vel, rho_dot)),
+            None,
+        )?;
+    }
+    let res3 = lm_solver(50).optimize(&mut prob3)?;
+    let s3_hat = SE23::from_param_slice(res3.parameters[ks].as_param_slice());
+    assert!((s3_hat.velocity() - state_true.velocity()).norm() < 1e-5);
+    Ok(())
 }

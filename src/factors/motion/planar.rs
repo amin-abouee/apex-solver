@@ -2,14 +2,16 @@
 
 use std::marker::PhantomData;
 
-use apex_manifolds::capability::ActsOnPoints3;
+use apex_manifolds::LieGroup;
+use apex_manifolds::capability::{HasRotation, HasTranslation3};
+use apex_manifolds::se3::SE3;
 use faer::prelude::ReborrowMut;
 use nalgebra::{Matrix3, Vector3};
 
 use crate::core::variable::ManifoldVariable;
-use crate::factors::Factor;
-use crate::factors::FactorResult;
-use crate::factors::common::group_point::act_point;
+use crate::factors::{Factor, FactorResult};
+
+const MAX_DOF: usize = 10;
 
 /// A vehicle confined to a horizontal plane: fixed height, no roll, no pitch.
 ///
@@ -31,17 +33,18 @@ use crate::factors::common::group_point::act_point;
 /// # Parameter layout (1 block)
 ///
 /// ```text
-/// params[0]: a state that moves 3-D points (`SE3`, `SE23`, `Sim3`, `SO3`)
+/// params[0]: a state with 3-D rotation and translation (`SE3`, `SE23`, `Sim3`, `SGal3`)
 /// ```
 #[derive(Debug, Clone)]
-pub struct PlanarMotionFactor<G: ActsOnPoints3> {
+pub struct PlanarMotionFactor<G: HasRotation + HasTranslation3 = SE3> {
     /// World height of the plane the vehicle travels on [m].
     height: f64,
     group: PhantomData<fn() -> G>,
 }
 
-impl<G: ActsOnPoints3> PlanarMotionFactor<G> {
+impl<G: HasRotation + HasTranslation3> PlanarMotionFactor<G> {
     /// Constrain the pose to the plane `z = height`.
+    #[must_use]
     pub fn new(height: f64) -> Self {
         Self {
             height,
@@ -50,53 +53,43 @@ impl<G: ActsOnPoints3> PlanarMotionFactor<G> {
     }
 
     /// Constrain the pose to the plane `z = 0`.
+    #[must_use]
     pub fn ground() -> Self {
         Self::new(0.0)
     }
 }
 
-impl<G: ActsOnPoints3 + Send + Sync + 'static> Factor for PlanarMotionFactor<G> {
+impl<G: HasRotation + HasTranslation3 + Send + Sync + 'static> Factor for PlanarMotionFactor<G> {
     fn linearize(
         &self,
         params: &[&[f64]],
         residual: &mut [f64],
         jacobian: Option<faer::mat::MatMut<'_, f64>>,
     ) {
+        const { assert!(G::DOF <= MAX_DOF) };
         let state = G::from_param_slice(params[0]);
-        let origin = act_point(&state, &Vector3::zeros());
-        residual[0] = origin.world.z - self.height;
+        // Roll and pitch are the world z components of the body x and y axes.
+        let rotation = state.rotation_so3();
+        let mut d_x = Matrix3::zeros();
+        let mut d_y = Matrix3::zeros();
+        let body_x = rotation.act(&Vector3::x(), Some(&mut d_x), None);
+        let body_y = rotation.act(&Vector3::y(), Some(&mut d_y), None);
+        residual[0] = state.translation_vec().z - self.height;
+        residual[1] = body_x.z;
+        residual[2] = body_y.z;
 
-        let mut jac = jacobian;
-        if let Some(jac) = jac.as_mut() {
-            for row in 0..3 {
-                for col in 0..G::DOF {
-                    *jac.rb_mut().get_mut(row, col) = 0.0;
-                }
-            }
-            // Height: the z row of the origin's chain.
-            for col in 0..G::DOF {
-                *jac.rb_mut().get_mut(0, col) = origin.d_state[(2, col)];
-            }
+        let Some(mut jac) = jacobian else { return };
+        jac.rb_mut().fill(0.0);
+
+        let mut t_cols = [[0.0; 3]; MAX_DOF];
+        state.write_translation_jacobian(&mut t_cols[..G::DOF]);
+        for (col, axis) in t_cols[..G::DOF].iter().enumerate() {
+            *jac.rb_mut().get_mut(0, col) = axis[2];
         }
 
-        // World-z component of each rotated body axis, normalized so a scale
-        // (`Sim3`) does not leak in: the rotation part of the action is the
-        // difference of the action on the axis and on the origin.
-        for (row, axis) in [Vector3::x(), Vector3::y()].iter().enumerate() {
-            let at_axis = act_point(&state, axis);
-            let rotated = at_axis.world - origin.world;
-            let norm = rotated.norm();
-            let unit = rotated / norm;
-            residual[1 + row] = unit.z;
-
-            if let Some(jac) = jac.as_mut() {
-                // ∂n = (I − nnᵀ)/‖v‖ · ∂v, ∂v the axis chain minus the origin's.
-                let projector = (Matrix3::identity() - unit * unit.transpose()) / norm;
-                let d_n = projector * (at_axis.d_state - origin.d_state);
-                for col in 0..G::DOF {
-                    *jac.rb_mut().get_mut(row + 1, col) = d_n[(2, col)];
-                }
-            }
+        for col in 0..3 {
+            *jac.rb_mut().get_mut(1, G::ROTATION_OFFSET + col) = d_x[(2, col)];
+            *jac.rb_mut().get_mut(2, G::ROTATION_OFFSET + col) = d_y[(2, col)];
         }
     }
 

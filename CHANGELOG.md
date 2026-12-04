@@ -7,6 +7,128 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-04
+
+Released with `apex-manifolds 0.6.0`. Companion crates
+[apex-io](https://github.com/amin-abouee/apex-io) (`0.7.0`) and
+[apex-sensor-models](https://github.com/amin-abouee/apex-sensor-models) (`0.7.0`) now live in their
+own repositories and are consumed as external crates (re-exported at the root of `apex-solver`),
+and continuous-time B-spline math and spline factors moved to `apex-cv` so `apex-manifolds` and
+`apex-solver` remain independent of `apex-cv`.
+
+### Breaking
+- `apex_solver::apex_camera_models` is now `apex_solver::apex_sensor_models` (the camera types are
+  still re-exported at the root as before).
+- Removed `factors::common::math::{sinc, symm_sqrt_inverse}`; they are now in
+  `apex_sensor_models::imu::math`.
+- `factors::lidar::PointMoments` is now `apex_sensor_models::lidar::Moments` (also
+  `factors::lidar::Moments`); its `transformed(a, b)` is `transformed_affine(a, b)`, and
+  `fit_plane_pca` comes from the same crate.
+- Continuous-time B-splines and spline factors (`spline` math + `GyroFactor`, `AccelFactor`,
+  `GravityNormFactor`, `GyroIntrinsicsFactor`, `AccelIntrinsicsFactor`, `IntrinsicsPriorFactor`,
+  `SplineReprojectionFactor`, `RollingShutterReprojectionFactor`, `PointToPlaneSplineFactor`)
+  moved out of `apex-manifolds` and `apex-solver` into `apex-cv`.
+- The SE(2) optical-flow patch factor (`Se2PatchFactor`, `patch_sampling`) is not shipped by the
+  solver; it stays in `apex-cv`.
+- `BearingReprojectionFactor` (moved from `apex-cv`) now takes the camera-in-world pose `T_wc`, the
+  repository's pose convention, instead of `apex-cv`'s camera-from-world pose; its constructor
+  rejects non-finite points and bearings that are not finite unit vectors.
+- Geometric, visual, navigation, motion, and calibration factors are now generic over capability
+  traits (`ActsOnPoints3`, `RigidPose`, `HasRotation`, `HasTranslation3`, `HasVelocity`,
+  `ConstDoF`, `Position3`, `Velocity3`) with defaults (`SE3`, `SE23`, `Rn`). Rust does not apply a
+  default type parameter when it infers a bare constructor call, so some 1.6 calls now fail with
+  "type annotations needed" (E0282):
+  - `PoseRotationPrior`, `PoseTranslationPrior`, `EssentialMatrixFactor`,
+    `EssentialMatrixConstraint`, `GpsAsyncFactor`, `GpsVelocityFactor`, `PseudorangeFactor` and
+    `DopplerFactor` had no type parameter before: write the group, e.g.
+    `PoseTranslationPrior::<SE3>::new(t)` or `PseudorangeFactor::<Rn>::new(..)`;
+  - `InverseDepthFactor`, `SmartProjectionFactor`, `ExtrinsicProjectionFactor` and
+    `TimeOffsetProjectionFactor` gained a group parameter after the camera: name the camera
+    (`InverseDepthFactor::<PinholeCamera>::new(..)`, which takes the default group) or annotate the
+    type of the binding.
+- `PoseRotationPrior::new` and its `measured_rotation` field take an `SO3` instead of an `SE3`;
+  pass `pose.rotation_so3()` or use `PoseRotationPrior::from_pose(&pose)`.
+- `PlanarMotionFactor`, `PosePoseRangeFactor` and `PosePointRangeFactor` require `HasTranslation3`,
+  and `AttitudeFactor` requires `HasRotation`, instead of `ActsOnPoints3`; `BarometricFactor`
+  requires `HasTranslation3`. `SO3` is no longer accepted where a translation is required.
+- `GicpFactor` no longer exposes the `target_covariance`, `body_covariance` and `combined` fields.
+- `factors::lidar::PrecomputedPlane::new` and `lidar_plane_factor_isotropic` return a
+  `FactorResult` and reject a non-finite point or a degenerate normal.
+- Removed `optimizer::notify_observers`; use `notify_observers_generic`.
+- `linearizer::AssemblyBackend` has a new required method, `hessian_as_sparse`; implementers
+  outside the crate must add it.
+- Removed the public modules `factors::imu::preintegration` and `factors::imu::types`; import their
+  types from `factors::imu` (re-exported from `apex-sensor-models`).
+- `imu::se23` and `imu::sgal3` `ImuFactor` / `CombinedImuFactor`, `GravityFrameImuFactor`,
+  `ScaleGravityImuFactor`, `InverseRangeProjectionFactor` and `StereoInverseRangeFactor` now report
+  `whitens_internally()`. Registering one with a non-null `NoiseModel` fails with
+  `CoreError::DoubleWhitening`; in 1.6 it silently whitened twice.
+- IMU residuals and costs differ from 1.6 whenever the preintegrated rotation is not the identity:
+  the kinematic rows are expressed in the `t0` frame the preintegrated covariance uses, the
+  first-order bias correction is rotated by `delta_q`, and the combined factors' bias rows are
+  `b_j - b_i` (previously `b_i - b_j`).
+- `InverseRangeProjectionFactor`, `StereoInverseRangeFactor` and `InverseDepthBearingFactor` no
+  longer give a non-positive inverse range a flat penalty: they project the homogeneous point
+  `rho * P`, smooth through `rho = 0`, and penalise only a non-finite `rho`. Add
+  `InverseRangeBarrierFactor` to keep `rho` non-negative. `HomogeneousPointFactor` returns a penalty
+  instead of non-finite values at `w = 0`.
+- Variable validation strictly checks expected manifold names (including `Rn`) rather than parameter
+  vector length alone.
+
+### Added
+- `factors::imu::{GyroSeries, GyroDelta, GyroError, GyroOptions}`, `HandEyeClosureFactor`,
+  `InverseRangeBarrierFactor`, `imu::se23::CalibratedCombinedImuFactor`, the per-factor-type cost
+  and gradient reports (`FactorTypeCost`, `GroupedFactorCost`, `FactorTypeGradient`) and the
+  finite-difference `JacobianCheck`.
+- **Capability-generic factors** across `SO3`, `SE3`, `SE23`, `Sim3`, and `SGal3`:
+  `RotationClosureFactor<G: HasRotation>`, `NonholonomicExtrinsicFactor<G: HasRotation>`,
+  `AttitudeFactor<G: HasRotation>`, `BarometricFactor<G: HasTranslation3>`,
+  `PlanarMotionFactor<G: HasRotation + HasTranslation3>`,
+  `PosePoseRangeFactor<G: HasTranslation3>`, `PosePointRangeFactor<G: HasTranslation3>`,
+  `EssentialMatrixFactor<G: HasRotation + HasTranslation3>`,
+  `EssentialMatrixConstraint<G: HasRotation + HasTranslation3>`,
+  `SampsonEssentialFactor<G: HasRotation + HasTranslation3>`, `BearingReprojectionFactor<G>`,
+  `GpsFactor<G, F>`, `GpsAsyncFactor<G, F>`, `GpsVelocityFactor<V>`, `PseudorangeFactor<P>`,
+  `DopplerFactor<P, V>`, `LidarExtrinsicFactor<G>`, `PlaneExtrinsicFactor<G>`,
+  `LineExtrinsicFactor<G>`, `RigProjectionFactor<CAM, G>`, and `ReferenceProjectionFactor<CAM, G>`.
+- `factors::navigation::DopplerStateFactor<G: Position3 + Velocity3 = SE23>` sharing `evaluate_doppler_core`.
+- `factors::navigation::{Position3, Velocity3}` capability traits covering `Rn(3)` and 3-D Lie groups.
+- `apex-manifolds 0.6.0`: `HasRotation` and `HasTranslation3` capability traits, plus `SE2`, `SO2`,
+  `Rn`, and `SGal3` fixes.
+- Central finite-difference Jacobian conformance coverage across admitted groups (`SO3`, `SE3`,
+  `SE23`, `Sim3`, `SGal3`) in `factors::common::conformance` and integration coverage in
+  `tests/factor_coverage.rs`.
+
+### Changed
+- Zero-allocation normal-block transform handling via `Cow<'a, DMatrix<f64>>` in `NormalBlocks`
+  (removing `ProjectedFactor::accumulate_normal` projection clones), stack-allocated `SmallVec`
+  whitening buffers in `NoiseModel::Dense`, and direct zero-alloc closed-form evaluation in
+  `AttitudeFactor`, `BarometricFactor`, `PlanarMotionFactor`, `PosePoseRangeFactor`, and
+  `PosePointRangeFactor`.
+- Deduplicated IMU preintegration and marginalization paths (`CalibratedCombinedImuFactor`,
+  `MarginalPriorFactor` / `MarginalPriorFactorT`) and shared optimizer dispatch in `optimizer/mod.rs`.
+- `#[must_use]` on factor constructors and builders.
+
+### Fixed
+- `BearingRangeFactor::linearize`: zero-distance degenerate branch clears all `4 × (G::DOF + 3)`
+  Jacobian entries without slicing panic.
+- `GaussNewton` and `DogLeg`: invoke `observers.notify_complete` upon convergence and pass Hessian /
+  gradient data to attached observers.
+- `SparseCholeskySolver` and `SparseQRSolver`: key cached symbolic factorizations by
+  `PatternFingerprint` and rebuild when sparsity changes.
+- `DenseCholeskySolver`: stage candidate matrices so a failed solve preserves previously published
+  `hessian` and `gradient`.
+- `Damping::new`: reject non-finite or non-positive `max_diagonal`.
+- `Marginalizer::apply`: validate residual blocks atomically before mutating `Problem`, deduplicate
+  keys, build the Markov blanket via `HashSet`, and reuse Cholesky solves in `SqrtInformation::Cholesky`.
+- `logger`: make `init_with_filter` idempotent via `try_init()` and parse Windows path separators.
+
+### Documentation
+- Comprehensive `1.7.0` cookbook overhaul covering updated factor signatures, solver contracts,
+  linear algebra backends, marginalization (`PriorFactor` / `Marginalizer`), observers, logging,
+  benchmarks, and companion crate references (`apex-manifolds 0.6.0`, `apex-sensor-models 0.7.0`,
+  `apex-io 0.7.0`).
+
 ## [1.6.0] - 2026-11-04
 
 Workspace crates released together: apex-manifolds 0.5.0, apex-camera-models 0.5.0 and
@@ -228,7 +350,7 @@ Migration steps: [Migrating from 1.4](doc/cookbook/src/migration.md).
 - **Analytic-Jacobian and convention fixes across the manifolds** — SGal(3) group
   exponential and adjoint, Sim(3) action/adjoint/Jacobians, SE(3)/SE₂(3) right Jacobians,
   `SO3::log` small-angle sign. Details: [apex-manifolds](crates/apex-manifolds/CHANGELOG.md)
-  and [apex-camera-models](crates/apex-camera-models/CHANGELOG.md) changelogs.
+  and [apex-sensor-models](https://github.com/amin-abouee/apex-sensor-models/blob/main/CHANGELOG.md) changelogs.
 - **Optimizer fixes** — solver state (`λ`, `ν`, trust-region radius, `μ`) re-seeded per
   solve; `IterativeSchurSolver::get_gradient` sign convention; `compute_step_quality`
   rejecting cost-increasing steps; `ExplicitSparseSchur` honouring its preconditioner.

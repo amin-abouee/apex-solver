@@ -34,10 +34,10 @@ struct BenchmarkResult {
     int num_cameras;
     int num_points;
     int num_observations;
-    double initial_mse;
-    double final_mse;
-    double initial_rmse;
-    double final_rmse;
+    double initial_huber_rmse;
+    double final_huber_rmse;
+    double initial_l2_rmse;
+    double final_l2_rmse;
     double time_ms;
     int iterations;
     std::string status;
@@ -53,7 +53,8 @@ inline bool WriteResultsToCSV(const std::string& filename,
     
     // Write header
     out << "dataset,solver,language,num_cameras,num_points,num_observations,"
-        << "initial_mse,final_mse,initial_rmse,final_rmse,time_ms,iterations,status\n";
+        << "initial_huber_rmse,final_huber_rmse,initial_l2_rmse,final_l2_rmse,"
+        << "time_ms,iterations,status\n";
     
     // Write data
     for (const auto& r : results) {
@@ -63,10 +64,10 @@ inline bool WriteResultsToCSV(const std::string& filename,
             << r.num_cameras << ","
             << r.num_points << ","
             << r.num_observations << ","
-            << r.initial_mse << ","
-            << r.final_mse << ","
-            << r.initial_rmse << ","
-            << r.final_rmse << ","
+            << r.initial_huber_rmse << ","
+            << r.final_huber_rmse << ","
+            << r.initial_l2_rmse << ","
+            << r.final_l2_rmse << ","
             << r.time_ms << ","
             << r.iterations << ","
             << r.status << "\n";

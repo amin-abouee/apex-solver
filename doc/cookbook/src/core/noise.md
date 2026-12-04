@@ -50,7 +50,8 @@ exactly as if it had been whitened by $I$.
 ## 3. Building a model
 
 ```rust
-let noise = NoiseModel::from_sigmas(&[σ1, σ2, σ3])?;      // diagonal
+let noise = NoiseModel::from_sigmas(&[σ1, σ2, σ3])?;      // diagonal (from σ)
+let noise = NoiseModel::from_diagonal_sqrt_info(&[s1, s2, s3])?; // diagonal (from 1/σ)
 let noise = NoiseModel::from_information(omega)?;           // dense, from Ω
 let noise = NoiseModel::from_sqrt_info(s)?;                // dense, from S
 ```
@@ -103,7 +104,9 @@ noise.whiten_jacobian(&mut jac, rows, cols);   // J ← S·J
 
 Both are in-place and allocation-free for the diagonal case (a row scaling).
 `whiten_jacobian` multiplies row $i$ of every column by $s_i$, which is the
-diagonal case of $S J$.
+diagonal case of $S J$. For `NoiseModel::Dense`, both `whiten_residual` and
+`whiten_jacobian` use stack-allocated `SmallVec<[f64; 16]>` buffers, avoiding
+heap allocations whenever the residual dimension is $\le 16$.
 
 ## 5. Two conventions, one trap
 
@@ -119,7 +122,8 @@ diagonal case of $S J$.
 
 A factor that whitens internally does so because its weighting is bound up with
 the measurement: GICP's combined point covariance, a smart factor's internal
-Schur elimination, a preintegration's information matrix. Such a factor
+Schur elimination, an IMU preintegration's information matrix, an inverse-range
+factor, or `MarginalPriorFactor` / `MarginalPriorFactorT`. Such a factor
 declares `whitens_internally() -> true`, and the registration path rejects a
 non-null noise model:
 

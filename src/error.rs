@@ -39,9 +39,9 @@ use crate::{
     factors::imu::PreintegrationError, linalg::LinAlgError, linalg::covariance::CovarianceError,
     linearizer::LinearizerError, observers::ObserverError, optimizer::OptimizerError,
 };
-use apex_camera_models::CameraModelError;
 use apex_io::IoError;
 use apex_manifolds::ManifoldError;
+use apex_sensor_models::camera::CameraModelError;
 use thiserror::Error;
 
 /// Main result type used throughout the apex-solver library
@@ -115,6 +115,10 @@ pub enum ApexSolverError {
     /// IMU preintegration.
     #[error(transparent)]
     Preintegration(#[from] PreintegrationError),
+
+    /// Integrated gyroscope series.
+    #[error(transparent)]
+    Gyro(#[from] crate::factors::imu::GyroError),
 }
 
 pub use logging::{ErrorChainExt, ErrorLogging};
@@ -286,11 +290,11 @@ mod logging {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use apex_camera_models::{
+    use apex_manifolds::RnError;
+    use apex_sensor_models::camera::{
         CameraModelResult, ConversionError, ConversionResult, EstimationError, ParamError,
         ParamResult, ProjectionError, UnprojectionError,
     };
-    use apex_manifolds::RnError;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 

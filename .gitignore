@@ -47,6 +47,9 @@ __cmake*
 data/
 
 
+# Local sibling-checkout cargo patches (apex-io)
+.cargo/config.toml
+
 # Generated Agent files (local-only guidelines, not versioned)
 CLAUDE.md
 AGENTS.md

@@ -62,6 +62,7 @@ impl<G: ActsOnPoints3> LidarEdgeFactor<G> {
     /// * `edge_direction` — direction of the matched edge line, in frame A
     ///   (normalized internally; need not be unit length on input)
     /// * `sqrt_information` — 3×3 square-root information matrix
+    #[must_use]
     pub fn new(
         point_b: Vector3<f64>,
         edge_point: Vector3<f64>,
@@ -78,6 +79,7 @@ impl<G: ActsOnPoints3> LidarEdgeFactor<G> {
     }
 
     /// Create with isotropic noise (scalar standard deviation).
+    #[must_use]
     pub fn new_isotropic(
         point_b: Vector3<f64>,
         edge_point: Vector3<f64>,

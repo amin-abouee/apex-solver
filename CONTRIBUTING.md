@@ -1,8 +1,9 @@
 # Contributing to Apex Solver
 
 Thanks for helping with nonlinear least squares for SLAM and vision. This
-repository is a Cargo workspace of four crates released together:
-`apex-solver` (root), `apex-manifolds`, `apex-io` and `apex-camera-models`.
+repository is a Cargo workspace of two crates released together, `apex-solver` (root)
+and `apex-manifolds`. [apex-io](https://github.com/amin-abouee/apex-io) and
+[apex-sensor-models](https://github.com/amin-abouee/apex-sensor-models) live in their own repositories.
 
 By taking part you agree to the [Code of Conduct](CODE_OF_CONDUCT.md). Report
 security problems privately, as described in [SECURITY.md](SECURITY.md), not in
@@ -60,7 +61,7 @@ need `required-features = ["cli"]`; bins touching `apex_io::rosbag` need
 `required-features = ["rosbag"]`; dataset-download bins need `"download"`.
 
 Before opening a PR that adds a dependency, check `cargo tree -e no-dev`
-impact and update the table in `crates/apex-io/doc/cookbook/src/appendix/features.md`.
+impact and update the table in `doc/cookbook/src/appendix/features.md` in the [apex-io repository](https://github.com/amin-abouee/apex-io).
 
 ## Collaboration workflow
 

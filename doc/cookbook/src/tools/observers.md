@@ -43,8 +43,24 @@ solve misbehaves.
 ```rust
 pub trait OptObserver: Send {
     fn on_step(&self, values: &SlotMap<VarKey, Box<dyn ManifoldVariable>>, iteration: usize);
-    fn set_iteration_metrics(&self, metrics: &IterationMetrics) { /* optional */ }
-    fn on_complete(&self, ...) { /* optional */ }
+    fn set_iteration_metrics(
+        &self,
+        _cost: f64,
+        _gradient_norm: f64,
+        _damping: Option<f64>,
+        _step_norm: f64,
+        _step_quality: Option<f64>,
+    ) {}
+    fn set_matrix_data(
+        &self,
+        _hessian: Option<sparse::SparseColMat<usize, f64>>,
+        _gradient: Option<Mat<f64>>,
+    ) {}
+    fn on_optimization_complete(
+        &self,
+        _values: &SlotMap<VarKey, Box<dyn ManifoldVariable>>,
+        _iterations: usize,
+    ) {}
 }
 ```
 
@@ -54,11 +70,16 @@ number. The trait's own guidance to implementors is worth repeating: keep the
 method fast, handle errors internally (log, don't panic), do not mutate the
 values, and buffer expensive operations.
 
-The optional hooks carry the per-iteration metrics — cost, gradient norm,
-damping parameter, step quality — which is what a plot needs.
+`set_iteration_metrics` and `set_matrix_data` carry the per-iteration scalar
+metrics and normal-equation diagnostics (`H`, `g`). All three optimizers
+(`LevenbergMarquardt`, `GaussNewton`, and `DogLeg`) share
+`notify_observers_generic<M: AssemblyBackend>` (driven by `IterationReport`,
+using `M::hessian_as_sparse` so dense-mode solves populate Hessian heatmaps too)
+and call `observers.notify_complete(...)` on exit.
 
 `OptObserverVec` is the multi-observer container: `add`, `notify`,
-`notify_complete`, `len`, `is_empty`.
+`set_iteration_metrics`, `set_matrix_data`, `notify_complete`, `len`,
+`is_empty`.
 
 ## 3. Attaching an observer
 
@@ -78,7 +99,7 @@ the observer pattern replaced the ad-hoc hooks.
 `RerunObserver` lives behind the **`visualization` feature**:
 
 ```toml
-apex-solver = { version = "1.6", features = ["visualization"] }
+apex-solver = { version = "1.7", features = ["visualization"] }
 ```
 
 What it shows:
@@ -112,7 +133,7 @@ downsample size.
 
 ## 5. The presets
 
-`VisualizationConfig` has three named configurations, and
+`VisualizationConfig` has four named configurations, and
 `RerunObserver` has matching constructors:
 
 | Preset | What it shows |

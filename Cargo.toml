@@ -2,8 +2,6 @@
 resolver = "2"
 members = [
     "crates/apex-manifolds",
-    "crates/apex-io",
-    "crates/apex-camera-models",
 ]
 
 [workspace.package]
@@ -11,13 +9,12 @@ authors = ["Amin Abouee <amin.abouee@gmail.com>"]
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/amin-abouee/apex-solver"
-homepage = "https://github.com/amin-abouee/apex-solver"
 rust-version = "1.95"
 
 [workspace.dependencies]
-apex-manifolds = { path = "crates/apex-manifolds", version = "0.5.0" }
-apex-io = { path = "crates/apex-io", version = "0.5.0" }
-apex-camera-models = { path = "crates/apex-camera-models", version = "0.5.0" }
+apex-manifolds = { path = "crates/apex-manifolds", version = "0.6.0" }
+# apex-sensor-models lives in its own repository (sibling ../apex-sensor-models for local work).
+apex-sensor-models = "0.7.0"
 
 # External dependencies (shared versions)
 slotmap = "1.1"
@@ -32,42 +29,16 @@ thiserror = "2.0.21"
 rand = "0.10.3"
 smallvec = "1"
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 clap = { version = "4.6", features = ["derive"] }
 chrono = "0.4"
-num_cpus = "1.17"
 rerun = { version = "0.36.3", features = ["sdk"] }
-ureq = "3.5"
-bzip2 = "0.6"
-flate2 = "1"
-tar = "0.4"
-toml = "1.2"
-
-# rosbag optional dependencies
-serde_norway = "0.9.42"
-byteorder  = "1.5"
-bytes      = "1.12"
-hex        = "0.4"
-image      = "0.25"
-rusqlite   = { version = "0.41", features = ["bundled"] }
-zstd       = "0.14"
-mcap       = "0.26"
-md5        = "0.8"
-crc32fast  = "1.5"
-lz4_flex   = { version = "0.14", default-features = false, features = ["std", "safe-decode", "safe-encode", "frame"] }
-
-# DDS support
-rustdds = "0.15"
-tokio   = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "signal"] }
-futures = "0.3"
 
 # Dev dependencies
 criterion = "0.8.2"
-tempfile = "3.27"
 factrs = "0.3.0"
-tiny-solver = "0.18"
+tiny-solver = "0.19"
 csv = "1.4"
 
 [workspace.lints.rust]
@@ -79,7 +50,7 @@ unsafe_code = "forbid"
 unwrap_used = "deny"
 expect_used = "deny"
 # Library code must log through `tracing`, never print directly. CLI binaries
-# in crates/apex-io/bin/ and a few test diagnostics opt out file-by-file, since
+# (`bin/`) and a few test/example diagnostics opt out file-by-file, since
 # user-facing console output (and --nocapture test notes) are their job.
 print_stdout = "deny"
 print_stderr = "deny"
@@ -88,12 +59,11 @@ dbg_macro = "deny"
 # apex-solver package (root crate)
 [package]
 name = "apex-solver"
-version = "1.6.0"
+version = "1.7.0"
 authors.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 documentation = "https://docs.rs/apex-solver"
 rust-version.workspace = true
 description = "High-performance nonlinear least squares optimization with Lie group support for SLAM and bundle adjustment"
@@ -211,7 +181,7 @@ download = ["apex-io/download"]
 
 [dependencies]
 apex-manifolds.workspace = true
-apex-camera-models.workspace = true
+apex-sensor-models.workspace = true
 
 # External dependencies
 slotmap.workspace = true
@@ -225,13 +195,10 @@ tracing-subscriber.workspace = true
 chrono.workspace = true
 smallvec.workspace = true
 
-# Path + version duplicated from [workspace.dependencies] on purpose: inheriting
-# via `workspace = true` forbids `default-features = false`, which is what makes
-# `--no-default-features` truly lean (no ureq/clap unless asked). Keep the two
-# version strings in sync on release.
+# apex-io lives in its own repository (sibling ../apex-io for local work).
+# `default-features = false` keeps `--no-default-features` lean (no ureq/clap unless asked).
 [dependencies.apex-io]
-path = "crates/apex-io"
-version = "0.5.0"
+version = "0.7.0"
 default-features = false
 
 [dependencies.rerun]
@@ -245,8 +212,6 @@ optional = true
 [dev-dependencies]
 criterion.workspace = true
 rand.workspace = true
-tempfile.workspace = true
-tracing-subscriber.workspace = true
 factrs.workspace = true
 tiny-solver.workspace = true
 csv.workspace = true
@@ -304,3 +269,12 @@ harness = false
 [[bench]]
 name = "window_kernels"
 harness = false
+
+# apex-io and apex-sensor-models depend on apex-manifolds from crates.io; point it at this
+# workspace so every crate in the graph shares one set of manifold types.
+[patch.crates-io]
+apex-manifolds = { path = "crates/apex-manifolds" }
+# Temporary until both are on crates.io at 0.7.0: remove these two entries and their
+# `allow-git` lines in deny.toml once published.
+apex-sensor-models = { git = "https://github.com/amin-abouee/apex-sensor-models", rev = "db0b5933f55a8f7628a233a76e2e2a6fd5a438d6" }
+apex-io = { git = "https://github.com/amin-abouee/apex-io", rev = "48331684def32b70c85229ca9c3adbbffd5ab954" }

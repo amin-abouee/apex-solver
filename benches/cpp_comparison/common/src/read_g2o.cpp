@@ -1,9 +1,35 @@
 #include "read_g2o.h"
+#include <Eigen/Eigenvalues>
+#include <algorithm>
 #include <iostream>
 #include <fstream>
 #include <sstream>
 
 namespace g2o_reader {
+
+namespace {
+
+// Deterministic shared SPD repair matching the Rust benchmark loader:
+// symmetrize, check smallest eigenvalue, and only when min_eig < 1e-12
+// clamp eigenvalues to >= 1e-9 so strictly PD edges (e.g. parking-garage)
+// remain bitwise/value untouched while indefinite edges (cubicle) are
+// projected identically across all C++ and Rust solvers.
+template <int N>
+Eigen::Matrix<double, N, N> RepairInformationSPD(const Eigen::Matrix<double, N, N>& info) {
+    Eigen::Matrix<double, N, N> sym = 0.5 * (info + info.transpose());
+    Eigen::SelfAdjointEigenSolver<Eigen::Matrix<double, N, N>> eig(sym);
+    if (eig.info() != Eigen::Success) {
+        return sym;
+    }
+    const auto& evals = eig.eigenvalues();
+    if (evals.minCoeff() >= 1e-12) {
+        return sym;
+    }
+    Eigen::Matrix<double, N, 1> clamped = evals.cwiseMax(1e-9);
+    return eig.eigenvectors() * clamped.asDiagonal() * eig.eigenvectors().transpose();
+}
+
+}  // namespace
 
 GraphType DetectGraphType(const std::string& filename) {
     std::ifstream infile(filename);
@@ -81,6 +107,7 @@ bool ReadG2oFile2D(const std::string& filename, Graph2D& graph) {
                 info[0], info[1], info[2],
                 info[1], info[3], info[4],
                 info[2], info[4], info[5];
+            constraint.information = RepairInformationSPD<3>(constraint.information);
 
             graph.constraints.push_back(constraint);
         }
@@ -160,6 +187,7 @@ bool ReadG2oFile3D(const std::string& filename, Graph3D& graph) {
                     idx++;
                 }
             }
+            constraint.information = RepairInformationSPD<6>(constraint.information);
 
             graph.constraints.push_back(constraint);
         }

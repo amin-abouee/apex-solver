@@ -1,9 +1,9 @@
 # Code Map
 
-Where everything lives, and which chapter covers it. The crate is 120 source
-files, and the call graph fans out from the optimizer into the linearizer
-into the factors — this page is the index for going from a concept in the
-book to the file that implements it.
+Where everything lives, and which chapter covers it. The crate is 128 `.rs`
+source files in `src/`, and the call graph fans out from the optimizer into the
+linearizer into the factors — this page is the index for going from a concept
+in the book to the file that implements it.
 
 ## 1. The tree
 
@@ -23,12 +23,13 @@ book to the file that implements it.
 | `core/loss_functions.rs` | the whole robust-kernel family | [Robust Loss Functions](../core/losses.md) |
 | `core/corrector.rs` | the Triggs re-weighting | [The Corrector](../core/corrector.md) |
 | `core/marginalization.rs` | `Marginalizer`, `Marginal`, the sign convention | [Marginalization](../marginal/marginalization.md) |
+| `core/jacobian_check.rs` | `check_jacobians`, `cost_by_factor_type`, `cost_by_factor_type_grouped`, `gradient_by_factor_type` | [The Problem](../core/problem.md) |
 | `factors/mod.rs` | the `Factor` trait, `NormalBlocks`, `OptimizeParams` | [Writing a Factor](../factors/writing.md) |
-| `factors/common/` | `math`, `cheirality`, `group_point`, `validate` | [Common Utilities](../factors/common.md) |
-| `factors/pose/` | `BetweenFactor`, the priors, `Relative4DofFactor` | [Pose and Prior Factors](../factors/pose.md) |
-| `factors/visual/` | the seventeen visual factors, geometry and photometric | [Visual Geometry](../factors/visual-geometry.md), [Photometric](../factors/visual-photometric.md) |
-| `factors/imu/` | preintegration, the two groups, gravity and scale | [IMU Factors](../factors/imu.md) |
-| `factors/lidar/` | the plane, field and GICP factors; the affine action | [LiDAR Factors](../factors/lidar.md) |
+| `factors/common/` | `math`, `cheirality`, `group_point`, `validate`, `conformance` | [Common Utilities](../factors/common.md) |
+| `factors/pose/` | `BetweenFactor`, the priors, `Relative4DofFactor`, `HandEyeClosureFactor`, `RotationClosureFactor` | [Pose and Prior Factors](../factors/pose.md) |
+| `factors/visual/` | the 23 visual factors (19 geometry + 4 photometric) | [Visual Geometry](../factors/visual-geometry.md), [Photometric](../factors/visual-photometric.md) |
+| `factors/imu/` | `se23` / `sgal3` factors, `CalibratedCombinedImuFactor`, `GyroSeries` | [IMU Factors](../factors/imu.md) |
+| `factors/lidar/` | the plane, field, GICP, and extrinsic factors; the affine action | [LiDAR Factors](../factors/lidar.md) |
 | `factors/ranging/` | range and bearing factors | [Range and Bearing](../factors/ranging.md) |
 | `factors/motion/` | nonholonomic, planar, stationarity | [Motion Model Factors](../factors/motion.md) |
 | `factors/navigation/` | GPS, raw GNSS, barometric, attitude | [Navigation Factors](../factors/navigation.md) |
@@ -62,17 +63,17 @@ in one step.
 
 | Family | Files | What is in them |
 |---|---|---|
-| pose | `between.rs`, `prior.rs`, `partial_prior.rs`, `relative_4dof.rs` | the between edge, the tangent-space and ambient priors, the partial priors, the 4-DoF edge |
-| visual — geometry | `projection.rs`, `smart_projection.rs`, `homogeneous_point.rs`, `depth.rs`, `inverse_depth.rs`, `inverse_depth_plane.rs`, `inverse_depth_bearing.rs`, `stereo.rs`, `stereo_inverse_range.rs`, `essential_matrix.rs`, `extrinsic_projection.rs`, `time_offset_projection.rs` | the pixel, bearing, depth and epipolar factors, and the two calibration factors |
+| pose | `between.rs`, `prior.rs`, `partial_prior.rs`, `relative_4dof.rs`, `hand_eye.rs`, `rotation_closure.rs` | the between edge, the tangent-space and ambient priors, the partial priors, the 4-DoF edge, hand-eye and rotation closures |
+| visual — geometry | `projection.rs`, `smart_projection.rs`, `homogeneous_point.rs`, `depth.rs`, `inverse_depth.rs`, `inverse_depth_plane.rs`, `inverse_depth_bearing.rs`, `stereo.rs`, `stereo_inverse_range.rs`, `essential_matrix.rs`, `sampson_essential.rs`, `bearing_reprojection.rs`, `extrinsic_projection.rs`, `time_offset_projection.rs`, `rig_projection.rs` | the pixel, bearing, depth, epipolar, and rig calibration factors |
 | visual — photometric | `photometric_patch.rs`, `photometric_two_view.rs`, `photometric_inverse_range.rs` | the patch, two-view and map-point factors, with the image and weight types |
-| IMU | `preintegration.rs`, `types.rs`, `bias.rs`, `se23/factors.rs`, `se23/gravity.rs`, `sgal3/factors.rs` | the integration, the parameters, the random-walk edge, the two groups, and the gravity/scale wrappers |
-| LiDAR | `action.rs`, `plane.rs`, `map_plane.rs`, `map_planes.rs`, `plane_bundle.rs`, `plane_moments.rs`, `point_to_point.rs`, `gicp.rs`, `distance_field.rs`, `edge.rs`, `submap_field.rs` | the affine action, the plane family, the point factors, GICP, and the distance-field and submap factors |
-| ranging | `range.rs`, `bearing.rs` | the three range factors and the two bearing factors |
-| motion | `nonholonomic.rs`, `planar.rs`, `zero_velocity.rs` | the vehicle and stationarity factors |
-| navigation | `gps.rs`, `gps_velocity.rs`, `gnss_raw.rs`, `barometric.rs`, `attitude.rs` | the position, velocity, raw-observable, height and attitude factors |
-| marginal | `marginal_prior.rs` | the linear container |
+| IMU | `common.rs`, `bias.rs`, `gyro_series.rs`, `se23/factors.rs`, `se23/gravity.rs`, `sgal3/factors.rs` | shared helpers, random-walk edge, `GyroSeries`, `se23`/`sgal3` factors, `CalibratedCombinedImuFactor`, and gravity/scale wrappers |
+| LiDAR | `action.rs`, `extrinsic.rs`, `plane.rs`, `map_plane.rs`, `map_planes.rs`, `plane_bundle.rs`, `plane_moments.rs`, `point_to_point.rs`, `gicp.rs`, `distance_field.rs`, `edge.rs`, `submap_field.rs` | the affine action, extrinsic factors, the plane family, the point factors, GICP, and the distance-field and submap factors |
+| ranging | `range.rs`, `bearing.rs` | the three range factors and `BearingFactor` |
+| motion | `nonholonomic.rs`, `nonholonomic_extrinsic.rs`, `planar.rs`, `zero_velocity.rs` | the vehicle, extrinsic, and stationarity factors |
+| navigation | `gps.rs`, `gps_velocity.rs`, `gnss_raw.rs`, `barometric.rs`, `attitude.rs` | the position, velocity, raw-observable (`PseudorangeFactor`, `DopplerFactor`, `DopplerStateFactor`), height and attitude factors |
+| marginal | `marginal_prior.rs` | `MarginalPriorFactor` and `MarginalPriorFactorT` |
 | decorators | `aggregate.rs`, `held.rs`, `offset.rs`, `projected.rs` | the four wrappers |
-| shared | `common/math.rs`, `common/cheirality.rs`, `common/group_point.rs`, `common/validate.rs`, `common/test_utils.rs` | the shared kernels |
+| shared | `common/math.rs`, `common/cheirality.rs`, `common/group_point.rs`, `common/validate.rs`, `common/conformance.rs`, `common/test_utils.rs` | the shared kernels and conformance tests |
 
 </div>
 
@@ -90,7 +91,6 @@ in one step.
 | `sparse/schur/explicit.rs`, `sparse/schur/implicit.rs`, `sparse/schur/chunk_eliminator.rs` | the two Schur flavours and the chunked elimination |
 | `schur/partition.rs`, `schur/ordering.rs`, `schur/preconditioner.rs`, `schur/pcg.rs`, `schur/jacobian_ops.rs` | the partition, the ordering, the preconditioners, the PCG, and the Jacobian kernels |
 | `covariance.rs` | `Covariance`, `CovarianceOptions`, the two inversion strategies |
-| `utils.rs` | the two deprecated sparse/dense converters |
 | `regularization.rs` | internal regularization helpers |
 
 </div>
@@ -103,13 +103,12 @@ in one step.
 | Path | Contents |
 |---|---|
 | `crates/apex-manifolds/` | the Lie groups and their Jacobians — its own cookbook |
-| `crates/apex-camera-models/` | the camera projections — its own cookbook |
-| `crates/apex-io/` | the recording formats — its own cookbook |
+| apex-sensor-models (separate repository) | the camera, IMU and LiDAR sensor models — its own cookbook |
+| apex-io (separate repository) | the recording formats — its own cookbook |
 | `benches/` | the criterion benches: pose graphs, bundle adjustment, micro-kernels, window kernels |
-| `tests/` | the integration suites (the multi-sensor one is `factor_integration.rs`) |
+| `tests/` | the integration suites (`factor_integration.rs`, `factor_coverage.rs`) |
 | `doc/performance.md` | the full benchmark tables, with the methodology |
 | `doc/factors.md`, `doc/factor-catalog.md` | the older documentation surface — see the catch |
-| `analysis/` | the measurement write-ups behind the presets and the forcing sequence |
 
 </div>
 
@@ -150,12 +149,12 @@ by hand.
 </div>
 
 <div class="apx-note">
-<span class="apx-title">Note — the `analysis/` directory is where the presets come from</span>
+<span class="apx-title">Note — measurements behind the presets</span>
 
-The optimiser presets, the forcing-sequence parameter $\\eta$ and the
-"uniform damping is faster for 2D pose graphs" claim are not folklore: they
-are measurements, and the write-ups are in `analysis/` and in the comments of
-the code that uses them. A chapter that quotes a number should be able to
-point at the sweep that produced it.
+The optimiser presets, the forcing-sequence parameter $\eta$ and the
+"uniform damping is faster for 2D pose graphs" claim are measured results
+documented in `doc/performance.md` and in the comments of `optimizer/` and
+`linalg/schur/`. A chapter that quotes a number should be able to point at the
+sweep that produced it.
 
 </div>

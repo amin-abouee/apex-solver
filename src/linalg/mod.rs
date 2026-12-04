@@ -149,8 +149,8 @@ impl Damping {
         if !min_diagonal.is_finite() || min_diagonal <= 0.0 {
             return Err(invalid("min_diagonal", "finite and positive", min_diagonal));
         }
-        if max_diagonal.is_nan() || max_diagonal <= 0.0 {
-            return Err(invalid("max_diagonal", "positive", max_diagonal));
+        if !max_diagonal.is_finite() || max_diagonal <= 0.0 {
+            return Err(invalid("max_diagonal", "finite and positive", max_diagonal));
         }
         if min_diagonal > max_diagonal {
             return Err(LinAlgError::DampingRange {
@@ -630,5 +630,14 @@ mod tests {
             missing.to_string(),
             "explicit Schur solver used before it was initialized"
         );
+    }
+
+    #[test]
+    fn damping_rejects_non_finite_or_non_positive_max_diagonal() {
+        assert!(Damping::new(1.0, 1e-6, f64::INFINITY).is_err());
+        assert!(Damping::new(1.0, 1e-6, f64::NEG_INFINITY).is_err());
+        assert!(Damping::new(1.0, 1e-6, f64::NAN).is_err());
+        assert!(Damping::new(1.0, 1e-6, 0.0).is_err());
+        assert!(Damping::new(1.0, 1e-6, 1e6).is_ok());
     }
 }

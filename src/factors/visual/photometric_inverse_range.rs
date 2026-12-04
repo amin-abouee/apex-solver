@@ -82,7 +82,7 @@ use apex_manifolds::util::skew;
 use crate::core::variable::ManifoldVariable;
 use crate::error::ErrorLogging;
 use crate::factors::common::validate::{
-    expect_block_sizes, expect_finite, expect_image, expect_positive,
+    expect_count, expect_finite, expect_image, expect_manifold, expect_positive, expect_size,
 };
 use crate::factors::{Factor, FactorError, FactorResult};
 
@@ -467,11 +467,16 @@ impl<G: RigidPose + Send + Sync + 'static> Factor for PhotometricInverseRangeFac
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
-        expect_block_sizes(
-            variables,
-            &[G::REP_SIZE, G::REP_SIZE, SE3::REP_SIZE, 1, 2, 2, 1],
-            "PhotometricInverseRangeFactor expects [host pose, target pose, SE3 T_SC, Rn(1) rho, Rn(2) aff_host, Rn(2) aff_target, Rn(1) scale]",
-        )
+        const FACTOR: &str = "PhotometricInverseRangeFactor";
+        expect_count(variables, 7, FACTOR)?;
+        expect_manifold(variables[0], 0, G::NAME, FACTOR)?;
+        expect_manifold(variables[1], 1, G::NAME, FACTOR)?;
+        expect_manifold(variables[2], 2, SE3::NAME, FACTOR)?;
+        for (block, expected) in [(3, 1), (4, 2), (5, 2), (6, 1)] {
+            expect_manifold(variables[block], block, "Rn", FACTOR)?;
+            expect_size(variables[block], block, expected, FACTOR)?;
+        }
+        Ok(())
     }
 }
 
@@ -523,8 +528,8 @@ impl Factor for AffinePriorFactor {
         }
         if let Some(mut jac) = jacobian {
             jac.fill(0.0);
-            for i in 0..2 {
-                *jac.rb_mut().get_mut(i, i) = self.sqrt_lambda[i];
+            for (i, &w) in self.sqrt_lambda.iter().enumerate() {
+                *jac.rb_mut().get_mut(i, i) = w;
             }
         }
     }
@@ -542,7 +547,10 @@ impl Factor for AffinePriorFactor {
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
-        expect_block_sizes(variables, &[2], "AffinePriorFactor expects [Rn(2) affine]")
+        const FACTOR: &str = "AffinePriorFactor";
+        expect_count(variables, 1, FACTOR)?;
+        expect_manifold(variables[0], 0, "Rn", FACTOR)?;
+        expect_size(variables[0], 0, 2, FACTOR)
     }
 }
 

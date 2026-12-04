@@ -10,7 +10,11 @@ use crate::core::VarKey;
 use crate::core::problem::Problem;
 use crate::core::variable::ManifoldVariable;
 use crate::error::ErrorLogging;
-use crate::linalg::{self, JacobianMode, LinearSolver, SparseMode};
+use crate::linalg::{
+    self, DenseCholeskySolver, DenseMode, DenseQRSolver, ExplicitDenseSchur, ExplicitSchurVariant,
+    ExplicitSparseSchur, ImplicitSparseSchur, JacobianMode, LinearSolver, LinearSolverType,
+    SchurPreconditioner, SparseCholeskySolver, SparseMode, SparseQRSolver, StructureAware,
+};
 use crate::linearizer::SymbolicStructure;
 use faer::{Mat, MatRef};
 use slotmap::{SecondaryMap, SlotMap};
@@ -37,7 +41,7 @@ pub use crate::observers::{OptObserver, OptObserverVec};
 pub use crate::linearizer::AssemblyBackend;
 
 /// Type of optimization solver algorithm to use
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum OptimizerType {
     /// Levenberg-Marquardt algorithm (robust, adaptive damping)
     #[default]
@@ -265,7 +269,7 @@ impl Display for OptimizationStatus {
 }
 
 /// Result of a solver execution.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct SolverResult<T> {
     /// Final parameters
     pub parameters: T,
@@ -693,10 +697,14 @@ pub fn check_convergence(params: &ConvergenceParams) -> Option<OptimizationStatu
 
     // Parameter and cost criteria (only after first iteration)
     if params.iteration > 0 {
-        // Parameter Change Tolerance (xtol)
+        // Parameter Change Tolerance (xtol). Setting `parameter_tolerance == 0.0`
+        // disables this check cleanly, matching `cost_tolerance == 0.0` (where a
+        // strict `<` with non-negative `relative_cost_change` never triggers).
         let relative_step_tolerance =
             params.parameter_tolerance * (params.parameter_norm + params.parameter_tolerance);
-        if params.parameter_update_norm <= relative_step_tolerance {
+        if params.parameter_tolerance > 0.0
+            && params.parameter_update_norm <= relative_step_tolerance
+        {
             return Some(OptimizationStatus::ParameterToleranceReached);
         }
 
@@ -947,45 +955,14 @@ pub struct IterationReport {
     pub step_quality: Option<f64>,
 }
 
-/// Notify observers with current optimization state (sparse path).
+/// Notify observers with current optimization state (generic over assembly mode).
 ///
-/// This is the common observer notification pattern used by all three optimizers.
-pub fn notify_observers(
-    observers: &mut OptObserverVec,
-    variables: &SlotMap<VarKey, Box<dyn ManifoldVariable>>,
-    report: IterationReport,
-    linear_solver: &dyn LinearSolver<SparseMode>,
-) {
-    let IterationReport {
-        iteration,
-        cost,
-        gradient_norm,
-        damping,
-        step_norm,
-        step_quality,
-    } = report;
-    observers.set_iteration_metrics(cost, gradient_norm, damping, step_norm, step_quality);
-
-    // Backends that eliminate straight from J never materialize JᵀJ, so the
-    // matrix view is best-effort; the gradient is always available.
-    if !observers.is_empty()
-        && let Some(gradient) = linear_solver.get_gradient()
-    {
-        observers.set_matrix_data(linear_solver.get_hessian().cloned(), Some(gradient.clone()));
-    }
-
-    observers.notify(variables, iteration);
-}
-
-/// Notify observers with current optimization state (generic path).
-///
-/// For dense mode, the Hessian is converted to sparse for observer compatibility.
-/// This is acceptable since observers are for visualization/debugging, not the hot path.
+/// Only populates matrix diagnostics when at least one observer is attached.
 pub fn notify_observers_generic<M: AssemblyBackend>(
     observers: &mut OptObserverVec,
     variables: &SlotMap<VarKey, Box<dyn ManifoldVariable>>,
     report: IterationReport,
-    _linear_solver: &dyn LinearSolver<M>,
+    linear_solver: &dyn LinearSolver<M>,
 ) {
     let IterationReport {
         iteration,
@@ -996,9 +973,123 @@ pub fn notify_observers_generic<M: AssemblyBackend>(
         step_quality,
     } = report;
     observers.set_iteration_metrics(cost, gradient_norm, damping, step_norm, step_quality);
-    // Skip matrix data for generic path since observers expect sparse Hessian.
-    // Observer matrix visualization is optional and only used for debugging.
+    if !observers.is_empty()
+        && let Some(gradient) = linear_solver.get_gradient()
+    {
+        let hessian = linear_solver.get_hessian().and_then(M::hessian_as_sparse);
+        observers.set_matrix_data(hessian, Some(gradient.clone()));
+    }
     observers.notify(variables, iteration);
+}
+
+/// Linear-solver configuration fields shared by all three optimizer dispatchers.
+pub(crate) struct DispatchLinearConfig {
+    pub linear_solver_type: LinearSolverType,
+    pub schur_variant: ExplicitSchurVariant,
+    pub schur_preconditioner: SchurPreconditioner,
+    pub schur_cg_max_iterations: usize,
+    pub schur_cg_tolerance: f64,
+    pub schur_cg_q_tolerance: f64,
+}
+
+/// Callback implemented by each optimizer to run its iteration loop under mode `M`.
+pub(crate) trait OptimizeRunner {
+    fn run_with_mode<M: AssemblyBackend>(
+        &mut self,
+        problem: &mut Problem,
+        linear_solver: &mut dyn LinearSolver<M>,
+        state: InitializedState,
+    ) -> OptimizeResult;
+}
+
+/// Shared `optimize()` dispatch for Levenberg-Marquardt, Gauss-Newton, and Dog Leg.
+pub(crate) fn dispatch_optimize<R: OptimizeRunner>(
+    optimizer_name: &'static str,
+    problem: &mut Problem,
+    config: &DispatchLinearConfig,
+    runner: &mut R,
+) -> OptimizeResult {
+    if matches!(
+        config.linear_solver_type,
+        LinearSolverType::ExplicitSparseSchur | LinearSolverType::ImplicitSparseSchur
+    ) {
+        problem.group_rows_for_elimination();
+    }
+
+    let state = initialize_optimization_state(problem)?;
+
+    match problem.jacobian_mode {
+        JacobianMode::Dense => match config.linear_solver_type {
+            LinearSolverType::DenseQR => {
+                let mut solver = DenseQRSolver::new();
+                runner.run_with_mode::<DenseMode>(problem, &mut solver, state)
+            }
+            LinearSolverType::DenseCholesky => {
+                let mut solver = DenseCholeskySolver::new();
+                runner.run_with_mode::<DenseMode>(problem, &mut solver, state)
+            }
+            LinearSolverType::ExplicitDenseSchur => {
+                let mut solver = ExplicitDenseSchur::new();
+                solver.initialize_structure(
+                    &state.variables,
+                    &state.variable_index_map,
+                    &problem.schur_landmark_keys,
+                )?;
+                runner.run_with_mode::<DenseMode>(problem, &mut solver, state)
+            }
+            other => Err(OptimizerError::UnsupportedSolver {
+                optimizer: optimizer_name,
+                mode: "dense",
+                supported: "DenseCholesky, DenseQR and ExplicitDenseSchur",
+                requested: other,
+            }
+            .log()),
+        },
+        JacobianMode::Sparse => match config.linear_solver_type {
+            LinearSolverType::SparseQR => {
+                let mut solver = SparseQRSolver::new();
+                runner.run_with_mode::<SparseMode>(problem, &mut solver, state)
+            }
+            LinearSolverType::SparseCholesky => {
+                let mut solver = SparseCholeskySolver::new();
+                runner.run_with_mode::<SparseMode>(problem, &mut solver, state)
+            }
+            LinearSolverType::ExplicitSparseSchur => {
+                let mut solver = ExplicitSparseSchur::new()
+                    .with_variant(config.schur_variant)
+                    .with_preconditioner(config.schur_preconditioner)
+                    .with_cg_params(config.schur_cg_max_iterations, config.schur_cg_tolerance)
+                    .with_cg_q_tolerance(config.schur_cg_q_tolerance);
+                solver.initialize_structure(
+                    &state.variables,
+                    &state.variable_index_map,
+                    &problem.schur_landmark_keys,
+                )?;
+                runner.run_with_mode::<SparseMode>(problem, &mut solver, state)
+            }
+            LinearSolverType::ImplicitSparseSchur => {
+                let mut solver = ImplicitSparseSchur::with_config(
+                    config.schur_cg_max_iterations,
+                    config.schur_cg_tolerance,
+                    config.schur_preconditioner,
+                )
+                .with_cg_q_tolerance(config.schur_cg_q_tolerance);
+                solver.initialize_structure(
+                    &state.variables,
+                    &state.variable_index_map,
+                    &problem.schur_landmark_keys,
+                )?;
+                runner.run_with_mode::<SparseMode>(problem, &mut solver, state)
+            }
+            other => Err(OptimizerError::UnsupportedSolver {
+                optimizer: optimizer_name,
+                mode: "sparse",
+                supported: "SparseCholesky, SparseQR, ExplicitSparseSchur and ImplicitSparseSchur",
+                requested: other,
+            }
+            .log()),
+        },
+    }
 }
 
 /// Process Jacobian with Jacobi scaling (generic over assembly mode).
@@ -1091,20 +1182,28 @@ pub struct OptimizerSummary {
 
 impl Display for OptimizerSummary {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        let converged = matches!(
-            self.convergence_status,
-            OptimizationStatus::Converged
-                | OptimizationStatus::CostToleranceReached
-                | OptimizationStatus::GradientToleranceReached
-                | OptimizationStatus::ParameterToleranceReached
-        );
-
         writeln!(f, "{} Final Result", self.optimizer_name)?;
 
-        if converged {
-            writeln!(f, "CONVERGED ({:?})", self.convergence_status)?;
-        } else {
-            writeln!(f, "DIVERGED ({:?})", self.convergence_status)?;
+        match self.convergence_status {
+            OptimizationStatus::Converged
+            | OptimizationStatus::CostToleranceReached
+            | OptimizationStatus::GradientToleranceReached
+            | OptimizationStatus::ParameterToleranceReached
+            | OptimizationStatus::MinCostThresholdReached => {
+                writeln!(f, "CONVERGED ({:?})", self.convergence_status)?;
+            }
+            OptimizationStatus::MaxIterationsReached
+            | OptimizationStatus::Timeout
+            | OptimizationStatus::UserTerminated
+            | OptimizationStatus::TrustRegionRadiusTooSmall
+            | OptimizationStatus::StalledNoProgress => {
+                writeln!(f, "TERMINATED ({:?})", self.convergence_status)?;
+            }
+            OptimizationStatus::NumericalFailure
+            | OptimizationStatus::IllConditionedJacobian
+            | OptimizationStatus::InvalidNumericalValues => {
+                writeln!(f, "DIVERGED ({:?})", self.convergence_status)?;
+            }
         }
 
         writeln!(f)?;
@@ -1904,6 +2003,29 @@ mod tests {
         assert_eq!(state.total_dof, 1);
         Ok(())
     }
+
+    #[test]
+    fn zero_parameter_tolerance_disables_xtol_termination() {
+        let params = ConvergenceParams {
+            iteration: 2,
+            current_cost: 10.0,
+            new_cost: 9.0,
+            parameter_norm: 100.0,
+            parameter_update_norm: 0.0,
+            gradient_norm: 1.0,
+            elapsed: Duration::from_millis(1),
+            step_accepted: true,
+            max_iterations: 100,
+            gradient_tolerance: 1e-12,
+            parameter_tolerance: 0.0,
+            cost_tolerance: 0.0,
+            min_cost_threshold: None,
+            timeout: None,
+            trust_region_radius: None,
+            min_trust_region_radius: None,
+        };
+        assert_eq!(check_convergence(&params), None);
+    }
 }
 
 #[cfg(test)]
@@ -1928,5 +2050,46 @@ mod finite_step_tests {
                 })
             ));
         }
+    }
+
+    #[test]
+    fn optimizer_summary_classifies_statuses_accurately() {
+        let make = |status| OptimizerSummary {
+            optimizer_name: "Test",
+            initial_cost: 10.0,
+            final_cost: 1.0,
+            iterations: 3,
+            successful_steps: Some(3),
+            unsuccessful_steps: Some(0),
+            average_cost_reduction: 3.0,
+            max_gradient_norm: 1.0,
+            final_gradient_norm: 1e-6,
+            max_parameter_update_norm: 1.0,
+            final_parameter_update_norm: 1e-6,
+            total_time: Duration::from_millis(5),
+            average_time_per_iteration: Duration::from_millis(1),
+            iteration_history: Vec::new(),
+            convergence_status: status,
+            final_damping: None,
+            final_trust_region_radius: None,
+            rho: None,
+        };
+        assert!(
+            make(OptimizationStatus::MinCostThresholdReached)
+                .to_string()
+                .contains("CONVERGED")
+        );
+        assert!(
+            make(OptimizationStatus::MaxIterationsReached)
+                .to_string()
+                .contains("TERMINATED")
+        );
+        assert!(
+            make(OptimizationStatus::NumericalFailure)
+                .to_string()
+                .contains("DIVERGED")
+        );
+        // OptimizerType derives Debug
+        assert!(!format!("{:?}", OptimizerType::LevenbergMarquardt).is_empty());
     }
 }

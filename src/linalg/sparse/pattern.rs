@@ -17,6 +17,33 @@
 
 use faer::sparse::{SparseColMat, SymbolicSparseColMatRef};
 
+use crate::error::ErrorLogging;
+use crate::linalg::{LinAlgError, LinAlgResult};
+
+/// Reuse a cached symbolic factorization when the matrix sparsity pattern
+/// matches `fingerprint`; otherwise compute `build` and update the cache.
+pub(crate) fn get_or_build_symbolic<S: Clone>(
+    cache: &mut Option<(PatternFingerprint, S)>,
+    fingerprint: PatternFingerprint,
+    build: impl FnOnce() -> Result<S, faer::sparse::FaerError>,
+    context: &'static str,
+) -> LinAlgResult<S> {
+    if let Some((cached_fp, sym)) = cache.as_ref()
+        && *cached_fp == fingerprint
+    {
+        return Ok(sym.clone());
+    }
+    let sym = build().map_err(|e| {
+        LinAlgError::Symbolic {
+            context,
+            source: e.into(),
+        }
+        .log()
+    })?;
+    *cache = Some((fingerprint, sym.clone()));
+    Ok(sym)
+}
+
 /// Fold one value into an FNV-1a hash.
 ///
 /// Values are pre-mixed with a golden-ratio multiply because raw structural

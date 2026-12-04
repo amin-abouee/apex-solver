@@ -45,6 +45,8 @@ use std::rc::Rc;
 
 use nalgebra::{Matrix3, SMatrix, SymmetricEigen, Vector3};
 
+use apex_sensor_models::lidar::Moments;
+
 use apex_manifolds::capability::ActsOnPoints3;
 
 use crate::core::variable::ManifoldVariable;
@@ -56,130 +58,39 @@ use crate::factors::{Factor, FactorError, FactorResult, NormalBlocks};
 
 use super::action::{Action, ActionJacobian, MAX_DOF, cached_action};
 
-/// Smallest gap between the two smallest scatter eigenvalues for a defined
-/// normal.
+/// Smallest relative gap between the two smallest scatter eigenvalues for a
+/// defined normal in [`smallest_axis`].
 const MIN_EIGEN_GAP: f64 = 1e-14;
 
-/// First and second moments of a point set: `N`, `Σp`, `Σp·pᵀ`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PointMoments {
-    /// Number of points.
-    pub count: f64,
-    /// `Σ p`.
-    pub sum: Vector3<f64>,
-    /// `Σ p·pᵀ`.
-    pub outer: Matrix3<f64>,
+/// The moments centred on their mean: `(N, μ, S, Lᵀ)` with `S` the centred
+/// scatter `Σ(s−μ)(s−μ)ᵀ` and `L·Lᵀ = S`. `None` without points.
+fn centred(moments: &Moments) -> Option<Centred> {
+    let (mean, scatter) = moments.mean_and_scatter()?;
+    let scatter = scatter * moments.count;
+    let eigen = SymmetricEigen::new(scatter);
+    let mut root = Matrix3::zeros();
+    for k in 0..3 {
+        let scale = eigen.eigenvalues[k].max(0.0).sqrt();
+        root.row_mut(k)
+            .copy_from(&(eigen.eigenvectors.column(k).transpose() * scale));
+    }
+    Some(Centred {
+        count: moments.count,
+        mean,
+        scatter,
+        root,
+    })
 }
 
-impl Default for PointMoments {
-    fn default() -> Self {
-        Self {
-            count: 0.0,
-            sum: Vector3::zeros(),
-            outer: Matrix3::zeros(),
-        }
-    }
-}
-
-impl PointMoments {
-    /// The moments of `points`.
-    pub fn from_points<'a>(points: impl IntoIterator<Item = &'a Vector3<f64>>) -> Self {
-        let mut moments = Self::default();
-        for point in points {
-            moments.push(point);
-        }
-        moments
-    }
-
-    /// Add one point.
-    pub fn push(&mut self, point: &Vector3<f64>) {
-        self.count += 1.0;
-        self.sum += point;
-        self.outer += point * point.transpose();
-    }
-
-    /// Merge another point set.
-    pub fn merge(&mut self, other: &Self) {
-        self.count += other.count;
-        self.sum += other.sum;
-        self.outer += other.outer;
-    }
-
-    /// The moments of the points carried by `p ↦ A·p + b`.
-    pub fn transformed(&self, a: &Matrix3<f64>, b: &Vector3<f64>) -> Self {
-        let a_sum = a * self.sum;
-        Self {
-            count: self.count,
-            sum: a_sum + b * self.count,
-            outer: a * self.outer * a.transpose()
-                + a_sum * b.transpose()
-                + b * a_sum.transpose()
-                + b * b.transpose() * self.count,
-        }
-    }
-
-    /// Mean and scatter (`Σ(p − μ)(p − μ)ᵀ / N`); `None` without points.
-    pub fn mean_and_scatter(&self) -> Option<(Vector3<f64>, Matrix3<f64>)> {
-        if self.count <= 0.0 {
-            return None;
-        }
-        let mean = self.sum / self.count;
-        let scatter = self.outer / self.count - mean * mean.transpose();
-        Some((mean, (scatter + scatter.transpose()) * 0.5))
-    }
-
-    /// The best-fit plane `(n, d)` with `nᵀp + d = 0`, and the scatter's
-    /// eigenvalues in ascending order. `None` for fewer than three points or
-    /// no unique normal.
-    pub fn plane(&self) -> Option<(Vector3<f64>, f64, [f64; 3])> {
-        if self.count < 3.0 {
-            return None;
-        }
-        let (mean, scatter) = self.mean_and_scatter()?;
-        let eigen = SymmetricEigen::new(scatter);
-        let mut order = [0, 1, 2];
-        order.sort_by(|&a, &b| eigen.eigenvalues[a].total_cmp(&eigen.eigenvalues[b]));
-        let values = order.map(|k| eigen.eigenvalues[k]);
-        if values[1] - values[0] < MIN_EIGEN_GAP {
-            return None;
-        }
-        let normal = eigen.eigenvectors.column(order[0]).into_owned();
-        Some((normal, -normal.dot(&mean), values))
-    }
-
-    /// The moments centred on their mean: `(N, μ, S)` with `S` the centred
-    /// scatter `Σ(s−μ)(s−μ)ᵀ`. `None` without points.
-    fn centred(&self) -> Option<Centred> {
-        let (mean, scatter) = self.mean_and_scatter()?;
-        Some(Centred {
-            count: self.count,
-            mean,
-            scatter: scatter * self.count,
-        })
-    }
-}
-
-/// A point set centred on its mean, with its scatter.
+/// A point set centred on its mean, with its scatter and precomputed Cholesky/eigen root.
 #[derive(Clone, Copy, Debug)]
 struct Centred {
     count: f64,
     mean: Vector3<f64>,
     /// `S = Σ(s−μ)(s−μ)ᵀ`.
     scatter: Matrix3<f64>,
-}
-
-impl Centred {
     /// `Lᵀ` with `L·Lᵀ = S`: the residual rows of [`Factor::linearize`].
-    fn root(&self) -> Matrix3<f64> {
-        let eigen = SymmetricEigen::new(self.scatter);
-        let mut root = Matrix3::zeros();
-        for k in 0..3 {
-            let scale = eigen.eigenvalues[k].max(0.0).sqrt();
-            root.row_mut(k)
-                .copy_from(&(eigen.eigenvectors.column(k).transpose() * scale));
-        }
-        root
-    }
+    root: Matrix3<f64>,
 }
 
 /// One plane over several frames, from per-frame point moments; see the
@@ -207,7 +118,7 @@ impl<G: ActsOnPoints3> LidarPlaneMomentFactor<G> {
     /// A group without a 3-D point action, no frame, a frame without points,
     /// fewer than three points in all, non-finite moments, or a `sigma` that
     /// is not finite and positive.
-    pub fn new(frames: Vec<PointMoments>, fixed: PointMoments, sigma: f64) -> FactorResult<Self> {
+    pub fn new(frames: Vec<Moments>, fixed: Moments, sigma: f64) -> FactorResult<Self> {
         let name = "LidarPlaneMomentFactor";
         expect_group_dof(name, G::NAME, G::DOF, MAX_DOF)?;
         expect_at_least(name, "frame count", frames.len(), 1)?;
@@ -230,7 +141,7 @@ impl<G: ActsOnPoints3> LidarPlaneMomentFactor<G> {
             }
             .log());
         }
-        let finite = |m: &PointMoments| {
+        let finite = |m: &Moments| {
             m.count.is_finite()
                 && m.sum.iter().all(|v| v.is_finite())
                 && m.outer.iter().all(|v| v.is_finite())
@@ -245,7 +156,7 @@ impl<G: ActsOnPoints3> LidarPlaneMomentFactor<G> {
         expect_positive(name, "sigma", sigma)?;
         let frames = frames
             .iter()
-            .map(PointMoments::centred)
+            .map(centred)
             .collect::<Option<Vec<_>>>()
             .ok_or_else(|| {
                 FactorError::Degenerate {
@@ -256,7 +167,7 @@ impl<G: ActsOnPoints3> LidarPlaneMomentFactor<G> {
             })?;
         Ok(Self {
             frames,
-            fixed: fixed.centred(),
+            fixed: centred(&fixed),
             sigma,
             group: PhantomData,
         })
@@ -352,11 +263,7 @@ impl<G: ActsOnPoints3 + Send + Sync + 'static> Factor for LidarPlaneMomentFactor
         let dof = G::DOF;
         let mut jac = jacobian;
         if let Some(jac) = jac.as_mut() {
-            for row in 0..jac.nrows() {
-                for col in 0..jac.ncols() {
-                    *jac.rb_mut().get_mut(row, col) = 0.0;
-                }
-            }
+            jac.rb_mut().fill(0.0);
         }
         let (actions, plane) = self.fit(params);
         let Some((normal, offset)) = plane else {
@@ -366,16 +273,15 @@ impl<G: ActsOnPoints3 + Send + Sync + 'static> Factor for LidarPlaneMomentFactor
         let information = 1.0 / self.sigma;
         for (block, (action, frame)) in actions.iter().zip(&self.frames).enumerate() {
             let (a, b, columns) = &**action;
-            let root = frame.root();
             let a_n = a.transpose() * normal;
-            let spread = root * a_n * information;
+            let spread = frame.root * a_n * information;
             let root_n = frame.count.sqrt();
             let along = normal.dot(&(a * frame.mean + b)) + offset;
             residual[4 * block..4 * block + 3].copy_from_slice(spread.as_slice());
             residual[4 * block + 3] = root_n * along * information;
             if let Some(jac) = jac.as_mut() {
                 let (d_an, d_along) = Self::derivatives(columns, &normal, &frame.mean);
-                let d_spread = root * d_an * information;
+                let d_spread = frame.root * d_an * information;
                 for col in 0..dof {
                     for k in 0..3 {
                         *jac.rb_mut().get_mut(4 * block + k, block * dof + col) =
@@ -392,7 +298,7 @@ impl<G: ActsOnPoints3 + Send + Sync + 'static> Factor for LidarPlaneMomentFactor
         let fixed_row = 4 * self.frames.len();
         match &self.fixed {
             Some(fixed) => {
-                let spread = fixed.root() * normal * information;
+                let spread = fixed.root * normal * information;
                 residual[fixed_row..fixed_row + 3].copy_from_slice(spread.as_slice());
                 residual[fixed_row + 3] =
                     fixed.count.sqrt() * (normal.dot(&fixed.mean) + offset) * information;
@@ -459,7 +365,7 @@ impl<G: ActsOnPoints3 + Send + Sync + 'static> Factor for LidarPlaneMomentFactor
         expect_manifolds(
             variables,
             &vec![G::NAME; self.frames.len()],
-            "LidarPlaneMomentFactor expects one pose per frame",
+            "LidarPlaneMomentFactor",
         )
     }
 }
@@ -486,9 +392,9 @@ mod tests {
             poses
                 .iter()
                 .enumerate()
-                .map(|(seed, p)| PointMoments::from_points(&plane_points(p, seed)))
+                .map(|(seed, p)| Moments::from_points(&plane_points(p, seed)))
                 .collect(),
-            PointMoments::from_points(&plane_points(&SE3::identity(), 7)),
+            Moments::from_points(&plane_points(&SE3::identity(), 7)),
             0.01,
         )?;
         let params: Vec<&[f64]> = poses.iter().map(|p| p.as_param_slice()).collect();
@@ -580,8 +486,8 @@ mod tests {
             .collect::<Vec<_>>();
         let sigma = 0.02;
         let factor = LidarPlaneMomentFactor::<G>::new(
-            frames.iter().map(PointMoments::from_points).collect(),
-            PointMoments::from_points(&fixed_points),
+            frames.iter().map(Moments::from_points).collect(),
+            Moments::from_points(&fixed_points),
             sigma,
         )?;
         // Perturb so the gradient is not zero.
@@ -612,9 +518,7 @@ mod tests {
             .flat_map(|(points, state)| points.iter().map(move |s| state.act(s, None, None)))
             .chain(fixed_points.iter().copied())
             .collect();
-        let (normal, offset, _) = PointMoments::from_points(&world)
-            .plane()
-            .ok_or("no plane")?;
+        let (normal, offset, _) = Moments::from_points(&world).plane().ok_or("no plane")?;
         let direct: f64 = world
             .iter()
             .map(|w| ((normal.dot(w) + offset) / sigma).powi(2))
@@ -707,9 +611,8 @@ mod tests {
         let p = pose(2.0);
         let a = p.rotation_so3().rotation_matrix() * 1.3;
         let b = p.translation();
-        let direct =
-            PointMoments::from_points(&points.iter().map(|s| a * s + b).collect::<Vec<_>>());
-        let carried = PointMoments::from_points(&points).transformed(&a, &b);
+        let direct = Moments::from_points(&points.iter().map(|s| a * s + b).collect::<Vec<_>>());
+        let carried = Moments::from_points(&points).transformed_affine(&a, &b);
         assert!((direct.sum - carried.sum).norm() < 1e-12);
         assert!((direct.outer - carried.outer).norm() < 1e-10);
         let (normal, offset, values) = carried.plane().ok_or("no plane")?;
@@ -723,7 +626,7 @@ mod tests {
     /// cost is `N·λ_min/σ²` to the digit.
     #[test]
     fn far_planes_keep_their_exact_cost() -> TestResult {
-        let moments = PointMoments {
+        let moments = Moments {
             count: 12.0,
             sum: Vector3::new(-241.60453252371218, -418.42991819175455, -6.515154650408839),
             outer: Matrix3::new(
@@ -752,11 +655,10 @@ mod tests {
         let translation = Vector3::new(0.5839251212596093, 0.7700903523873233, 0.9106204756308878);
         let state = SE3::new(translation, UnitQuaternion::from_matrix(&rotation));
         let sigma = 0.012247448713915891;
-        let factor =
-            LidarPlaneMomentFactor::<SE3>::new(vec![moments], PointMoments::default(), sigma)?;
+        let factor = LidarPlaneMomentFactor::<SE3>::new(vec![moments], Moments::default(), sigma)?;
         let mut residual = vec![0.0; factor.residual_dim()];
         factor.linearize(&[state.as_param_slice()], &mut residual, None);
-        let world = moments.transformed(
+        let world = moments.transformed_affine(
             &state.rotation_so3().rotation_matrix(),
             &state.translation(),
         );
@@ -772,15 +674,11 @@ mod tests {
 
     #[test]
     fn construction_rejects_bad_input() {
-        let one = PointMoments::from_points(&[Vector3::new(1.0, 0.0, 0.0)]);
+        let one = Moments::from_points(&[Vector3::new(1.0, 0.0, 0.0)]);
         assert!(LidarPlaneMomentFactor::<SE3>::new(vec![], one, 0.1).is_err());
-        assert!(
-            LidarPlaneMomentFactor::<SE3>::new(vec![one], PointMoments::default(), 0.1).is_err()
-        );
+        assert!(LidarPlaneMomentFactor::<SE3>::new(vec![one], Moments::default(), 0.1).is_err());
         assert!(LidarPlaneMomentFactor::<SE3>::new(vec![one, one, one], one, 0.0).is_err());
-        assert!(
-            LidarPlaneMomentFactor::<SE3>::new(vec![PointMoments::default()], one, 0.1).is_err()
-        );
+        assert!(LidarPlaneMomentFactor::<SE3>::new(vec![Moments::default()], one, 0.1).is_err());
         let factor = LidarPlaneMomentFactor::<SE3>::new(vec![one, one], one, 0.1);
         assert!(factor.is_ok_and(|f| f.frames() == 2 && (f.points() - 3.0).abs() < 1e-12));
     }

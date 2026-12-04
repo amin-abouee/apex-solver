@@ -12,16 +12,17 @@ consumer normally imports.
 
 | Type | Module | Wraps |
 |---|---|---|
-| `ApexSolverError` | crate root | every module error below, transparently |
+| `ApexSolverError` | crate root | every module error below, plus `ManifoldError`, `IoError`, `CameraModelError`, and `GyroError` |
 | `CoreError` | `core` | `FactorError`, `ManifoldError`, `LinearizerError` |
-| `FactorError` | `factors` | `CameraModelError`, `ManifoldError`, `PreintegrationError` |
+| `FactorError` | `factors` | `CameraModelError`, `ManifoldError`, `PreintegrationError`, `ImuError`, `GyroError` |
 | `LinearizerError` | `linearizer` | the faer failure behind a pattern copy |
 | `LinAlgError` | `linalg` | the faer failure behind a factorization |
 | `OptimizerError` | `optimizer` | `LinAlgError`, `CoreError`, `LinearizerError` |
 | `MarginalizationError` | `core::marginalization` | `FactorError`, `LinearizerError`, `CoreError` |
 | `CovarianceError` | `linalg::covariance` | `LinAlgError`, `LinearizerError` |
 | `ObserverError` | `observers` | the Rerun error |
-| `PreintegrationError` | `factors::imu` | — |
+| `PreintegrationError` / `ImuError` | `factors::imu` (re-exported from `apex_sensor_models::imu`) | — |
+| `GyroError` | `factors::imu::gyro_series` | — |
 
 </div>
 
@@ -99,10 +100,15 @@ The crate ships a small, opinionated `tracing` setup for its binaries and
 examples:
 
 ```rust
-init_logger();                            // INFO by default
+init_logger();                                         // INFO by default
 init_logger_with_level(Level::DEBUG);
-init_logger_with_directives("apex_solver=trace,info");
+init_logger_with_directives(Level::INFO, "apex_solver=trace,info");
 ```
+
+The underlying `init_with_filter` helper installs the subscriber via `.try_init()`,
+so repeated calls in the same process (for example across test cases) are
+idempotent no-ops rather than panicking, and `filename_of` strips both `/` and
+`\` path separators.
 
 The format is `[LEVEL YYYY-MM-DD HH:MM:SS module]` for INFO/WARN/ERROR and
 `[LEVEL YYYY-MM-DD HH:MM:SS file:line]` for DEBUG/TRACE — the source
@@ -160,11 +166,11 @@ list: it is the one a consumer can rely on staying stable.
 
 | Forbidden | Enforcement |
 |---|---|
-| `unwrap` | `clippy::unwrap_used = "deny"`, crate-wide, tests included |
-| `expect` | `clippy::expect_used = "deny"` |
-| `panic!`, `todo!`, `unimplemented!` | denied |
+| `clippy::unwrap_used` | `clippy::unwrap_used = "deny"`, crate-wide, tests included |
+| `clippy::expect_used` | `clippy::expect_used = "deny"`, crate-wide, tests included |
+| `clippy::print_stdout`, `print_stderr`, `dbg_macro` | denied in library code (`bin/` and diagnostics opt out explicitly) |
+| `panic` in tests | `allow-panic-in-tests = false` in `clippy.toml` |
 | `unsafe` | `rust::unsafe_code = "forbid"` |
-| `#[allow(...)]` to silence a finding | a project rule — findings are fixed, not silenced |
 
 </div>
 
@@ -199,7 +205,7 @@ rank-deficient normal matrix failed".
 <span class="apx-title">Warning — a typed error is not a diagnosis</span>
 
 The hierarchy tells you *where* a failure came from, not *why the model was
-wrong*. A `CoreError::InvalidInput` at registration means the graph and the
+wrong*. A `CoreError::DimensionMismatch` or `CoreError::Factor` at registration means the graph and the
 factor disagree — but only the factor's own test says which of the two is
 wrong. And a successful solve reports no error at all, however wrong the
 residual is. The error machinery is about *reporting*, not about

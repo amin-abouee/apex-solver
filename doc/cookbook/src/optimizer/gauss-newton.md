@@ -80,6 +80,11 @@ step of the local model: if the model is wrong, the step is confidently
 wrong. LM and Dog Leg shorten the step when the model misbehaves; Gauss–Newton
 does not.
 
+Like Levenberg–Marquardt and Dog Leg, `GaussNewton` notifies attached observers
+on every step via `notify_observers_generic::<M>` (including Hessian/gradient
+diagnostics converted through `AssemblyBackend::hessian_as_sparse`) and invokes
+`notify_complete` on exit.
+
 ## 5. Worked example
 
 A 200-point ICP problem: 600 DoF, well-conditioned, the initial guess within

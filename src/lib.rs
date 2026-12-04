@@ -9,6 +9,9 @@
 //! - **Flexible Linear Algebra Backend**: Support for both Sparse Cholesky and Sparse QR decomposition
 //! - **Configurable Solver System**: Easy-to-use configuration system for algorithm and backend selection
 //! - **High Performance**: Built on the faer linear algebra library for optimal performance
+//! - **Companion Crates**: Built on the workspace `apex-manifolds` crate alongside separate
+//!   external crates `apex-sensor-models` (camera/IMU/LiDAR models) and `apex-io` (file I/O),
+//!   both re-exported here; continuous-time B-splines live in `apex-cv`.
 //! - **Comprehensive Testing**: Extensive test suite ensuring correctness and reliability
 //!
 //!
@@ -23,13 +26,13 @@
 //! - **Sparse Cholesky**: Efficient for positive definite systems
 //! - **Sparse QR**: More robust for rank-deficient or ill-conditioned systems
 
-// Re-export workspace crates
-pub use apex_camera_models;
+// Re-export workspace and companion crates
 pub use apex_io;
 pub use apex_manifolds;
+pub use apex_sensor_models;
 
-// Re-export commonly used types from workspace crates
-pub use apex_camera_models::{
+// Re-export commonly used types from companion crates
+pub use apex_sensor_models::camera::{
     CameraModel, CameraModelError, DoubleSphereCamera, EucmCamera, FovCamera, KannalaBrandtCamera,
     PinholeCamera, RadTanCamera, UcmCamera,
 };
@@ -67,7 +70,7 @@ pub use core::marginalization::{
 pub use core::noise::{InformationRepair, NoiseModel, RepairStrategy, RepairSummary};
 pub use factors::Factor;
 pub use factors::pose::{BetweenFactor, EuclideanPriorFactor, PriorFactor};
-pub use factors::visual::ProjectionFactor;
+pub use factors::visual::{BearingReprojectionFactor, ProjectionFactor, SampsonEssentialFactor};
 pub use linearizer::JacobianEvaluation;
 
 // Re-export linear algebra types

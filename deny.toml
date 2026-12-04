@@ -62,10 +62,17 @@ ignore = [
     # alternative). Reachable only via the factrs dev-dependency (test
     # harness), never in shipped artifacts.
     { id = "RUSTSEC-2024-0436", reason = "dev-only via factrs, never shipped" },
+    # RUSTSEC-2026-0543: chrono unmaintained. The logger uses it for local
+    # timestamps and apex-io and rerun depend on it too. Maintenance notice,
+    # no vulnerability; replace once a successor is chosen.
+    { id = "RUSTSEC-2026-0543", reason = "maintenance notice only, replacement pending" },
 ]
 
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-allow-git = []
+allow-git = [
+    "https://github.com/amin-abouee/apex-sensor-models",
+    "https://github.com/amin-abouee/apex-io",
+]

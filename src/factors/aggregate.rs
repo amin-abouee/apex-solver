@@ -370,7 +370,7 @@ impl Factor for AggregateFactor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::factors::lidar::{LidarPlaneMomentFactor, PointMoments};
+    use crate::factors::lidar::{LidarPlaneMomentFactor, Moments};
     use apex_manifolds::se3::SE3;
     use apex_manifolds::{LieGroup, Tangent};
     use nalgebra::{UnitQuaternion, Vector3};
@@ -385,7 +385,7 @@ mod tests {
     }
 
     /// Body-frame points of the plane `n·w = offset` seen from `state`.
-    fn points(state: &SE3, normal: Vector3<f64>, offset: f64, seed: usize) -> PointMoments {
+    fn points(state: &SE3, normal: Vector3<f64>, offset: f64, seed: usize) -> Moments {
         let a = normal.cross(&Vector3::new(0.3, 0.5, 0.7)).normalize();
         let b = normal.cross(&a);
         let world: Vec<Vector3<f64>> = (0..9)
@@ -400,7 +400,7 @@ mod tests {
             .iter()
             .map(|w| state.inverse(None).act(w, None, None))
             .collect();
-        PointMoments::from_points(&body)
+        Moments::from_points(&body)
     }
 
     /// Three planes over three poses, each plane on a different pair: the
@@ -438,7 +438,7 @@ mod tests {
                 .collect();
             Ok(Box::new(LidarPlaneMomentFactor::<SE3>::new(
                 frames,
-                points(&poses[0], normal, offset, 5).transformed(
+                points(&poses[0], normal, offset, 5).transformed_affine(
                     &poses[0].rotation_so3().rotation_matrix(),
                     &poses[0].translation(),
                 ),
@@ -493,7 +493,7 @@ mod tests {
                 points(&poses[0], normal, 2.0, 0),
                 points(&poses[2], normal, 2.0, 1),
             ],
-            PointMoments::default(),
+            Moments::default(),
             0.01,
         )?;
         let between = BetweenFactor::new(pose(0.7));
@@ -602,7 +602,7 @@ mod tests {
     #[test]
     fn construction_rejects_bad_layouts() -> TestResult {
         assert!(AggregateFactor::new(Vec::new(), vec![6]).is_err());
-        let moments = PointMoments::from_points(&[
+        let moments = Moments::from_points(&[
             Vector3::new(1.0, 0.0, 0.0),
             Vector3::new(0.0, 1.0, 0.0),
             Vector3::new(0.0, 0.0, 1.0),
@@ -611,7 +611,7 @@ mod tests {
             Ok(AggregatePart {
                 factor: Box::new(LidarPlaneMomentFactor::<SE3>::new(
                     vec![moments],
-                    PointMoments::default(),
+                    Moments::default(),
                     0.1,
                 )?),
                 blocks,

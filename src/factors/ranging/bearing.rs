@@ -64,11 +64,13 @@ impl<G: ActsOnPoints3> BearingFactor<G> {
     /// # Arguments
     /// * `measured_bearing` — unit vector in the body frame (will be normalized)
     /// * `sqrt_information` — 2×2 square-root information matrix
+    #[must_use]
     pub fn new(measured_bearing: Vector3<f64>, sqrt_information: SMatrix<f64, 2, 2>) -> Self {
         Self::new_with_extrinsic(measured_bearing, sqrt_information, SE3::identity())
     }
 
     /// Create with isotropic noise (scalar standard deviation in radians).
+    #[must_use]
     pub fn new_isotropic(measured_bearing: Vector3<f64>, sigma: f64) -> Self {
         let sqrt_info = SMatrix::<f64, 2, 2>::identity() * (1.0 / sigma);
         Self::new(measured_bearing, sqrt_info)
@@ -76,6 +78,7 @@ impl<G: ActsOnPoints3> BearingFactor<G> {
 
     /// Create a bearing factor measured in a camera with fixed body-from-camera
     /// calibration `t_bc`.
+    #[must_use]
     pub fn new_with_extrinsic(
         measured_bearing: Vector3<f64>,
         sqrt_information: SMatrix<f64, 2, 2>,
@@ -93,6 +96,7 @@ impl<G: ActsOnPoints3> BearingFactor<G> {
 
     /// Create an isotropic camera-bearing factor with fixed body-from-camera
     /// calibration `t_bc`.
+    #[must_use]
     pub fn new_isotropic_with_extrinsic(
         measured_bearing: Vector3<f64>,
         sigma: f64,

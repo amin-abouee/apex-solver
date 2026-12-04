@@ -11,8 +11,8 @@
 //! - Arctangent-based distortion model for fisheye cameras
 //! - Suitable for wide field-of-view lenses
 
-use apex_camera_models::{CameraModel, DistortionModel, FovCamera, PinholeParams};
 use apex_manifolds::LieGroup;
+use apex_sensor_models::camera::{CameraModel, DistortionModel, FovCamera, PinholeParams};
 use apex_solver::JacobianMode;
 use apex_solver::ManifoldType;
 use apex_solver::core::VarKey;

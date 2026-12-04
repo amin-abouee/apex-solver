@@ -1,63 +1,85 @@
 //! Partial pose priors (GTSAM `PoseRotationPrior` / `PoseTranslationPrior`
-//! analogues) — constrain one component of an SE3 pose, leaving the other
-//! free. Used for loop-closure initialization (rotation-only loop edges) and
-//! yaw anchoring.
+//! analogues) — constrain one component of a pose/navigation state, leaving the
+//! other free. Used for loop-closure initialization (rotation-only loop edges)
+//! and yaw anchoring.
+//!
+//! - [`PoseRotationPrior<G>`] accepts any [`HasRotation`] manifold (`SO3`,
+//!   `SE3`, `SE23`, `Sim3`, `SGal3`).
+//! - [`PoseTranslationPrior<G>`] accepts any [`HasTranslation3`] manifold (`SE3`,
+//!   `SE23`, `Sim3`, `SGal3`).
 
-use apex_manifolds::LieGroup;
-use apex_manifolds::Tangent;
+use std::marker::PhantomData;
+
+use apex_manifolds::capability::{HasRotation, HasTranslation3};
 use apex_manifolds::se3::SE3;
-use apex_manifolds::so3::SO3Tangent;
+use apex_manifolds::so3::{SO3, SO3Tangent};
+use apex_manifolds::{LieGroup, Tangent};
 use faer::prelude::ReborrowMut;
 use nalgebra::Vector3;
 
 use crate::core::variable::ManifoldVariable;
 use crate::factors::Factor;
 use crate::factors::FactorResult;
+use crate::factors::common::validate::expect_manifolds;
 
-/// Rotation-only prior on an SE3 pose.
+/// Maximum tangent dimension supported by stack translation-Jacobian buffers.
+const MAX_TRANSLATION_DOF: usize = 12;
+
+/// Rotation-only prior on any [`HasRotation`] manifold (`SO3`, `SE3`, `SE23`,
+/// `Sim3`, `SGal3`).
 ///
 /// Residual (3D): `Log(R_meas⁻¹·R)` — the tangent-space rotation error;
-/// translation is unconstrained.
-#[derive(Clone)]
-pub struct PoseRotationPrior {
-    /// Prior rotation (as an SE3 whose attitude is used; position ignored).
-    pub measured_rotation: SE3,
+/// translation, velocity, scale, and time remain unconstrained.
+#[derive(Clone, Debug)]
+pub struct PoseRotationPrior<G: HasRotation = SE3> {
+    /// Prior rotation `R_meas`.
+    pub measured_rotation: SO3,
+    _group: PhantomData<fn() -> G>,
 }
 
-impl PoseRotationPrior {
-    /// Create the rotation prior.
-    pub fn new(measured_rotation: SE3) -> Self {
-        Self { measured_rotation }
+impl<G: HasRotation> PoseRotationPrior<G> {
+    /// Create a rotation prior directly from an [`SO3`] measurement.
+    #[must_use]
+    pub fn new(measured_rotation: SO3) -> Self {
+        Self {
+            measured_rotation,
+            _group: PhantomData,
+        }
+    }
+
+    /// Extract the rotation component from a reference group element `pose`.
+    #[must_use]
+    pub fn from_pose(pose: &G) -> Self {
+        Self::new(pose.rotation_so3())
     }
 }
 
-impl Factor for PoseRotationPrior {
+impl<G: HasRotation> Factor for PoseRotationPrior<G> {
     fn linearize(
         &self,
         params: &[&[f64]],
         residual: &mut [f64],
         jacobian: Option<faer::mat::MatMut<'_, f64>>,
     ) {
-        debug_assert_eq!(params.len(), 1, "PoseRotationPrior expects one SE3 block");
-        debug_assert_eq!(params[0].len(), 7, "params[0] must be SE3 (7D)");
+        const { assert!(G::ROTATION_OFFSET + 3 <= G::DOF) };
+        debug_assert_eq!(params.len(), 1, "PoseRotationPrior expects one variable");
 
-        let pose = SE3::from_param_slice(params[0]);
-        let r_prior = self.measured_rotation.rotation_so3();
-        let r_cur = pose.rotation_so3();
-        let rel = r_prior.inverse(None).compose(&r_cur, None, None);
+        let state = G::from_param_slice(params[0]);
+        let r_cur = state.rotation_so3();
+        let rel = self
+            .measured_rotation
+            .inverse(None)
+            .compose(&r_cur, None, None);
         let theta = rel.log(None);
         residual[0..3].copy_from_slice(theta.coeffs().as_slice());
 
         let Some(mut jac) = jacobian else { return };
-        // d Log(R₀ᵀ R exp(δθ))/dδθ = Jr⁻¹(θ); translation untouched.
+        jac.rb_mut().fill(0.0);
+        // d Log(R₀ᵀ R exp(δθ))/dδθ = Jr⁻¹(θ) at G::ROTATION_OFFSET..+3.
         let jr_inv = SO3Tangent::new(theta.coeffs()).right_jacobian_inv();
         for row in 0..3 {
-            for col in 0..6 {
-                *jac.rb_mut().get_mut(row, col) = if col >= 3 {
-                    jr_inv[(row, col - 3)]
-                } else {
-                    0.0
-                };
+            for col in 0..3 {
+                *jac.rb_mut().get_mut(row, G::ROTATION_OFFSET + col) = jr_inv[(row, col)];
             }
         }
     }
@@ -67,60 +89,64 @@ impl Factor for PoseRotationPrior {
     }
 
     fn jacobian_shape(&self) -> (usize, usize) {
-        (3, 6)
+        (3, G::DOF)
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
-        crate::factors::common::validate::expect_block_sizes(
-            variables,
-            &[SE3::REP_SIZE],
-            "PoseRotationPrior",
-        )
+        expect_manifolds(variables, &[G::NAME], "PoseRotationPrior")
     }
 }
 
-/// Translation-only prior on an SE3 pose.
+/// Translation-only prior on any [`HasTranslation3`] manifold (`SE3`, `SE23`,
+/// `Sim3`, `SGal3`).
 ///
-/// Residual (3D): `t − t_measured`; rotation is unconstrained.
-#[derive(Clone)]
-pub struct PoseTranslationPrior {
-    /// Prior translation [m].
+/// Residual (3D): `t − t_measured`; orientation and other state components are
+/// unconstrained (note: for `Sim3`, `t` scales with `scale * R` under right-plus;
+/// for `SGal3`, `t` couples to time `s` via `velocity`).
+#[derive(Clone, Debug)]
+pub struct PoseTranslationPrior<G: HasTranslation3 = SE3> {
+    /// Prior translation \[m\].
     pub measured_translation: Vector3<f64>,
+    _group: PhantomData<fn() -> G>,
 }
 
-impl PoseTranslationPrior {
-    /// Create the translation prior.
+impl<G: HasTranslation3> PoseTranslationPrior<G> {
+    /// Create a translation prior from a 3D position vector.
+    #[must_use]
     pub fn new(measured_translation: Vector3<f64>) -> Self {
         Self {
             measured_translation,
+            _group: PhantomData,
         }
+    }
+
+    /// Extract the translation component from a reference group element `pose`.
+    #[must_use]
+    pub fn from_pose(pose: &G) -> Self {
+        Self::new(pose.translation_vec())
     }
 }
 
-impl Factor for PoseTranslationPrior {
+impl<G: HasTranslation3> Factor for PoseTranslationPrior<G> {
     fn linearize(
         &self,
         params: &[&[f64]],
         residual: &mut [f64],
         jacobian: Option<faer::mat::MatMut<'_, f64>>,
     ) {
-        debug_assert_eq!(
-            params.len(),
-            1,
-            "PoseTranslationPrior expects one SE3 block"
-        );
-        debug_assert_eq!(params[0].len(), 7, "params[0] must be SE3 (7D)");
+        const { assert!(G::DOF <= MAX_TRANSLATION_DOF) };
+        debug_assert_eq!(params.len(), 1, "PoseTranslationPrior expects one variable");
 
-        let pose = SE3::from_param_slice(params[0]);
-        let r = pose.translation() - self.measured_translation;
-        residual.copy_from_slice(r.as_slice());
+        let state = G::from_param_slice(params[0]);
+        let r = state.translation_vec() - self.measured_translation;
+        residual[..3].copy_from_slice(r.as_slice());
 
         let Some(mut jac) = jacobian else { return };
-        // Right-plus retraction: t' = t + R·δρ → ∂t/∂δρ = R.
-        let rotation = pose.rotation_so3().rotation_matrix();
-        for row in 0..3 {
-            for col in 0..6 {
-                *jac.rb_mut().get_mut(row, col) = if col < 3 { rotation[(row, col)] } else { 0.0 };
+        let mut cols = [[0.0_f64; 3]; MAX_TRANSLATION_DOF];
+        state.write_translation_jacobian(&mut cols[..G::DOF]);
+        for (col, column) in cols[..G::DOF].iter().enumerate() {
+            for (row, &val) in column.iter().enumerate() {
+                *jac.rb_mut().get_mut(row, col) = val;
             }
         }
     }
@@ -130,22 +156,23 @@ impl Factor for PoseTranslationPrior {
     }
 
     fn jacobian_shape(&self) -> (usize, usize) {
-        (3, 6)
+        (3, G::DOF)
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
-        crate::factors::common::validate::expect_block_sizes(
-            variables,
-            &[SE3::REP_SIZE],
-            "PoseTranslationPrior",
-        )
+        expect_manifolds(variables, &[G::NAME], "PoseTranslationPrior")
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::factors::common::conformance::{Block, finite_diff_jacobian_parity};
     use apex_manifolds::se3::SE3Tangent;
+    use apex_manifolds::se23::SE23;
+    use apex_manifolds::sgal3::SGal3;
+    use apex_manifolds::sim3::Sim3;
+    use nalgebra::UnitQuaternion;
 
     type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -159,7 +186,7 @@ mod tests {
     #[test]
     fn rotation_prior_zero_residual_at_prior() -> TestResult<()> {
         let pose = sample_pose();
-        let factor = PoseRotationPrior::new(pose.clone());
+        let factor = PoseRotationPrior::<SE3>::from_pose(&pose);
         let mut residual = vec![0.0; 3];
         factor.linearize(&[pose.as_param_slice()], &mut residual, None);
         for (i, r) in residual.iter().enumerate() {
@@ -175,71 +202,116 @@ mod tests {
             nalgebra::Translation3::new(9.0, 9.0, 9.0), // position must be ignored
             nalgebra::UnitQuaternion::from_euler_angles(-0.02, 0.05, 0.1),
         ));
-        let factor = PoseRotationPrior::new(prior);
-        let pose_v: Vec<f64> = pose.as_param_slice().to_vec();
+        let factor = PoseRotationPrior::<SE3>::from_pose(&prior);
+        finite_diff_jacobian_parity(&factor, &[Block::lie(&pose)], 1e-4)
+            .map_err(|e| format!("PoseRotationPrior<SE3> parity failed: {e}"))?;
+        Ok(())
+    }
 
-        let mut r0 = vec![0.0; 3];
-        let mut jac_buf = vec![0.0; 18];
-        let jac_mut = faer::mat::MatMut::from_column_major_slice_mut(&mut jac_buf, 3, 6);
-        factor.linearize(&[&pose_v], &mut r0, Some(jac_mut));
+    #[test]
+    fn rotation_prior_matches_fd_across_manifolds() -> TestResult<()> {
+        let target = SO3::from_axis_angle(&Vector3::y_axis(), 0.25);
+        let rot = UnitQuaternion::from_euler_angles(0.15, -0.22, 0.35);
 
-        const EPS: f64 = 1e-6;
-        const TOL: f64 = 1e-4;
-        for col in 0..6 {
-            let mut tan = [0.0f64; 6];
-            tan[col] = EPS;
-            let perturbed: Vec<f64> = pose
-                .right_plus(&SE3Tangent::from_slice(&tan), None, None)
-                .as_param_slice()
-                .to_vec();
-            let mut r_pert = vec![0.0; 3];
-            factor.linearize(&[&perturbed], &mut r_pert, None);
-            for row in 0..3 {
-                let fd = (r_pert[row] - r0[row]) / EPS;
-                let ana = jac_buf[col * 3 + row];
-                assert!(
-                    (fd - ana).abs() < TOL,
-                    "rot J[{row},{col}]: analytical={ana:.6} fd={fd:.6}"
-                );
-            }
-        }
+        let so3 = SO3::new(rot);
+        let se3 = SE3::new(Vector3::new(1.0, -2.0, 0.5), rot);
+        let se23 = SE23::new(
+            Vector3::new(1.0, -2.0, 0.5),
+            Vector3::new(0.3, -0.4, 0.8),
+            rot,
+        );
+        let sim3 = Sim3::new(Vector3::new(1.0, -2.0, 0.5), rot, 1.35);
+        let sgal3 = SGal3::new(
+            Vector3::new(1.0, -2.0, 0.5),
+            Vector3::new(0.3, -0.4, 0.8),
+            rot,
+            0.2,
+        );
+
+        finite_diff_jacobian_parity(
+            &PoseRotationPrior::<SO3>::new(target.clone()),
+            &[Block::lie(&so3)],
+            1e-4,
+        )?;
+        finite_diff_jacobian_parity(
+            &PoseRotationPrior::<SE3>::new(target.clone()),
+            &[Block::lie(&se3)],
+            1e-4,
+        )?;
+        finite_diff_jacobian_parity(
+            &PoseRotationPrior::<SE23>::new(target.clone()),
+            &[Block::lie(&se23)],
+            1e-4,
+        )?;
+        finite_diff_jacobian_parity(
+            &PoseRotationPrior::<Sim3>::new(target.clone()),
+            &[Block::lie(&sim3)],
+            1e-4,
+        )?;
+        finite_diff_jacobian_parity(
+            &PoseRotationPrior::<SGal3>::new(target),
+            &[Block::lie(&sgal3)],
+            1e-4,
+        )?;
         Ok(())
     }
 
     #[test]
     fn translation_prior_zero_residual_and_fd() -> TestResult<()> {
         let pose = sample_pose();
-        let factor = PoseTranslationPrior::new(pose.translation());
-        let pose_v: Vec<f64> = pose.as_param_slice().to_vec();
-
+        let factor = PoseTranslationPrior::<SE3>::new(pose.translation());
         let mut residual = vec![0.0; 3];
-        let mut jac_buf = vec![0.0; 18];
-        let jac_mut = faer::mat::MatMut::from_column_major_slice_mut(&mut jac_buf, 3, 6);
-        factor.linearize(&[&pose_v], &mut residual, Some(jac_mut));
+        factor.linearize(&[pose.as_param_slice()], &mut residual, None);
         for (i, r) in residual.iter().enumerate() {
             assert!(r.abs() < 1e-12, "residual[{i}] = {r}");
         }
+        finite_diff_jacobian_parity(
+            &PoseTranslationPrior::<SE3>::new(Vector3::new(0.1, 0.2, 0.3)),
+            &[Block::lie(&pose)],
+            1e-4,
+        )?;
+        Ok(())
+    }
 
-        const EPS: f64 = 1e-6;
-        const TOL: f64 = 1e-4;
-        for col in 0..6 {
-            let mut tan = [0.0f64; 6];
-            tan[col] = EPS;
-            let perturbed: Vec<f64> = pose
-                .right_plus(&SE3Tangent::from_slice(&tan), None, None)
-                .as_param_slice()
-                .to_vec();
-            let mut r_pert = vec![0.0; 3];
-            factor.linearize(&[&perturbed], &mut r_pert, None);
-            for row in 0..3 {
-                let fd = (r_pert[row] - residual[row]) / EPS;
-                let ana = jac_buf[col * 3 + row];
-                assert!(
-                    (fd - ana).abs() < TOL,
-                    "trans J[{row},{col}]: analytical={ana:.6} fd={fd:.6}"
-                );
-            }
-        }
+    #[test]
+    fn translation_prior_matches_fd_across_manifolds() -> TestResult<()> {
+        let target = Vector3::new(-0.3, 0.7, 1.4);
+        let rot = UnitQuaternion::from_euler_angles(0.2, -0.1, 0.4);
+
+        let se3 = SE3::new(Vector3::new(1.0, -2.0, 0.5), rot);
+        let se23 = SE23::new(
+            Vector3::new(1.0, -2.0, 0.5),
+            Vector3::new(0.3, -0.4, 0.8),
+            rot,
+        );
+        let sim3 = Sim3::new(Vector3::new(1.0, -2.0, 0.5), rot, 1.35);
+        let sgal3 = SGal3::new(
+            Vector3::new(1.0, -2.0, 0.5),
+            Vector3::new(0.3, -0.4, 0.8),
+            rot,
+            0.2,
+        );
+
+        finite_diff_jacobian_parity(
+            &PoseTranslationPrior::<SE3>::new(target),
+            &[Block::lie(&se3)],
+            1e-4,
+        )?;
+        finite_diff_jacobian_parity(
+            &PoseTranslationPrior::<SE23>::new(target),
+            &[Block::lie(&se23)],
+            1e-4,
+        )?;
+        finite_diff_jacobian_parity(
+            &PoseTranslationPrior::<Sim3>::new(target),
+            &[Block::lie(&sim3)],
+            1e-4,
+        )?;
+        finite_diff_jacobian_parity(
+            &PoseTranslationPrior::<SGal3>::new(target),
+            &[Block::lie(&sgal3)],
+            1e-4,
+        )?;
         Ok(())
     }
 
@@ -248,7 +320,7 @@ mod tests {
         // Rotating the pose about its own origin must not change the
         // translation residual.
         let pose = sample_pose();
-        let factor = PoseTranslationPrior::new(pose.translation());
+        let factor = PoseTranslationPrior::<SE3>::new(pose.translation());
         let mut r1 = vec![0.0; 3];
         factor.linearize(&[pose.as_param_slice()], &mut r1, None);
 

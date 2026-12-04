@@ -170,12 +170,13 @@ impl Marginalizer {
             .collect();
 
         let mut blanket: Vec<VarKey> = Vec::new();
+        let mut blanket_set: HashSet<VarKey> = HashSet::new();
         for key in &absorbed {
             let Some(block) = problem.residual_blocks().get(*key) else {
                 continue;
             };
             for var in &block.variable_keys {
-                if !blanket.contains(var) {
+                if blanket_set.insert(*var) {
                     blanket.push(*var);
                 }
             }
@@ -186,10 +187,31 @@ impl Marginalizer {
                 .unwrap_or(usize::MAX)
                 .cmp(&rank.get(b).copied().unwrap_or(usize::MAX))
         };
+        // Fully-fixed variables (every tangent DOF fixed via `Problem::fix_variable`
+        // or on the variable itself, e.g. fixed camera intrinsics carried on a
+        // stereo reprojection factor) never move (`Δx ≡ 0`). Leaving them in
+        // `kept` puts their unscaled Jacobian columns (such as high-order
+        // fisheye distortion terms) into `Λ_p`, where they can inflate `λ_max`
+        // and cause `factor_information`'s relative floor to clamp real pose,
+        // velocity or bias eigenvalues to zero.
+        let is_coord_fixed = |key: VarKey, coord: usize| {
+            problem
+                .fixed_indices(key)
+                .is_some_and(|indices| indices.contains(&coord))
+                || problem
+                    .variable(key)
+                    .is_some_and(|v| v.get_fixed_indices().contains(&coord))
+        };
+        let is_fully_fixed = |key: VarKey| {
+            problem.variable(key).is_some_and(|variable| {
+                let d = variable.dof();
+                d > 0 && (0..d).all(|c| is_coord_fixed(key, c))
+            })
+        };
         let mut kept: Vec<VarKey> = blanket
             .iter()
             .copied()
-            .filter(|k| !dropped.contains(k))
+            .filter(|k| !dropped.contains(k) && !is_fully_fixed(*k))
             .collect();
         let mut eliminated: Vec<VarKey> = blanket
             .iter()
@@ -267,7 +289,11 @@ impl Marginalizer {
                 let Some(&global_column) = offsets.get(variable) else {
                     continue;
                 };
+                let is_kept = !dropped.contains(variable);
                 for c in 0..*size {
+                    if is_kept && is_coord_fixed(*variable, c) {
+                        continue;
+                    }
                     for r in 0..rows {
                         // `compute_block_into` writes column-major.
                         jacobian[(row + r, global_column + c)] =
@@ -309,9 +335,8 @@ impl Marginalizer {
             prior_information = 0.5 * (&prior_information + prior_information.transpose());
         }
 
-        let (sqrt_information, pseudo, numeric_rank) =
-            self.factor_information(&prior_information)?;
-        let offset = -(pseudo * &prior_gradient);
+        let (sqrt_information, offset, numeric_rank) =
+            self.factor_information(&prior_information, &prior_gradient)?;
 
         // A kept variable that is already frozen keeps its first estimate as
         // the new prior's linearization point; recording the current value
@@ -410,10 +435,21 @@ impl Marginalizer {
         let absorbed = marginal.absorbed.clone();
 
         let (keys, prior) = marginal.into_factor()?;
+        // Pre-validate factor registration before mutating `problem` so any
+        // rejection leaves the problem completely untouched.
+        problem.validate_residual_block_args(
+            &keys,
+            &prior,
+            &crate::core::noise::NoiseModel::null(),
+        )?;
 
+        // Deduplicate `marginalized` so repeated keys do not fail mid-removal.
+        let mut removed_set: HashSet<VarKey> = HashSet::with_capacity(marginalized.len());
         let removed_blocks = problem.remove_residual_blocks(&absorbed);
         for key in marginalized {
-            problem.try_remove_variable(*key)?;
+            if removed_set.insert(*key) {
+                problem.try_remove_variable(*key)?;
+            }
         }
         let prior_key = problem.add_residual_block(&keys, Box::new(prior), None)?;
 
@@ -426,11 +462,12 @@ impl Marginalizer {
         })
     }
 
-    /// `S` with `SᵀS = Λ_p`, the pseudo-inverse `Λ_p⁺`, and the numeric rank.
+    /// `S` with `SᵀS = Λ_p`, the offset `b = −Λ_p⁺g_p`, and the numeric rank.
     fn factor_information(
         &self,
         information: &DMatrix<f64>,
-    ) -> MarginalizationResult<(DMatrix<f64>, DMatrix<f64>, usize)> {
+        gradient: &DVector<f64>,
+    ) -> MarginalizationResult<(DMatrix<f64>, DVector<f64>, usize)> {
         let dim = information.nrows();
         match self.sqrt_information {
             SqrtInformation::Cholesky => {
@@ -438,10 +475,8 @@ impl Marginalizer {
                     return Err(MarginalizationError::RankDeficient { rank: 0, dim }.log());
                 };
                 let sqrt = chol.l().transpose();
-                let Some(pseudo) = pseudo_inverse(information, 1e-12) else {
-                    return Err(MarginalizationError::RankDeficient { rank: 0, dim }.log());
-                };
-                Ok((sqrt, pseudo, dim))
+                let offset = -chol.solve(gradient);
+                Ok((sqrt, offset, dim))
             }
             SqrtInformation::Eigen { rank_tolerance } => {
                 let eigen = SymmetricEigen::new(information.clone());
@@ -468,7 +503,8 @@ impl Marginalizer {
                 let vt = eigen.eigenvectors.transpose();
                 let sqrt = DMatrix::from_diagonal(&sqrt_diagonal) * &vt;
                 let pseudo = &eigen.eigenvectors * DMatrix::from_diagonal(&inverse_diagonal) * &vt;
-                Ok((sqrt, pseudo, rank))
+                let offset = -(pseudo * gradient);
+                Ok((sqrt, offset, rank))
             }
         }
     }
@@ -1077,7 +1113,7 @@ mod tests {
         let information = DMatrix::<f64>::zeros(3, 3);
         let marginalizer = Marginalizer::new().with_sqrt_information(SqrtInformation::Cholesky);
         let Err(MarginalizationError::RankDeficient { dim, .. }) =
-            marginalizer.factor_information(&information)
+            marginalizer.factor_information(&information, &DVector::zeros(3))
         else {
             panic!("expected RankDeficient on a zero information matrix");
         };
@@ -1117,6 +1153,121 @@ mod tests {
         else {
             panic!("expected NoKeptVariables");
         };
+        Ok(())
+    }
+
+    /// A factor that couples an eliminated variable `x0` and a kept variable `x1`
+    /// alongside a huge-gain fixed nuisance block `k` (like 16-DOF fixed
+    /// `Fisheye624` distortion parameters on a stereo factor).
+    struct NuisanceCouplingFactor {
+        nuisance_gain: f64,
+    }
+
+    impl Factor for NuisanceCouplingFactor {
+        fn linearize(
+            &self,
+            params: &[&[f64]],
+            residual: &mut [f64],
+            jacobian: Option<faer::mat::MatMut<'_, f64>>,
+        ) {
+            let [x0, x1, k] = params else { return };
+            residual[0] = x1[0] - x0[0] + self.nuisance_gain * k[0];
+            residual[1] = x1[1] - x0[1] + self.nuisance_gain * k[1];
+            if let Some(mut jac) = jacobian {
+                use faer::prelude::ReborrowMut;
+                jac.rb_mut().fill(0.0);
+                *jac.rb_mut().get_mut(0, 0) = -1.0;
+                *jac.rb_mut().get_mut(1, 1) = -1.0;
+                *jac.rb_mut().get_mut(0, 2) = 1.0;
+                *jac.rb_mut().get_mut(1, 3) = 1.0;
+                *jac.rb_mut().get_mut(0, 4) = self.nuisance_gain;
+                *jac.rb_mut().get_mut(1, 5) = self.nuisance_gain;
+            }
+        }
+
+        fn residual_dim(&self) -> usize {
+            2
+        }
+
+        fn jacobian_shape(&self) -> (usize, usize) {
+            (2, 6)
+        }
+    }
+
+    /// Regression test for stereo marginalization: a fully-fixed variable
+    /// (such as `SecondaryIntrinsics` when `do_secondary_intrinsics = false`)
+    /// must not enter `marginal.kept` or inflate `λ_max` in `factor_information`,
+    /// which otherwise clamps real kept eigenvalues to zero.
+    #[test]
+    fn fully_fixed_variables_are_excluded_from_kept_and_do_not_clamp_eigenvalues() -> TestResult {
+        let mut problem = Problem::new(JacobianMode::Sparse);
+        let x0 = problem.add_variable(ManifoldType::RN, rn(&[0.2, -0.1]));
+        let x1 = problem.add_variable(ManifoldType::RN, rn(&[1.1, 0.3]));
+        let fixed_k = problem.add_variable(ManifoldType::RN, rn(&[0.0, 0.0]));
+        problem.fix_variable(fixed_k, 0)?;
+        problem.fix_variable(fixed_k, 1)?;
+
+        problem.add_residual_block_with_noise(
+            &[x0],
+            Box::new(EuclideanPriorFactor::new(rn(&[0.0, 0.0]))),
+            None,
+            NoiseModel::from_sigmas(&[1.0, 1.0])?,
+        )?;
+        // Huge nuisance Jacobian (1e6 => Λ_kk ~ 1e12, so 1e-9 * λ_max = 1e3 >> Λ_x1 ~ 0.5).
+        problem.add_residual_block_with_noise(
+            &[x0, x1, fixed_k],
+            Box::new(NuisanceCouplingFactor { nuisance_gain: 1e6 }),
+            None,
+            NoiseModel::from_sigmas(&[1.0, 1.0])?,
+        )?;
+
+        let marginal = Marginalizer::new().compute(&problem, &[x0])?;
+        assert_eq!(marginal.kept, vec![x1], "fixed variable must not be kept");
+        assert_eq!(marginal.dims, vec![2]);
+        assert_eq!(
+            marginal.rank, 2,
+            "real x1 information must not be clamped by fixed nuisance eigenvalues"
+        );
+        // Exact analytical Schur complement for two unit-sigma factors in series: Λ = 0.5 * I.
+        assert!((marginal.information[(0, 0)] - 0.5).abs() < 1e-12);
+        assert!((marginal.information[(1, 1)] - 0.5).abs() < 1e-12);
+        Ok(())
+    }
+
+    /// A partially-fixed kept variable keeps its free DOFs intact and leaves
+    /// exact zero information on its fixed coordinates.
+    #[test]
+    fn partially_fixed_kept_variable_zeros_only_fixed_columns() -> TestResult {
+        let (mut problem, keys, _blocks) = linear_chain([0.0, 1.0, 2.0])?;
+        problem.fix_variable(keys[1], 1)?;
+
+        let marginal = Marginalizer::new().compute(&problem, &[keys[0]])?;
+        assert_eq!(marginal.kept, vec![keys[1]]);
+        assert_eq!(marginal.dims, vec![2]);
+        assert_eq!(marginal.rank, 1);
+        assert!(marginal.information[(0, 0)] > 0.0);
+        assert_eq!(marginal.information[(1, 1)], 0.0);
+        assert_eq!(marginal.information[(0, 1)], 0.0);
+        assert_eq!(marginal.gradient[1], 0.0);
+        Ok(())
+    }
+
+    #[test]
+    fn apply_is_atomic_on_error_and_handles_duplicate_keys() -> TestResult {
+        // 1. Failing apply leaves problem completely untouched.
+        let (mut problem, keys, _blocks) = linear_chain([0.0, 1.0, 2.0])?;
+        let block_count = problem.residual_blocks().len();
+        let var_count = problem.variables().len();
+        assert!(Marginalizer::new().apply(&mut problem, &keys).is_err());
+        assert_eq!(problem.residual_blocks().len(), block_count);
+        assert_eq!(problem.variables().len(), var_count);
+
+        // 2. Duplicate key in `marginalized` succeeds without partial removal failure.
+        let applied = Marginalizer::new()
+            .with_sqrt_information(SqrtInformation::Cholesky)
+            .apply(&mut problem, &[keys[0], keys[0]])?;
+        assert_eq!(applied.kept, vec![keys[1]]);
+        assert!(problem.variable(keys[0]).is_none());
         Ok(())
     }
 }

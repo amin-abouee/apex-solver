@@ -1,4 +1,4 @@
-# Migrating 1.4 → 1.5 → 1.6
+# Migrating 1.4 → 1.5 → 1.6 → 1.7
 
 The crate's API has changed twice recently, in ways that affect every
 consumer. This chapter is the migration guide: what changed, why, and the
@@ -105,9 +105,6 @@ spelling.
 - **`fix_variable` under-corrects free variables** that share factors with the
   fixed one. Anchor with a tight `EuclideanPriorFactor` / `PriorFactor`
   prior instead.
-- The SGal(3) IMU factors' analytic Jacobians are **pending finite-difference
-  validation** (the tests are `#[ignore]`d); the residual formulation itself
-  is exact.
 
 ## 3. 1.5 → 1.6 — the staged deprecations
 
@@ -148,8 +145,8 @@ two quality thresholds; the radius never did anything) and
 `with_min_trust_region_radius` (use `with_damping_bounds`). The
 back-compatibility module aliases go too: `apex_solver::manifold` and
 `apex_solver::camera_models` are `apex_solver::apex_manifolds` and
-`apex_solver::apex_camera_models` (or the crates themselves),
-`factors::camera` is `apex_camera_models`, and apex-io's `ReaderResult` /
+`apex_solver::apex_sensor_models::camera` (or the crates themselves),
+`factors::camera` is `apex_sensor_models::camera`, and apex-io's `ReaderResult` /
 `ReaderError` are `BagResult` / `BagError`.
 
 <div class="apx-table">
@@ -166,6 +163,24 @@ back-compatibility module aliases go too: `apex_solver::manifold` and
 | `ErrorLogging` is `apex_solver::ErrorLogging`, defined in the crate's `error.rs` (bounded on `std::error::Error`); `chain()` / `chain_compact()` come from `ErrorChainExt` | `use apex_solver::{ErrorChainExt, ErrorLogging};` |
 
 </div>
+
+## 3a. 1.6 → 1.7 — companion crates and generic factors
+
+| Change | Migration |
+|---|---|
+| `apex_solver::apex_camera_models` is now `apex_solver::apex_sensor_models`; `apex-io` and `apex-sensor-models` are 0.7, `apex-manifolds` is 0.6 | update the three requirements together |
+| B-splines, spline factors and `Se2PatchFactor` are not in the solver | take them from `apex-cv` |
+| Factors that gained a group parameter no longer infer it from a bare `new` call | `PoseTranslationPrior::<SE3>::new(t)`, `InverseDepthFactor::<PinholeCamera>::new(..)`, or annotate the binding |
+| `factors::imu::{preintegration, types}` modules removed | import from `factors::imu` |
+| IMU and inverse-range factors whiten internally | register them with `NoiseModel::null()` |
+| IMU residuals are in the `t0` frame; combined bias rows are `b_j - b_i` | re-record golden costs |
+| A negative inverse range is no longer penalised by the projection factors | add `InverseRangeBarrierFactor` |
+| `PoseRotationPrior::new` takes `SO3` | `pose.rotation_so3()` or `PoseRotationPrior::from_pose(&pose)` |
+| Range and planar-motion factors need `HasTranslation3` | use a group with a translation (`SE3`, `SE23`, `Sim3`, `SGal3`) |
+| `PrecomputedPlane::new`, `lidar_plane_factor_isotropic` return `FactorResult` | add `?` |
+| `GicpFactor` covariance fields removed | keep your own copy of the inputs |
+| `optimizer::notify_observers` removed | `notify_observers_generic` |
+| `AssemblyBackend` requires `hessian_as_sparse` | implement it in custom backends |
 
 ## 4. A migration checklist
 

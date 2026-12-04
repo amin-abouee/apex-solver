@@ -117,7 +117,7 @@ impl<F: Factor> Factor for ProjectedFactor<F> {
             None => self.inner.accumulate_normal(params, None),
             Some(blocks) => self.inner.accumulate_normal(
                 params,
-                Some(&mut blocks.transformed(0, self.projection.clone())),
+                Some(&mut blocks.transformed_ref(0, &self.projection)),
             ),
         }
     }

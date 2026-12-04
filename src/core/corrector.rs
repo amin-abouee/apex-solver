@@ -212,9 +212,8 @@ impl Corrector {
 
     /// In-place Jacobian correction over a column-major (rows × cols) buffer.
     ///
-    /// `jac.len() == rows * cols`, `residual.len() == rows`. The math is
-    /// identical to [`Corrector::correct_jacobian`] but operates directly on
-    /// flat memory — no `DVector`/`DMatrix` allocation or copy.
+    /// `jac.len() == rows * cols`, `residual.len() == rows`. Operates directly
+    /// on flat memory — no `DVector`/`DMatrix` allocation or copy.
     ///
     /// Formula: J̃ = √ρ₁ · (J − α²·r·rᵀ·J)
     #[inline]

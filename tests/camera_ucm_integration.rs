@@ -11,8 +11,8 @@
 //! - Projects points onto unit sphere then to image plane
 //! - Good for moderate wide-angle lenses
 
-use apex_camera_models::{CameraModel, DistortionModel, PinholeParams, UcmCamera};
 use apex_manifolds::LieGroup;
+use apex_sensor_models::camera::{CameraModel, DistortionModel, PinholeParams, UcmCamera};
 use apex_solver::JacobianMode;
 use apex_solver::ManifoldType;
 use apex_solver::core::VarKey;

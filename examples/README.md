@@ -12,7 +12,8 @@ cargo run --release --example <name>
 Examples 1–4, 6, 7, 8 and 11 simulate their data and need nothing. Examples 5, 9, 10
 and 12 use real datasets (`M3500`, and BAL's `ladybug` 49-camera problem), which they
 download into `data/` on first use, or find there if
-`cargo run -p apex-io --bin download_datasets` already fetched them.
+`apex-io`'s `download_datasets` tool (`cargo run --manifest-path ../apex-io/Cargo.toml --bin download_datasets`)
+already fetched them.
 
 ## Part 1 — Fundamentals
 

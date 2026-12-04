@@ -37,8 +37,8 @@ rules; this page is the lookup table.
 | $\boxplus$, $\boxminus$ | the `SE23`-family plus/minus, used by the IMU factors |
 | $\xi(\delta b)$ | the IMU factor's first-order bias correction |
 | $SE(3)$ | a rigid transform, 7 parameters, 6 DoF |
-| $SE_2(3)$ | pose and velocity, 9 parameters |
-| $SGal(3)$ | pose, velocity and time, 10 parameters |
+| $SE_2(3)$ | pose and velocity, 10 parameters, 9 DoF |
+| $SGal(3)$ | pose, velocity and time, 11 parameters, 10 DoF |
 | $Sim(3)$ | a similarity, 8 parameters, 7 DoF |
 
 ## 3. The problem
@@ -108,7 +108,9 @@ rules; this page is the lookup table.
 | `LevenbergMarquardt`, `GaussNewton`, `DogLeg` | the three optimizers |
 | `Damping` | the damping scalar and its clamps |
 | `SchurPartition`, `ChunkedSchurEliminator` | the Schur bookkeeping and the elimination |
-| `Marginalizer`, `MarginalPriorFactor` | the marginalization and its factor |
+| `Marginalizer`, `MarginalPriorFactor`, `MarginalPriorFactorT` | the marginalization and its factors |
+| `PatternFingerprint` | FNV-1a sparsity fingerprint for sparse solver & Schur caches |
+| `JacobianCheck`, `FactorTypeCost`, `GroupedFactorCost`, `FactorTypeGradient` | per-factor-type Jacobian verification, cost, and gradient diagnostics |
 | `OptObserver`, `RerunObserver` | the monitoring hooks |
 
 </div>

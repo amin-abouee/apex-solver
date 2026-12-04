@@ -31,9 +31,10 @@ benchmark_utils::BenchmarkResult BenchmarkG2O(const std::string& dataset_path) {
     result.num_points = dataset.num_points();
     result.num_observations = dataset.num_observations();
     
-    // Compute initial cost
-    result.initial_mse = ba_cost::ComputeMSE(dataset);
-    result.initial_rmse = ba_cost::ComputeRMSE(dataset);
+    // Compute initial metrics
+    const ba_cost::BAMetrics init_metrics = ba_cost::ComputeMetrics(dataset, 1.0);
+    result.initial_huber_rmse = init_metrics.huber_rmse;
+    result.initial_l2_rmse = init_metrics.l2_rmse;
 
     // Setup g2o optimizer
     typedef g2o::BlockSolver<g2o::BlockSolverTraits<6, 3>> BlockSolverType;
@@ -145,9 +146,10 @@ benchmark_utils::BenchmarkResult BenchmarkG2O(const std::string& dataset_path) {
         dataset.points[j].position = v_point->estimate();
     }
     
-    // Compute final cost
-    result.final_mse = ba_cost::ComputeMSE(dataset);
-    result.final_rmse = ba_cost::ComputeRMSE(dataset);
+    // Compute final metrics
+    const ba_cost::BAMetrics final_metrics = ba_cost::ComputeMetrics(dataset, 1.0);
+    result.final_huber_rmse = final_metrics.huber_rmse;
+    result.final_l2_rmse = final_metrics.l2_rmse;
 
     result.status = (iterations > 0) ? "CONVERGED" : "NOT_CONVERGED";
 

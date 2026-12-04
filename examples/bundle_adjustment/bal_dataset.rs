@@ -26,8 +26,10 @@
 use std::io::Write;
 use std::time::Instant;
 
-use apex_solver::apex_camera_models::{BALPinholeCameraStrict, DistortionModel, PinholeParams};
 use apex_solver::apex_io::{BalDataset, BalLoader};
+use apex_solver::apex_sensor_models::camera::{
+    BALPinholeCameraStrict, DistortionModel, PinholeParams,
+};
 use apex_solver::core::VarKey;
 use apex_solver::core::loss_functions::HuberLoss;
 use apex_solver::core::problem::Problem;

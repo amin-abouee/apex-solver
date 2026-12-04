@@ -7,11 +7,13 @@
 //! the Schur paths diverge from Cholesky.
 
 use apex_solver::JacobianMode;
-use apex_solver::apex_camera_models::{BALPinholeCameraStrict, DistortionModel, PinholeParams};
 use apex_solver::apex_io::BalLoader;
 use apex_solver::apex_manifolds::se3::SE3;
 use apex_solver::apex_manifolds::so3::SO3;
 use apex_solver::apex_manifolds::{LieGroup, ManifoldType};
+use apex_solver::apex_sensor_models::camera::{
+    BALPinholeCameraStrict, DistortionModel, PinholeParams,
+};
 use apex_solver::core::VarKey;
 use apex_solver::core::problem::Problem;
 use apex_solver::factors::BundleAdjustment;

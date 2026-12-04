@@ -17,8 +17,9 @@ pub trait Factor: Send + Sync {
     fn jacobian_shape(&self) -> (usize, usize);
 
     fn whitens_internally(&self) -> bool { false }
+    fn type_name(&self) -> &'static str { std::any::type_name::<Self>() }
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable])
-        -> Result<(), String> { Ok(()) }
+        -> FactorResult<()> { Ok(()) }
     fn accumulate_normal(&self, ...) -> Option<f64> { None }
 }
 ```
@@ -48,7 +49,7 @@ parallel.
 
 | Rule | Why |
 |---|---|
-| residual is **predicted − measured** | one sign across the crate; the sign of a factor is a property of the data |
+| residual defaults to **predicted − measured** | one baseline sign across the crate (specific factors such as `DepthFactor`, `HomogeneousPointFactor`, `GpsFactor`, `ZeroAngularRateFactor`, `BetweenFactor`, and `PriorFactor` document their own sign order) |
 | Jacobian is with respect to the **right** perturbation | the solver's step is applied as $X\leftarrow X\mathrm{Exp}(\delta)$ |
 | column count is the **DoF** count, not the parameter count | the step vector is indexed by tangent dimensions; an `SE3` block has 6 columns, though the variable stores 7 parameters |
 | the residual is in the **model's own units** | whitening is the problem's job, not the factor's |
@@ -86,15 +87,17 @@ struct RangeFactor { point: Vector3<f64>, measurement: f64 }
 impl Factor for RangeFactor {
     fn linearize(&self, params: &[&[f64]], residual: &mut [f64],
                  jacobian: Option<faer::mat::MatMut<'_, f64>>) {
-        let pose = se3_from_params(params[0]);            // world → camera
-        let p = pose.act(&self.point);
+        let pose = SE3::from_param_slice(params[0]);
+        let mut d_p = nalgebra::SMatrix::<f64, 3, 6>::zeros();
+        let p = pose.act(&self.point, Some(&mut d_p), None);
         let d = p.norm();
         residual[0] = d - self.measurement;               // predicted − measured
         if let Some(mut jac) = jacobian {
-            // d/dδ of the translation part, right-perturbation convention
-            jac.rb_mut().get_mut(0, 0) = p.x / d;
-            jac.rb_mut().get_mut(0, 1) = p.y / d;
-            jac.rb_mut().get_mut(0, 2) = p.z / d;
+            // d/dδ of the right-perturbation action: (p/d)ᵀ [R | -R [point]×]
+            let n = p / d;
+            for col in 0..6 {
+                *jac.rb_mut().get_mut(0, col) = n.dot(&d_p.column(col));
+            }
         }
     }
     fn residual_dim(&self) -> usize { 1 }

@@ -149,7 +149,7 @@ fn nclt_odometry_and_gnss_fusion_removes_drift() -> TestResult {
         if let Some(position) = fix {
             problem.add_residual_block_with_noise(
                 &[keys[i]],
-                Box::new(PoseTranslationPrior::new(*position)),
+                Box::new(PoseTranslationPrior::<SE3>::new(*position)),
                 None,
                 gnss_noise.clone(),
             )?;

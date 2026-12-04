@@ -14,6 +14,18 @@ Eigen::Vector2d ComputeReprojectionError(
     const Eigen::Vector2d& observation,
     bool* valid = nullptr);
 
+/// Unified bundle-adjustment metrics over valid (in-front-of-camera) observations.
+struct BAMetrics {
+    double huber_mse;
+    double huber_rmse;
+    double l2_mse;
+    double l2_rmse;
+    int valid_count;
+};
+
+/// Compute both Huber (robust) and raw L2 reprojection metrics for a BAL dataset.
+BAMetrics ComputeMetrics(const bal_reader::BALDataset& dataset, double huber_delta = 1.0);
+
 /// Compute Mean Squared Error (MSE) across all observations
 /// MSE = (1/N) * sum(||residual_i||^2) in pixels^2
 double ComputeMSE(const bal_reader::BALDataset& dataset);

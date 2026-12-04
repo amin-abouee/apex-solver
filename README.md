@@ -49,45 +49,42 @@ A high-performance Rust-based nonlinear least squares optimization library desig
 
 Apex Solver is a comprehensive optimization library that bridges the gap between theoretical robotics and practical implementation. It provides manifold-aware optimization for Lie groups commonly used in computer vision, multiple optimization algorithms with unified interfaces, flexible linear algebra backends supporting both sparse Cholesky and QR decompositions, and industry-standard file format support for seamless integration with existing workflows.
 
-## What's new in 1.6.0
+## What's new in 1.7.0
 
-- **Sliding-window and fixed-lag estimation.** `Marginalizer` turns the states a
-  window drops into an exact Gaussian prior (`MarginalPriorFactor`,
-  `MarginalPriorFactorT`); first-estimate Jacobians
-  (`Problem::set_jacobian_evaluation`, `freeze_linearization_point`) keep that
-  prior consistent; `Problem` removes variables and residual blocks and writes a
-  solve back (`update_values_from`); `AggregateFactor` compresses many factors
-  into their exact normal equations. The `incremental_pose_graph`,
-  `fixed_lag_smoother` and `sliding_window_ba` examples show the three patterns
-  end to end, and `benches/window_kernels.rs` times the kernels.
-- **~20 new factors**: scan-to-map and multi-frame LiDAR plane factors, OKVIS2-X
-  submap fields, photometric and inverse-range visual factors, estimated-gravity
-  and scale IMU factors, a 4-DoF relative-pose factor, and the `HeldBlocks`,
-  `RightOffset` and `ProjectedFactor` wrappers — see the [factor list](doc/factors.md).
-- **Twelve examples as a learning path**, from a custom factor to a windowed
-  bundle adjustment on a real dataset: [`examples/README.md`](examples/README.md).
-- **Workspace crates**: apex-manifolds 0.5 (capability traits, checked
-  constructors, SGal(3) fix), apex-camera-models 0.5 (Project Aria `Fisheye62` /
-  `Fisheye624`, `convert_camera`), apex-io 0.5 (VRS, format-agnostic bag
-  reader/writer, ROS1 ↔ CDR transcoder, `bag_merge`).
-- **Faster and more robust solves**: cheaper `JᵀJ` and Schur setup, allocation-free
-  dense Cholesky, LM that survives a failed linear solve, and hierarchical
-  errors with the source chain preserved.
-- **Cleaner API**: the back-compatibility aliases and deprecated items are removed
-  (below), and every crate has its own icon and README.
+- **Separate companion repositories.** `apex-io` (`0.7.0`) and `apex-sensor-models` (`0.7.0`,
+  replacing `apex-camera-models`) now live in their own repositories
+  ([amin-abouee/apex-io](https://github.com/amin-abouee/apex-io) and
+  [amin-abouee/apex-sensor-models](https://github.com/amin-abouee/apex-sensor-models)) and are
+  consumed as external crates (re-exported at `apex_solver::apex_io` and
+  `apex_solver::apex_sensor_models`). Continuous-time B-splines and spline factors moved to
+  `apex-cv` so `apex-manifolds` (`0.6.0`) and `apex-solver` stay independent of `apex-cv`.
+- **Capability-generic, zero-allocation factors.** Visual, epipolar, navigation, motion, ranging,
+  LiDAR, and calibration factors accept capability traits (`HasRotation`, `HasTranslation3`,
+  `ActsOnPoints3`, `RigidPose`, `HasVelocity`, `Position3`, `Velocity3`) across `SO3`, `SE3`,
+  `SE23`, `Sim3`, and `SGal3` (with `SE3`/`SO3`/`Rn` defaults), plus new
+  `SampsonEssentialFactor`, `BearingReprojectionFactor`, and `DopplerStateFactor`, zero-copy
+  `Cow` transforms in `NormalBlocks`, and stack-allocated whitening buffers in `NoiseModel::Dense`.
+- **Core solver & marginalizer fixes.** Completion callbacks for Gauss-Newton and Dog Leg observers,
+  sparsity-keyed symbolic caching in sparse Cholesky/QR, staged dense Cholesky matrices on failed
+  solves, finite damping validation, atomic `Marginalizer::apply`, `Corrector` near-zero guard, and
+  `BearingRangeFactor` zero-distance handling.
+- **Cookbook & diagnostics overhaul.** Updated the cookbook chapters for `1.7.0` algorithms and
+  factor signatures, and updated `logger::init_with_filter` to be idempotent.
 
-## ⚠️ Upgrading to 1.6.0 — removed aliases and deprecated API
+See the [changelog](CHANGELOG.md) for the full 1.7.0 and 1.6.0 notes.
+
+## ⚠️ Upgrading from 1.5.x / 1.6.0
 
 `1.6.0` removes the back-compatibility aliases and the remaining deprecated API (versioned
 `1.6`, not `2.0`, on purpose — see the [changelog](CHANGELOG.md)). Code on `1.5.x` needs:
 
 - `apex_solver::manifold` → `apex_solver::apex_manifolds`, `apex_solver::camera_models` →
-  `apex_solver::apex_camera_models`, `factors::camera` → `apex_camera_models`.
+  `apex_solver::apex_sensor_models::camera`, `factors::camera` → `apex_sensor_models::camera`.
 - `Problem::mark_as_schur_landmark` → `mark_for_elimination`.
 - `LevenbergMarquardtConfig::with_trust_region` → `with_step_quality`;
   `with_min_trust_region_radius` → `with_damping_bounds` (both did nothing).
 - apex-io: `ReaderResult` / `ReaderError` → `BagResult` / `BagError`; `IoError` is now the crate
-  root over one error per module. apex-manifolds 0.5 and apex-camera-models 0.5 also change
+  root over one error per module. apex-manifolds 0.5 and apex-sensor-models 0.5 also change
   their error types — see their changelogs.
 
 The [migration chapter](doc/cookbook/src/tools/migration.md) lists every item with its
@@ -97,7 +94,7 @@ replacement.
 
 `1.5.0` changes the public API. Code written against `1.4.0` will not compile until you make
 the edits below. Full detail in the [changelog](CHANGELOG.md) and the
-[migration guide](doc/cookbook/src/migration.md).
+[migration guide](doc/cookbook/src/tools/migration.md).
 
 **1. `PriorFactor` is now a tangent-space anchor** (`r = Log(T_prior⁻¹ ∘ X)`), generic over
 the manifold. The old ambient parameter-space factor is renamed **`EuclideanPriorFactor`**
@@ -121,7 +118,7 @@ bins/examples moved behind `cli`. Bag I/O users add `features = ["rosbag"]`.
 for the exact reduced solve. LM also damps with `λ·D` (Ceres-style) — iterates change on
 every problem.
 
-## Key Features (v1.6.0)
+## Key Features (v1.7.0)
 
 - **Factor Library (~60 factors)**: IMU (SE₂(3)/SGal(3)), visual (geometric and photometric),
   LiDAR (scan-to-map, multi-frame planes, submap fields), GNSS/navigation, range & bearing,
@@ -138,7 +135,7 @@ every problem.
   hashing or per-key allocation on the hot path, and keeps manifold parameters in contiguous
   `nalgebra` storage that `faer` views **without copying** — minimizing data movement between
   the two linear-algebra backends. See [Performance](#performance--data-structure).
-- **Bundle Adjustment with Camera Intrinsic Optimization**: Simultaneous optimization of camera poses, 3D landmarks, and camera intrinsics (12 camera models via apex-camera-models crate, including Project Aria fisheye) [apex-camera-models](crates/apex-camera-models/README.md)
+- **Bundle Adjustment with Camera Intrinsic Optimization**: Simultaneous optimization of camera poses, 3D landmarks, and camera intrinsics (12 camera models via apex-sensor-models crate, including Project Aria fisheye) [apex-sensor-models](https://github.com/amin-abouee/apex-sensor-models)
 - **Explicit & Implicit Schur Complement Solvers**: Memory-efficient matrix-free PCG for large-scale problems (10,000+ cameras) alongside traditional explicit formulation
 - **15 Robust Loss Functions**: Comprehensive outlier rejection (Huber, Cauchy, Tukey, Welsch, Barron, and more)
 - **Manifold-Aware**: Full Lie group support (SE2, SE3, SO2, SO3, SE_2(3), SGal(3), Sim(3), Rn) with analytic Jacobians [apex-manifolds](crates/apex-manifolds/README.md)
@@ -146,20 +143,21 @@ every problem.
 - **Prior Factors & Fixed Variables**: Anchor poses with known values and constrain specific parameter indices
 - **Uncertainty Quantification**: Covariance estimation for both Cholesky and QR solvers
 - **Real-time Visualization**: Integrated [Rerun](https://rerun.io/) support for live debugging of optimization progress
-- **I/O**: Read and write G2O, Toro, BAL format files for seamless integration with SLAM ecosystems [apex-io](crates/apex-io/README.md)
+- **I/O**: Read and write G2O, Toro, BAL format files for seamless integration with SLAM ecosystems [apex-io](https://github.com/amin-abouee/apex-io)
 - **High Performance**: Sparse linear algebra with persistent symbolic factorization
-- **Mathematical Cookbooks**: Full derivations and explanations for [apex-manifolds](crates/apex-manifolds/doc/cookbook/src/introduction.md), [apex-camera-models](crates/apex-camera-models/doc/cookbook/src/introduction.md), and [apex-io](crates/apex-io/doc/cookbook/src/introduction.md)
+- **Mathematical Cookbooks**: Full derivations and explanations for [apex-manifolds](crates/apex-manifolds/doc/cookbook/src/introduction.md), [apex-sensor-models](https://github.com/amin-abouee/apex-sensor-models/blob/main/doc/cookbook/src/introduction.md), and [apex-io](https://github.com/amin-abouee/apex-io/blob/main/doc/cookbook/src/introduction.md)
 - **Production-Grade**: Comprehensive error handling, structured tracing, integration test suite
 
 ## Factors
 
-`1.6.0` ships a broad factor library grouped by sensor modality — pose & priors, IMU
-(SE₂(3) and SGal(3) preintegration, with estimated gravity and scale), visual (projection,
-stereo, inverse-depth and inverse-range, essential matrix, smart projection, photometric),
-LiDAR (point/point, point-to-plane, scan-to-map, multi-frame plane bundles, GICP, LOAM edge,
-submap occupancy fields), GNSS & navigation (GPS, pseudorange, Doppler, barometric,
-attitude), range & bearing, motion models, marginalization, and the `Aggregate` / `Held` /
-`Offset` / `Projected` wrappers that compose with any of them.
+`1.7.0` ships a broad capability-generic factor library grouped by sensor modality — pose & priors,
+IMU (SE₂(3) and SGal(3) preintegration, with estimated gravity and scale), visual (projection,
+stereo, inverse-depth and inverse-range, essential matrix, Sampson essential, bearing reprojection,
+smart projection, photometric), LiDAR (point/point, point-to-plane, scan-to-map, multi-frame plane
+bundles, GICP, LOAM edge, submap occupancy fields), GNSS & navigation (GPS, pseudorange, Doppler,
+Doppler state, barometric, attitude), range & bearing, motion models, marginalization, and the
+`Aggregate` / `Held` / `Offset` / `Projected` wrappers that compose with any of them (continuous-time
+B-spline factors live in `apex-cv`).
 
 → **[Full factor list](doc/factors.md)** — every factor with its connected variables,
 residual dimension, and weighting rules. Derivations in the
@@ -172,7 +170,7 @@ residual dimension, and weighting rules. Derivations in the
 
 ```toml
 [dependencies]
-apex-solver = "1.6.0"
+apex-solver = "1.7.0"
 ```
 
 ```rust
@@ -241,14 +239,14 @@ Iterations: 5
 
 ## Architecture
 
-The workspace root is the `apex-solver` crate. Sub-crates for manifolds, I/O, and camera models live in `crates/`:
+The workspace root is the `apex-solver` crate alongside `crates/apex-manifolds`. The companion `apex-io` and `apex-sensor-models` crates live in separate repositories and are re-exported by `apex-solver`:
 
 ```
 apex-solver/                # workspace root = apex-solver crate
 ├── src/
 │   ├── core/               # Problem formulation, factors, residuals
 │   ├── factors/            # Factors by sensor modality: pose/, visual/, lidar/,
-│   │                       #   imu/, navigation/, ranging/, marginal/, common/
+│   │                       #   imu/, navigation/, ranging/, motion/, marginal/, common/
 │   ├── optimizer/          # LM, GN, Dog Leg algorithms
 │   ├── linalg/             # Cholesky, QR, Explicit/Implicit Schur
 │   └── observers/          # Optimization observers and callbacks
@@ -258,9 +256,7 @@ apex-solver/                # workspace root = apex-solver crate
 ├── tests/                  # Integration tests
 ├── doc/                    # Extended documentation
 └── crates/
-    ├── apex-manifolds/     # Lie groups: SE2, SE3, SO2, SO3, SE_2(3), SGal(3), Sim(3), Rn
-    ├── apex-io/            # File I/O: pose graphs, ROS bags, VRS, trajectories
-    └── apex-camera-models/ # 12 camera projection models
+    └── apex-manifolds/     # Lie groups: SE2, SE3, SO2, SO3, SE_2(3), SGal(3), Sim(3), Rn
 ```
 
 **Core Modules** (in `src/`):
@@ -269,10 +265,10 @@ apex-solver/                # workspace root = apex-solver crate
 - **`linalg/`**: Linear algebra backends including sparse Cholesky decomposition, QR factorization, explicit Schur complement, and implicit Schur complement (matrix-free PCG)
 - **`observers/`**: Optimization observers and callbacks (Rerun visualization, custom hooks)
 
-**Workspace Sub-crates** (in `crates/`):
-- **`apex-manifolds`**: Lie group implementations (SE2, SE3, SO2, SO3, SE_2(3), SGal(3), Sim(3), Rn) with analytic Jacobians
-- **`apex-io`**: Pose graphs (G2O, TORO, BAL), ROS1/ROS2 bags (SQLite3, MCAP), Meta VRS, trajectories (TUM, ASL, LaMAria) and the dataset downloader
-- **`apex-camera-models`**: Camera projection models with analytic Jacobians (12 models)
+**Workspace & Companion Crates**:
+- **`apex-manifolds`** (`crates/apex-manifolds`, `0.6.0`): Lie group implementations (SE2, SE3, SO2, SO3, SE_2(3), SGal(3), Sim(3), Rn) with analytic Jacobians and capability traits
+- **`apex-io`** ([separate repo](https://github.com/amin-abouee/apex-io), `0.7.0`): Pose graphs (G2O, TORO, BAL), ROS1/ROS2 bags (SQLite3, MCAP), Meta VRS, trajectories (TUM, ASL, LaMAria) and the dataset downloader
+- **`apex-sensor-models`** ([separate repo](https://github.com/amin-abouee/apex-sensor-models), `0.7.0`): Camera projection models with analytic Jacobians, IMU math, and LiDAR moments
 
 **Low-level Dependencies**:
 - **`faer`** / **`nalgebra`**: High-performance linear algebra backends
@@ -310,20 +306,21 @@ per-iteration hot path is allocation- and copy-free for the manifold data.
 
 ## Datasets
 
-Datasets are downloaded on demand using the built-in `download_datasets` tool in the `apex-io` crate. No Git LFS required.
+Datasets are downloaded on demand using the `download_datasets` tool in the separate [apex-io](https://github.com/amin-abouee/apex-io) crate (examples and benchmarks also auto-download on first run). No Git LFS required.
 
 ```bash
+# Using a sibling checkout ../apex-io (or install with `cargo install apex-io --bin download_datasets`)
 # List all available datasets and selection numbers
-cargo run --release -p apex-io --bin download_datasets -- --list
+cargo run --release --manifest-path ../apex-io/Cargo.toml --bin download_datasets -- --list
 
 # Download benchmark datasets (all odometry g2o + largest from each BA dataset)
-cargo run --release -p apex-io --bin download_datasets -- --select 10
+cargo run --release --manifest-path ../apex-io/Cargo.toml --bin download_datasets -- --select 10
 
 # Download all odometry g2o datasets (2D + 3D)
-cargo run --release -p apex-io --bin download_datasets -- --select 3
+cargo run --release --manifest-path ../apex-io/Cargo.toml --bin download_datasets -- --select 3
 
 # Interactive mode (prompts for selection)
-cargo run --release -p apex-io --bin download_datasets
+cargo run --release --manifest-path ../apex-io/Cargo.toml --bin download_datasets
 ```
 
 Datasets are saved to `data/odometry/` (g2o files) and `data/bundle_adjustment/` (BAL format).
@@ -335,15 +332,15 @@ Available datasets:
 
 ---
 
-## Workspace Crates
+## Workspace & Companion Crates
 
-Apex Solver is organized as a Cargo workspace with specialized sub-crates that can be used independently:
+`apex-solver` shares this repository with `apex-manifolds`; `apex-io` and `apex-sensor-models` are maintained in their own repositories:
 
 | Crate | Description | Docs | Cookbook |
 |-------|-------------|------|----------|
 | **[apex-manifolds](crates/apex-manifolds)** | Lie group manifolds (SE2, SE3, SO2, SO3, SE_2(3), SGal(3), Sim(3), Rn) with analytic Jacobians | [README](crates/apex-manifolds/README.md) | [Cookbook](crates/apex-manifolds/doc/cookbook/src/introduction.md) |
-| **[apex-camera-models](crates/apex-camera-models)** | 12 camera projection models for bundle adjustment and SLAM | [README](crates/apex-camera-models/README.md) | [Cookbook](crates/apex-camera-models/doc/cookbook/src/introduction.md) |
-| **[apex-io](crates/apex-io)** | File I/O: pose graphs (G2O, TORO, BAL), ROS bags, VRS and trajectories | [README](crates/apex-io/README.md) | [Cookbook](crates/apex-io/doc/cookbook/src/introduction.md) |
+| **[apex-sensor-models](https://github.com/amin-abouee/apex-sensor-models)** | Camera projection models, IMU preintegration and LiDAR point-cloud math (own repository) | [README](https://github.com/amin-abouee/apex-sensor-models#readme) | [Cookbook](https://github.com/amin-abouee/apex-sensor-models/blob/main/doc/cookbook/src/introduction.md) |
+| **[apex-io](https://github.com/amin-abouee/apex-io)** | File I/O: pose graphs (G2O, TORO, BAL), ROS bags, VRS and trajectories (own repository) | [README](https://github.com/amin-abouee/apex-io#readme) | [Cookbook](https://github.com/amin-abouee/apex-io/blob/main/doc/cookbook/src/introduction.md) |
 
 ### Cookbooks
 
@@ -354,11 +351,11 @@ for its domain — derived from the implementation, not restated from papers:
   and operation: exp/log, adjoints, left/right Jacobians and inverses, ⊞/⊟, plus a shared
   [Conventions](crates/apex-manifolds/doc/cookbook/src/manifolds/conventions.md) page
   documenting w-first quaternions and `[ρ, θ]` twist order.
-- **[apex-camera-models](crates/apex-camera-models/doc/cookbook/src/introduction.md)** — one
+- **[apex-sensor-models](https://github.com/amin-abouee/apex-sensor-models/blob/main/doc/cookbook/src/introduction.md)** — one
   chapter per model on an eight-section template (Parameters → Projection → Inverse
   Projection → Point Jacobian → Intrinsic Jacobian → Linear Estimation → Example →
   References), with validity conditions merged into the projection sections.
-- **[apex-io](crates/apex-io/doc/cookbook/src/introduction.md)** — every public capability by
+- **[apex-io](https://github.com/amin-abouee/apex-io/blob/main/doc/cookbook/src/introduction.md)** — every public capability by
   domain: pose-graph formats, ASL/EuRoC, ROS1/ROS2 bags, DDS, CLI tools, and a feature-flag
   reference.
 
@@ -373,13 +370,13 @@ mdbook build crates/apex-manifolds/doc/cookbook      # then open book/index.html
 
 ```toml
 [dependencies]
-apex-manifolds = "0.5.0"
+apex-manifolds = "0.6.0"
 
 [dependencies]
-apex-camera-models = "0.5.0"
+apex-sensor-models = "0.7.0"
 
 [dependencies]
-apex-io = "0.5.0"
+apex-io = "0.7.0"
 ```
 
 ---
@@ -508,7 +505,7 @@ cargo run --release --features visualization --bin pose_graph_g2o -- --dataset i
 ```
 
 > **Note:** The data files (e.g., `sphere2500.g2o`) must be downloaded first.
-> See [Datasets](#datasets) — run `cargo run --release -p apex-io --bin download_datasets -- --select 10` to get all benchmark datasets.
+> See [Datasets](#datasets) — run `cargo run --release --manifest-path ../apex-io/Cargo.toml --bin download_datasets -- --select 10` (or auto-download via examples) to get all benchmark datasets.
 
 Zero overhead when disabled (feature-gated).
 

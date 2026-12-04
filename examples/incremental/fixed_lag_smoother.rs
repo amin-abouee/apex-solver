@@ -158,8 +158,8 @@ fn batch(stream: &Stream) -> Result<Run> {
     let mut problem = Problem::new(JacobianMode::Sparse);
     let mut keys = HashMap::new();
     let mut guess = SE2::identity();
-    for i in 0..POSES {
-        if let Some(odometry) = stream.edges[i].iter().find(|edge| edge.from + 1 == i) {
+    for (i, edges) in stream.edges.iter().enumerate().take(POSES) {
+        if let Some(odometry) = edges.iter().find(|edge| edge.from + 1 == i) {
             guess = guess.compose(&odometry.measured, None, None);
         }
         keys.insert(
@@ -213,11 +213,11 @@ fn smooth(stream: &Stream, policy: Policy) -> Result<Run> {
     let mut total = Duration::ZERO;
     let mut slowest_step = Duration::ZERO;
 
-    for i in 0..POSES {
+    for (i, edges) in stream.edges.iter().enumerate().take(POSES) {
         let start = Instant::now();
 
         // A new pose, predicted from the window's newest estimate.
-        let prediction = match stream.edges[i].iter().find(|edge| edge.from + 1 == i) {
+        let prediction = match edges.iter().find(|edge| edge.from + 1 == i) {
             Some(odometry) => {
                 pose_of(&problem, keys[&odometry.from])?.compose(&odometry.measured, None, None)
             }
@@ -240,7 +240,7 @@ fn smooth(stream: &Stream, policy: Policy) -> Result<Run> {
             )?;
             blocks_of.entry(0).or_default().push(anchor);
         }
-        for edge in &stream.edges[i] {
+        for edge in edges {
             // An edge back to a pose that has left the window is lost. With
             // WINDOW > SPAN that never happens here.
             if !keys.contains_key(&edge.from) {

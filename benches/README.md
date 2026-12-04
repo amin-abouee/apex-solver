@@ -16,19 +16,20 @@ Two comparison benchmarks:
 
 ### Datasets
 
-Datasets are downloaded on demand by the `download_datasets` tool in the `apex-io` crate.
-No Git LFS is involved.
+Datasets are downloaded on demand by the `download_datasets` tool in the separate `apex-io`
+crate (and benchmarks also auto-download missing files on first run). No Git LFS is involved.
 
 ```bash
+# Using a sibling checkout ../apex-io (or `cargo install apex-io --bin download_datasets`)
 # List all available datasets and selection numbers
-cargo run --release -p apex-io --bin download_datasets -- --list
+cargo run --release --manifest-path ../apex-io/Cargo.toml --bin download_datasets -- --list
 
 # Download everything the benchmarks need
 # (all odometry g2o + the largest problem from each BA dataset)
-cargo run --release -p apex-io --bin download_datasets -- --select 10
+cargo run --release --manifest-path ../apex-io/Cargo.toml --bin download_datasets -- --select 10
 
 # Interactive mode (prompts for selection)
-cargo run --release -p apex-io --bin download_datasets
+cargo run --release --manifest-path ../apex-io/Cargo.toml --bin download_datasets
 ```
 
 Files land in `data/odometry/{2d,3d}/` and `data/bundle_adjustment/<name>/`. A benchmark skips

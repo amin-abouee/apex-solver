@@ -13,7 +13,7 @@
 //! (`z ≤ 0`) are handled with the same smooth penalty as the monocular
 //! [`ProjectionFactor`](crate::factors::visual::projection::ProjectionFactor).
 
-use apex_camera_models::{ProjectionError, ProjectionResult};
+use apex_sensor_models::camera::{ProjectionError, ProjectionResult};
 use std::marker::PhantomData;
 
 use apex_manifolds::capability::ActsOnPoints3;
@@ -30,15 +30,15 @@ use crate::factors::{Factor, FactorResult};
 /// Rectified stereo calibration: focal lengths, principal point, baseline.
 #[derive(Clone, Debug)]
 pub struct StereoCalibration {
-    /// Horizontal focal length [px].
+    /// Horizontal focal length \[px\].
     pub fx: f64,
-    /// Vertical focal length [px].
+    /// Vertical focal length \[px\].
     pub fy: f64,
-    /// Principal point [px].
+    /// Principal point \[px\].
     pub cx: f64,
-    /// Principal point y [px].
+    /// Principal point y \[px\].
     pub cy: f64,
-    /// Stereo baseline [m] (left-to-right camera translation).
+    /// Stereo baseline \[m\] (left-to-right camera translation).
     pub baseline: f64,
 }
 
@@ -64,10 +64,10 @@ impl StereoCalibration {
     /// cheirality boundary surface as [`ProjectionError::PointBehindCamera`].
     pub fn project(&self, p_cam: &Vector3<f64>) -> ProjectionResult<Vector3<f64>> {
         let z = p_cam.z;
-        if !(z.is_finite()) || z <= apex_camera_models::MIN_DEPTH {
+        if !(z.is_finite()) || z <= apex_sensor_models::camera::MIN_DEPTH {
             return Err(ProjectionError::PointBehindCamera {
                 z,
-                min_z: apex_camera_models::MIN_DEPTH,
+                min_z: apex_sensor_models::camera::MIN_DEPTH,
             });
         }
         let x = p_cam.x;
@@ -94,6 +94,7 @@ pub struct StereoFactor<G: ActsOnPoints3 = SE3> {
 
 impl<G: ActsOnPoints3> StereoFactor<G> {
     /// Create a stereo factor from a `(uL, uR, v)` measurement and calibration.
+    #[must_use]
     pub fn new(measurement: Vector3<f64>, calibration: StereoCalibration) -> Self {
         Self {
             measurement,
@@ -104,6 +105,7 @@ impl<G: ActsOnPoints3> StereoFactor<G> {
     }
 
     /// Enable verbose cheirality warnings.
+    #[must_use]
     pub fn with_verbose_cheirality(mut self) -> Self {
         self.verbose_cheirality = true;
         self
@@ -182,6 +184,9 @@ impl<G: ActsOnPoints3> Factor for StereoFactor<G> {
                 residual[0] = CHEIRALITY_BASE_PENALTY;
                 residual[1] = CHEIRALITY_BASE_PENALTY;
                 residual[2] = CHEIRALITY_BASE_PENALTY;
+                if let Some(mut jac) = jacobian {
+                    jac.rb_mut().fill(0.0);
+                }
                 return;
             }
         };

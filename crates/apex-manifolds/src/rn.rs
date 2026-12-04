@@ -36,7 +36,7 @@ use std::{
 /// Rⁿ group element representing n-dimensional Euclidean vectors.
 ///
 /// Internally represented using nalgebra's `DVector<f64>` for dynamic sizing.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Rn {
     /// Internal representation as a dynamic vector
     data: DVector<f64>,
@@ -72,7 +72,7 @@ impl From<Rn> for DVector<f64> {
 ///
 /// For Euclidean space, the tangent space is isomorphic to the manifold itself,
 /// so this is also represented as a `DVector<f64>`.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RnTangent {
     /// Internal data: n-dimensional vector
     data: DVector<f64>,
@@ -388,12 +388,8 @@ impl LieGroup for Rn {
         DMatrix::zeros(self.dim(), self.dim())
     }
 
-    fn normalize(&mut self) {
-        let norm = self.data.norm();
-        if norm > 1e-12 {
-            self.data /= norm;
-        }
-    }
+    /// Unconstrained Euclidean vectors carry no unit-norm invariant, so `normalize` is a no-op.
+    fn normalize(&mut self) {}
 
     fn is_valid(&self, _tolerance: f64) -> bool {
         self.data.iter().all(|x| x.is_finite())
@@ -1561,8 +1557,8 @@ mod tests {
         let mut rn = Rn::from_slice(&[1.0, 2.0]);
         rn.normalize();
         assert!(rn.is_valid(1e-9));
-        // After normalize, it should have unit norm
-        assert!((rn.norm() - 1.0).abs() < 1e-9);
+        assert!((rn.component(0) - 1.0).abs() < 1e-12);
+        assert!((rn.component(1) - 2.0).abs() < 1e-12);
     }
 
     #[test]

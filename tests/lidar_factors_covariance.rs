@@ -175,28 +175,31 @@ fn se3_param_vec(translation: Vector3<f64>, rotation: UnitQuaternion<f64>) -> DV
 }
 
 /// Build a boxed `Factor` for a correspondence given a (possibly noisy) `point_b`.
-fn make_factor(corr: &Correspondence, point_b: Vector3<f64>) -> Box<dyn Factor + Send> {
+fn make_factor(
+    corr: &Correspondence,
+    point_b: Vector3<f64>,
+) -> Result<Box<dyn Factor + Send>, Box<dyn std::error::Error>> {
     match corr {
         Correspondence::Plane {
             plane_point,
             plane_normal,
             ..
-        } => Box::new(lidar_plane_factor_isotropic::<SE3>(
+        } => Ok(Box::new(lidar_plane_factor_isotropic::<SE3>(
             point_b,
             *plane_point,
             *plane_normal,
             SIGMA,
-        )),
+        )?)),
         Correspondence::Edge {
             edge_point,
             edge_direction,
             ..
-        } => Box::new(LidarEdgeFactor::<SE3>::new_isotropic(
+        } => Ok(Box::new(LidarEdgeFactor::<SE3>::new_isotropic(
             point_b,
             *edge_point,
             *edge_direction,
             SIGMA,
-        )),
+        ))),
     }
 }
 
@@ -217,7 +220,7 @@ fn expected_covariance(
             Correspondence::Plane { point_b_exact, .. } => *point_b_exact,
             Correspondence::Edge { point_b_exact, .. } => *point_b_exact,
         };
-        let factor = make_factor(corr, point_b_exact);
+        let factor = make_factor(corr, point_b_exact)?;
 
         let (rows, cols) = factor.jacobian_shape();
         let mut residual = vec![0.0f64; rows];
@@ -262,7 +265,7 @@ fn run_trial(
             Correspondence::Edge { point_b_exact, .. } => *point_b_exact,
         };
         let point_b_noisy = point_b_exact + noisy_vector3(rng, SIGMA);
-        let factor = make_factor(corr, point_b_noisy);
+        let factor = make_factor(corr, point_b_noisy)?;
         problem.add_residual_block(&[t_wa_key, t_wb_key], factor, None)?;
     }
 

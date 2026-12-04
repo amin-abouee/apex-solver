@@ -9,13 +9,14 @@
 
 use std::marker::PhantomData;
 
-use apex_manifolds::capability::ActsOnPoints3;
+use apex_manifolds::LieGroup;
+use apex_manifolds::capability::HasRotation;
+use apex_manifolds::se3::SE3;
 use faer::prelude::ReborrowMut;
 use nalgebra::{Matrix3, Vector3};
 
 use crate::core::variable::ManifoldVariable;
 use crate::error::ErrorLogging;
-use crate::factors::common::group_point::act_point;
 use crate::factors::{Factor, FactorError, FactorResult};
 
 /// Attitude constraint from a measured reference direction (gravity via
@@ -23,9 +24,8 @@ use crate::factors::{Factor, FactorError, FactorResult};
 ///
 /// The world-frame direction `d_world` (e.g. `[0, 0, −g]` for gravity) is
 /// known; the instrument measures the same direction in the body frame,
-/// `d_body_meas`. The connected SE3 pose follows the crate's world-to-body
-/// convention (`p_body = R·p_world + t`), so a world direction expressed in
-/// the body frame is `R·d_world`:
+/// `d_body_meas`. The connected [`HasRotation`] state (defaulting to [`SE3`])
+/// maps a world direction into the body frame as `R·d_world`:
 ///
 /// ```text
 /// r = R·d_world − d_body_meas         (3D, effectively rank-2)
@@ -35,7 +35,7 @@ use crate::factors::{Factor, FactorError, FactorResult};
 /// two of these factors (gravity + magnetometer) to fully constrain yaw —
 /// the AHRS composition.
 #[derive(Clone)]
-pub struct AttitudeFactor<G: ActsOnPoints3> {
+pub struct AttitudeFactor<G: HasRotation = SE3> {
     /// Known reference direction in the world frame (normalized internally).
     pub direction_world: Vector3<f64>,
     /// Measured direction in the body frame (normalized internally).
@@ -43,7 +43,7 @@ pub struct AttitudeFactor<G: ActsOnPoints3> {
     group: PhantomData<fn() -> G>,
 }
 
-impl<G: ActsOnPoints3> AttitudeFactor<G> {
+impl<G: HasRotation> AttitudeFactor<G> {
     /// Create the factor; both directions are normalized, and near-zero
     /// directions are rejected.
     pub fn new(direction_world: Vector3<f64>, direction_body: Vector3<f64>) -> FactorResult<Self> {
@@ -71,7 +71,7 @@ impl<G: ActsOnPoints3> AttitudeFactor<G> {
     }
 }
 
-impl<G: ActsOnPoints3 + Send + Sync + 'static> Factor for AttitudeFactor<G> {
+impl<G: HasRotation + Send + Sync + 'static> Factor for AttitudeFactor<G> {
     fn linearize(
         &self,
         params: &[&[f64]],
@@ -79,27 +79,20 @@ impl<G: ActsOnPoints3 + Send + Sync + 'static> Factor for AttitudeFactor<G> {
         jacobian: Option<faer::mat::MatMut<'_, f64>>,
     ) {
         let state = G::from_param_slice(params[0]);
-
-        // The rotation part of the action on a direction: the difference of
-        // the action on `d` and on the origin cancels the translation, and the
-        // normalization removes any scale (`Sim3`).
-        let at_direction = act_point(&state, &self.direction_world);
-        let at_origin = act_point(&state, &Vector3::zeros());
-        let rotated = at_direction.world - at_origin.world;
-        let norm = rotated.norm();
-        let predicted_body = rotated / norm;
-        let r = predicted_body - self.direction_body;
-        residual.copy_from_slice(r.as_slice());
+        // The group's own action gives both R·d and ∂(R·d)/∂θ.
+        let mut d_theta = Matrix3::zeros();
+        let predicted = state
+            .rotation_so3()
+            .act(&self.direction_world, Some(&mut d_theta), None);
+        let res = predicted - self.direction_body;
+        residual[..3].copy_from_slice(res.as_slice());
 
         let Some(mut jac) = jacobian else { return };
+        jac.rb_mut().fill(0.0);
 
-        // ∂n/∂v = (I − nnᵀ)/‖v‖, with v the rotated direction.
-        let projector = (Matrix3::identity() - predicted_body * predicted_body.transpose()) / norm;
-        let d_rotated = at_direction.d_state - at_origin.d_state;
-        let d_r = projector * d_rotated;
         for row in 0..3 {
-            for col in 0..G::DOF {
-                *jac.rb_mut().get_mut(row, col) = d_r[(row, col)];
+            for col in 0..3 {
+                *jac.rb_mut().get_mut(row, G::ROTATION_OFFSET + col) = d_theta[(row, col)];
             }
         }
     }

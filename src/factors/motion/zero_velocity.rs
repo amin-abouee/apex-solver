@@ -18,7 +18,7 @@ use nalgebra::Vector3;
 use crate::core::variable::ManifoldVariable;
 use crate::factors::Factor;
 use crate::factors::FactorResult;
-use crate::factors::common::validate::expect_block_sizes;
+use crate::factors::common::validate::{expect_count, expect_manifold, expect_size};
 
 /// Zero-velocity update (ZUPT): the platform's world velocity is zero.
 ///
@@ -47,6 +47,7 @@ impl<G: HasVelocity> Default for ZeroVelocityFactor<G> {
 
 impl<G: HasVelocity> ZeroVelocityFactor<G> {
     /// Create the constraint. The measurement is implicit — velocity is zero.
+    #[must_use]
     pub fn new() -> Self {
         Self { group: PhantomData }
     }
@@ -116,6 +117,7 @@ pub struct ZeroAngularRateFactor {
 
 impl ZeroAngularRateFactor {
     /// Create the constraint from the gyro reading during the stop.
+    #[must_use]
     pub fn new(measured_rate: Vector3<f64>) -> Self {
         Self { measured_rate }
     }
@@ -150,6 +152,9 @@ impl Factor for ZeroAngularRateFactor {
     }
 
     fn validate_variables(&self, variables: &[&dyn ManifoldVariable]) -> FactorResult<()> {
-        expect_block_sizes(variables, &[6], "ZeroAngularRateFactor expects [bias (6D)]")
+        const FACTOR: &str = "ZeroAngularRateFactor";
+        expect_count(variables, 1, FACTOR)?;
+        expect_manifold(variables[0], 0, "Rn", FACTOR)?;
+        expect_size(variables[0], 0, 6, FACTOR)
     }
 }

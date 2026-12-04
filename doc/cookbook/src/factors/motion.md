@@ -12,62 +12,95 @@ assumption is violated.
 <div class="apx-table">
 <span class="apx-title">`factors::motion`</span>
 
-| Factor | Asserts | Valid when |
+| Factor | Blocks | Residual (dim, whitening) |
 |---|---|---|
-| `NonholonomicFactor` | the platform's lateral velocity is zero | a wheeled vehicle on a plane |
-| `PlanarMotionFactor` | the motion stays in a plane, without rotating out of it | a platform constrained to a plane |
-| `ZeroVelocityFactor` | the velocity is zero | the platform has stopped |
-| `ZeroAngularRateFactor` | the angular rate is zero | the platform is not rotating |
+| `NonholonomicFactor<G: HasVelocity>` | state (`G`: `SE23`, `SGal3`) | $[v_{\text{body},y},\ v_{\text{body},z}]$ (2-D, external `NoiseModel`) |
+| `NonholonomicExtrinsicFactor<G: HasRotation = SO3>` | $R_{vs}$ (`G`), lever arm $l$ (`Rn(1)`) | $[(v_y - \omega_z l)/\sigma_v,\ v_z/\sigma_v,\ \omega_x/\sigma_\omega,\ \omega_y/\sigma_\omega]$ (4-D, `whitens_internally() == true`) |
+| `PlanarMotionFactor<G: HasRotation + HasTranslation3 = SE3>` | pose/state (`G`) | $[t_z - h,\ e_z^\top R e_x,\ e_z^\top R e_y]$ (3-D, external `NoiseModel`) |
+| `ZeroVelocityFactor<G: HasVelocity>` | state (`G`: `SE23`, `SGal3`) | $v_{\text{world}}$ (3-D, external `NoiseModel`) |
+| `ZeroAngularRateFactor` | IMU bias `[b_g, b_a]` (`Rn(6)`) | $\omega_{\text{measured}} - b_g$ (3-D, external `NoiseModel`) |
 
 </div>
 
-The module's own words:
+The first four factors carry no measurement of their own (beyond a stationary
+gyro reading in `ZeroAngularRateFactor`), which makes them cheap and dangerous:
+each is only valid while its physical assumption holds, so detectors add them
+during stationarity or planar contact and remove them once the assumption breaks.
 
-> These carry no measurement of their own (beyond a stationary gyro reading),
-> which makes them unusually cheap — and unusually easy to misapply. Each is
-> only valid while its assumption holds, so they are added by whatever
-> detects that condition: a stationarity detector for `ZeroVelocityFactor` and
-> `ZeroAngularRateFactor`, vehicle knowledge for `NonholonomicFactor` and
-> `PlanarMotionFactor`. Applied where the assumption is violated they are
-> confidently wrong, in the way only a zero-noise constraint can be.
+## 2. Weighting and activation
 
-## 2. Why a zero-noise constraint is dangerous
+The four state/bias constraints (`NonholonomicFactor`, `PlanarMotionFactor`,
+`ZeroVelocityFactor`, `ZeroAngularRateFactor`) return `whitens_internally() == false`
+and receive an external `NoiseModel` (for example `NoiseModel::from_sigmas`) at
+registration. Setting an overly tight sigma forces the solver to treat the
+assumption as near-exact, which corrupts the estimate during a skid, slope, or
+slow rotation; removing the factor when the detector stops firing is the
+caller's responsibility.
 
-A measurement's uncertainty says how much to trust it. A motion-model factor
-has *no* uncertainty: it says the lateral velocity is exactly zero, and the
-solver is told to believe it as exactly as it is told to believe a
-millimetre-accurate lidar. That is the right behaviour when the assumption
-holds and catastrophic when it does not: a car that is skidding, a platform on
-a slope, a drone that is *supposed* to roll, all get contradicted by a factor
-with no slack.
+## 3. `NonholonomicFactor` and `NonholonomicExtrinsicFactor`
 
-The mitigation is structural, and it is the consumer's job: the factor is
-added **only while the detector says the assumption holds**, and removed when
-it stops. A motion-model factor permanently in the graph is a bug.
+**`NonholonomicFactor<G: HasVelocity>`** (`SE23`, `SGal3`) enforces no lateral or
+vertical slip in the body frame by transforming world velocity with
+$R^\top$:
 
-## 3. `NonholonomicFactor`
+$$
+v_{\text{body}} = R^\top v_{\text{world}}, \qquad
+r = \begin{bmatrix} v_{\text{body},y} \\ v_{\text{body},z} \end{bmatrix} \in \mathbb{R}^2.
+$$
 
-The classic: a wheeled vehicle's velocity lies along its heading, so the
-lateral component vanishes. The residual is one scalar per frame — the
-component of the velocity perpendicular to the heading. It is a strong
-constraint (it says the platform cannot slip) and it is exactly wrong during
-a skid, a turn at low speed, or on a slope.
+Its Jacobian differentiates $R^\top v_{\text{world}}$ analytically with respect
+to the rotation block (`G::ROTATION_AT..+3`, giving $[v_{\text{body}}]_\times$)
+and the velocity block (`G::VELOCITY_AT..+3`, giving $R^\top$), selecting rows
+1 and 2.
+
+**`NonholonomicExtrinsicFactor<G: HasRotation = SO3>`** calibrates the
+sensor-to-vehicle rotation $R_{vs}$ (`params[0]: G`) and scalar rear-axle lever
+arm $l$ (`params[1]: Rn(1)`) from a measured sensor velocity $v_s$ and angular
+rate $\omega_s$ when the vehicle moves without sideslip or vertical velocity:
+
+$$
+v = R_{vs} v_s, \quad \omega = R_{vs} \omega_s, \qquad
+r = \begin{bmatrix}
+(v_y - \omega_z l)/\sigma_v \\
+v_z/\sigma_v \\
+\omega_x/\sigma_\omega \\
+\omega_y/\sigma_\omega
+\end{bmatrix} \in \mathbb{R}^4.
+$$
+
+It fills the rotation block (`G::ROTATION_OFFSET..+3`) via `SO3::act` and sets
+column `G::DOF` of row 0 to $-\omega_z / \sigma_v$, with zero heap allocations
+and `whitens_internally() == true`.
 
 ## 4. `PlanarMotionFactor`
 
-The platform's motion stays in a plane and its orientation does not roll out of
-it. Two components are constrained rather than one, and the assumption is
-about the *platform*, not about the trajectory: a vehicle on a banked road
-still satisfies it (the plane is tilted, but fixed), while a vehicle on a
-changing slope does not.
+`PlanarMotionFactor<G: HasRotation + HasTranslation3 = SE3>` (`SE3`, `SE23`,
+`Sim3`, `SGal3`; constructors `new(height)` and `ground()`) constrains three
+components — height plus two singularity-free tilt rows measuring the world-$z$
+projection of the rotated body $x$ and $y$ axes:
+
+$$
+r = \begin{bmatrix}
+t_z - h \\
+e_z^\top R e_x \\
+e_z^\top R e_y
+\end{bmatrix} \in \mathbb{R}^3.
+$$
+
+It uses closed-form stack evaluation with `write_translation_jacobian` for row
+0 and `SO3::act` at `G::ROTATION_OFFSET..+3` for rows 1 and 2.
 
 ## 5. The stationarity factors
 
-`ZeroVelocityFactor` asserts the velocity is zero; `ZeroAngularRateFactor`
-that the angular rate is zero. The second is the one that can be measured
-directly: a stationary platform's gyro reads its bias, so the factor is a
-*measurement of the gyro bias* in disguise — which is why it is cheap and why
-it is dangerous when the platform is rotating slowly.
+- **`ZeroVelocityFactor<G: HasVelocity>`** (`SE23`, `SGal3`) constrains
+  $r = v_{\text{world}} \in \mathbb{R}^3$ on the state block, placing
+  $\mathbf{R}$ at `G::VELOCITY_AT..+3` (matching right-perturbation
+  $v \leftarrow v + R\,\delta\nu$).
+- **`ZeroAngularRateFactor`** attaches to a single **`Rn(6)` IMU bias block**
+  `[b_g, b_a]` (not a pose state) and constrains
+  $r = \omega_{\text{measured}} - b_g \in \mathbb{R}^3$, with Jacobian
+  $[-I_3 \mid 0_3]$. When stationary, the gyroscope directly observes $b_g$,
+  making this cheap — and harmful if triggered while rotating.
 
 ## 6. Worked example
 
@@ -84,12 +117,11 @@ exactly the point, and exactly the risk.
 <div class="apx-warning">
 <span class="apx-title">Warning — a motion model is a modelling decision, not a measurement</span>
 
-Every other factor in the crate has a noise model and can be re-weighted when
-it disagrees with the data. These cannot: they assert, and the solver believes
-them absolutely. That makes them the most valuable factors in a graph where
-they hold and the most destructive where they do not. A factor with no
-uncertainty is a statement about the world, and the statement's validity is
-the caller's responsibility to establish — continuously, not once.
+Even when weighted by a `NoiseModel`, a motion-model factor asserts a structural
+claim about the platform's dynamics rather than a physical sensor observation.
+That makes these factors valuable where their assumption holds and destructive
+where it does not. Establishing when to insert and remove them is the caller's
+responsibility — continuously, not once.
 
 </div>
 

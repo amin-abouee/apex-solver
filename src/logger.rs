@@ -80,8 +80,9 @@ pub fn init_logger_with_directives(default_level: Level, directives: &str) {
 }
 
 /// Install the subscriber with apex-solver's shared formatting configuration.
+/// Idempotent: subsequent calls in the same process are ignored rather than panicking.
 fn init_with_filter(filter: tracing_subscriber::EnvFilter) {
-    tracing_subscriber::fmt()
+    let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_target(false)
         .with_level(false)
@@ -90,7 +91,11 @@ fn init_with_filter(filter: tracing_subscriber::EnvFilter) {
         .with_thread_ids(false)
         .with_thread_names(false)
         .event_format(CustomFormatter)
-        .init();
+        .try_init();
+}
+
+fn filename_of(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
 /// Custom event formatter for cleaner output with brackets
@@ -132,8 +137,7 @@ where
         // For DEBUG/TRACE, show file:line; for INFO/WARN/ERROR, show module
         if *level == Level::DEBUG || *level == Level::TRACE {
             if let Some(file) = metadata.file() {
-                // Extract just the filename without path
-                let filename = file.rsplit('/').next().unwrap_or(file);
+                let filename = filename_of(file);
                 write!(writer, "{}:", filename)?;
                 if let Some(line) = metadata.line() {
                     write!(writer, "{}", line)?;
@@ -362,12 +366,12 @@ mod tests {
     // ---------------------------------------------------------------------------
 
     #[test]
-    fn init_logger_with_level_does_not_panic() {
-        // Can't call the real init_logger() (sets global subscriber once).
-        // Verify the builder path compiles and runs via try_init.
-        let _ = tracing_subscriber::fmt()
-            .with_env_filter(tracing_subscriber::EnvFilter::new("off"))
-            .event_format(CustomFormatter)
-            .try_init();
+    fn init_logger_with_level_is_idempotent_and_parses_windows_paths() {
+        init_logger();
+        init_logger();
+        init_logger_with_level(Level::WARN);
+        assert_eq!(filename_of("/a/b/c.rs"), "c.rs");
+        assert_eq!(filename_of(r"C:\src\core\solver.rs"), "solver.rs");
+        assert_eq!(filename_of("main.rs"), "main.rs");
     }
 }

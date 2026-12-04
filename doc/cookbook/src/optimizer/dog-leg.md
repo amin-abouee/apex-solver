@@ -60,10 +60,11 @@ than allowed to run to the boundary.
 
 | Field | Meaning |
 |---|---|
-| `trust_region_radius` | the initial $\Delta$ |
-| `trust_region_min`, `trust_region_max` | its bounds |
-| `trust_region_increase_factor`, `trust_region_decrease_factor` | the adaptation factors |
-| `min_step_quality`, `good_step_quality`, `poor_step_quality` | the $\rho$ bands |
+| `trust_region_radius` | `1e4` — the initial $\Delta$ |
+| `trust_region_min`, `trust_region_max` | `1e-12`, `1e12` — its bounds |
+| `trust_region_increase_factor`, `trust_region_decrease_factor` | `3.0`, `0.5` — the adaptation factors |
+| `good_step_quality`, `poor_step_quality`, `min_relative_decrease` | `0.75`, `0.25`, `1e-3` — the $\rho$ bands |
+| `use_jacobi_scaling` | `true` — column preconditioning for elliptical trust regions |
 
 plus the shared skeleton (`linear_solver_type`, `max_iterations`, the three
 tolerances, `timeout`).
@@ -107,9 +108,10 @@ The region is a sphere in the *step* space, and the step space is a tangent
 space whose coordinates are the variables' parameters — metres for a
 translation, radians for a rotation. A radius of 1 means one metre of
 translation *and* one radian of rotation at the same time, which is rarely
-what anyone means. The crate mitigates this with optional Jacobi scaling, and
-a consumer with mixed units should think about the radius in those terms
-before choosing one.
+what anyone means. `DogLegConfig` enables `use_jacobi_scaling: true` by default to
+precondition mixed units into an elliptical trust region, and reports each step
+and completion via `notify_observers_generic` / `notify_complete`. A consumer
+with mixed units should check scaling before tuning the radius.
 
 </div>
 

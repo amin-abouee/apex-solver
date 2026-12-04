@@ -65,8 +65,10 @@ edge; `bias::bias_random_walk_noise()` builds its `NoiseModel` from
 | `StereoFactor<G>` | `(pose, landmark)` | 3 | Rectified stereo `(u_L, u_R, v)` reprojection; `G` is any group that moves points (`SE3` default, `SE23`, `Sim3`, `SO3`) |
 | `InverseDepthFactor<CAM>` | `(pose_i, anchor, pose_j)` | 2 | Inverse-depth landmark anchored at a pixel in the first view |
 | `SmartProjectionFactor<CAM>` | `N` poses (no landmark) | `2·N` | Structure-less multi-view factor; triangulates internally, self-whitening |
-| `EssentialMatrixFactor` | 1 relative pose `T_21` | `N` pairs | 2D–2D epipolar residual per normalized point pair |
-| `EssentialMatrixConstraint` | 1 relative pose `T_21` | 6 | Pose realizes a measured essential matrix (up to scale) |
+| `EssentialMatrixFactor<G>` | 1 pose `G: HasRotation + HasTranslation3` (default `SE3`) | `N` pairs | 2D–2D epipolar residual per normalized point pair |
+| `SampsonEssentialFactor<G>` | 1 pose `G: HasRotation + HasTranslation3` (default `SE3`) | `N` pairs | Signed Sampson residual per bearing pair; invariant to translation scale, analytic Jacobian. Use it instead of `EssentialMatrixFactor` (algebraic) for a residual that approximates epipolar-line distance; needs unit bearings and Levenberg-Marquardt or a scale prior (the scale invariance makes the normal equations rank deficient); zero translation gets a constant penalty with zero Jacobian |
+| `BearingReprojectionFactor<G>` | 1 pose `T_wc` (`ActsOnPoints3`, default `SE3`) | `3·N` | `b × normalize(T_wc⁻¹ ⊙ p)` for fixed world points and unit bearings; constant unit-norm penalty and zero Jacobian at the camera centre |
+| `EssentialMatrixConstraint<G>` | 1 pose `G: HasRotation + HasTranslation3` (default `SE3`) | 6 | Pose realizes a measured essential matrix (up to scale) |
 | `DepthFactor<ONESIDED>` | `(T_WS, homogeneous point, T_SC)` | 1 | RGB-D-style depth reading; `ONESIDED` penalizes only too-close points; self-whitening |
 | `HomogeneousPointFactor` | 1 homogeneous 4D point | 3 | Unary prior on a dehomogenized position; self-whitening |
 
@@ -114,30 +116,32 @@ Generic over the pose group `G`; the LiDAR-to-body extrinsic `T_SL` is an `SE3` 
 
 | Factor | Variables | Residual | What it does |
 |---|---|---|---|
-| `GpsFactor` | `(T_WS, T_GW)` | 3 | Synchronous GPS position with an estimated GPS-to-world frame; self-whitening |
-| `GpsAsyncFactor` | `(T_WS, speed-and-bias, T_GW)` | 3 | Asynchronous GPS position with lever arm and propagation; self-whitening |
-| `GpsVelocityFactor` | 1 `R³` velocity | 3 | GNSS velocity measurement |
-| `PseudorangeFactor` | `(R³ position, R¹ clock bias)` | 1 | Raw pseudorange with fixed satellite ephemeris |
-| `DopplerFactor` | `(R³ position, R³ velocity)` | 1 | Doppler range-rate |
-| `BarometricFactor` | `(SE3 pose, bias)` | 1 | Altimeter height with a drifting pressure-reference bias |
-| `AttitudeFactor` | 1 `SE3` pose | 3 | Gravity/magnetometer direction constraint (pair two for full yaw) |
+| `GpsFactor<G, F>` | `(T_WS, T_GW)` (`ActsOnPoints3`, default `SE3`) | 3 | Synchronous GPS position with an estimated GPS-to-world frame; self-whitening |
+| `GpsAsyncFactor<G, F>` | `(T_WS, speed-and-bias, T_GW)` | 3 | Asynchronous GPS position with lever arm and propagation; self-whitening |
+| `GpsVelocityFactor<V>` | 1 `Velocity3` (`Rn(3)` default, `SE23`, `SGal3`) | 3 | GNSS velocity measurement |
+| `PseudorangeFactor<P>` | `(P: Position3, R¹ clock bias)` | 1 | Raw pseudorange with fixed satellite ephemeris (`Rn(3)` default, `SE3`, `SE23`, `Sim3`, `SGal3`) |
+| `DopplerFactor<P, V>` | `(P: Position3, V: Velocity3)` | 1 | Doppler range-rate |
+| `DopplerStateFactor<G>` | 1 `G: Position3 + Velocity3` (default `SE23`, `SGal3`) | 1 | Doppler range-rate on a combined navigation state |
+| `BarometricFactor<G>` | `(G: HasTranslation3, bias)` (default `SE3`) | 1 | Altimeter height with a drifting pressure-reference bias |
+| `AttitudeFactor<G>` | 1 `G: HasRotation` (default `SE3`) | 3 | Gravity/magnetometer direction constraint (pair two for full yaw) |
 
 ## Range & bearing — [`src/factors/ranging/`](../src/factors/ranging/) · [derivation](cookbook/src/factors/ranging.md)
 
 | Factor | Variables | Residual | What it does |
 |---|---|---|---|
-| `PosePoseRangeFactor` | `(pose_i, pose_j)` | 1 | Distance between two pose origins |
-| `PosePointRangeFactor` | `(pose, point)` | 1 | Distance from a pose origin to a landmark |
-| `BearingRangeFactor` | `(pose, point)` | 4 | Bearing (3 rows) + range (1 row) to a landmark |
-| `BearingFactor` | `(pose, point)` | 2 | Unit direction from a pose to a landmark; self-whitening |
+| `PosePoseRangeFactor<G>` | `(pose_i, pose_j)` (`HasTranslation3`, default `SE3`) | 1 | Distance between two pose origins |
+| `PosePointRangeFactor<G>` | `(pose, point)` (`HasTranslation3`, default `SE3`) | 1 | Distance from a pose origin to a landmark |
+| `BearingRangeFactor<G>` | `(pose, point)` (`ActsOnPoints3`) | 4 | Bearing (3 rows) + range (1 row) to a landmark |
+| `BearingFactor<G>` | `(pose, point)` (`ActsOnPoints3`) | 2 | Unit direction from a pose to a landmark; self-whitening |
 
 ## Motion models — [`src/factors/motion/`](../src/factors/motion/) · [derivation](cookbook/src/factors/motion.md)
 
 | Factor | Variables | Residual | What it does |
 |---|---|---|---|
-| `NonholonomicFactor` | 1 `SE23` state | 2 | No lateral/vertical velocity in the body frame |
-| `PlanarMotionFactor` | 1 `SE3` pose | 3 | Planar (SE2-like) motion constraint |
-| `ZeroVelocityFactor` | 1 `SE23` state | 3 | Zero velocity while at rest (ZUPT) |
+| `NonholonomicFactor<G>` | 1 `G: HasVelocity` (`SE23`, `SGal3`) | 2 | No lateral/vertical velocity in the body frame |
+| `NonholonomicExtrinsicFactor<G>` | `(G: HasRotation, R¹ lever)` (default `SO3`) | 4 | Sensor-to-vehicle rotation + rear-axle lever under non-holonomic motion |
+| `PlanarMotionFactor<G>` | 1 `G: HasRotation + HasTranslation3` (default `SE3`) | 3 | Planar (SE2-like) motion constraint |
+| `ZeroVelocityFactor<G>` | 1 `G: HasVelocity` (`SE23`, `SGal3`) | 3 | Zero velocity while at rest (ZUPT) |
 | `ZeroAngularRateFactor` | 1 IMU bias `[b_g, b_a]` | 3 | Zero-angular-rate update — at rest the gyro reads its own bias |
 
 ## Marginalization — [`src/factors/marginal/`](../src/factors/marginal/) · [derivation](cookbook/src/factors/marginal.md)

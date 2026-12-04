@@ -25,17 +25,17 @@
 //!
 //! ## Camera Projection Factors
 //!
-//! Use [`ProjectionFactor`] with a specific
-//! [`CameraModel`](apex_camera_models::CameraModel).
+//! Use [`ProjectionFactor`](visual::ProjectionFactor) with a specific
+//! [`CameraModel`](apex_sensor_models::camera::CameraModel).
 //!
 //! Supported camera models:
-//! - [`PinholeCamera`](camera::PinholeCamera)
-//! - [`DoubleSphereCamera`](camera::DoubleSphereCamera)
-//! - [`EucmCamera`](camera::EucmCamera)
-//! - [`FovCamera`](camera::FovCamera)
-//! - [`KannalaBrandtCamera`](camera::KannalaBrandtCamera)
-//! - [`RadTanCamera`](camera::RadTanCamera)
-//! - [`UcmCamera`](camera::UcmCamera)
+//! - [`PinholeCamera`](apex_sensor_models::camera::PinholeCamera)
+//! - [`DoubleSphereCamera`](apex_sensor_models::camera::DoubleSphereCamera)
+//! - [`EucmCamera`](apex_sensor_models::camera::EucmCamera)
+//! - [`FovCamera`](apex_sensor_models::camera::FovCamera)
+//! - [`KannalaBrandtCamera`](apex_sensor_models::camera::KannalaBrandtCamera)
+//! - [`RadTanCamera`](apex_sensor_models::camera::RadTanCamera)
+//! - [`UcmCamera`](apex_sensor_models::camera::UcmCamera)
 //!
 //! # Linearization
 //!
@@ -45,9 +45,9 @@
 //! This information is used by the optimizer to compute parameter updates via Newton-type methods.
 
 use crate::core::variable::ManifoldVariable;
-use crate::factors::imu::PreintegrationError;
-use apex_camera_models::CameraModelError;
+use crate::factors::imu::{ImuError, PreintegrationError};
 use apex_manifolds::ManifoldError;
+use apex_sensor_models::camera::CameraModelError;
 use thiserror::Error;
 
 pub mod aggregate;
@@ -233,6 +233,14 @@ pub enum FactorError {
     /// A preintegration that could not be built over its interval.
     #[error("IMU preintegration failed")]
     Preintegration(#[from] PreintegrationError),
+
+    /// An IMU sensor-model input outside its admissible range.
+    #[error("IMU sensor model rejected the factor input")]
+    Imu(#[from] ImuError),
+
+    /// A gyroscope series that could not be built.
+    #[error("gyroscope series failed")]
+    Gyro(#[from] crate::factors::imu::GyroError),
 }
 
 /// Result type for factor operations
@@ -299,6 +307,11 @@ pub trait Factor: Send + Sync {
     /// `(rows, cols)` of the Jacobian — `rows == residual_dim()`, `cols == sum of variable DOFs`.
     fn jacobian_shape(&self) -> (usize, usize);
 
+    /// The concrete factor's type name, to group diagnostics by factor kind.
+    fn type_name(&self) -> &'static str {
+        std::any::type_name::<Self>()
+    }
+
     /// Whether this factor already applies its own square-root information to
     /// the residual and Jacobian it writes.
     ///
@@ -361,7 +374,7 @@ pub struct NormalBlocks<'a> {
     gradient: &'a mut nalgebra::DVector<f64>,
     offsets: Offsets<'a>,
     /// Per block, `T` (none: identity); empty when no block has one.
-    transforms: Vec<Option<nalgebra::DMatrix<f64>>>,
+    transforms: Vec<Option<std::borrow::Cow<'a, nalgebra::DMatrix<f64>>>>,
 }
 
 enum Offsets<'a> {
@@ -372,6 +385,7 @@ enum Offsets<'a> {
 impl<'a> NormalBlocks<'a> {
     /// Blocks of `hessian` and `gradient` at `offsets` (one per factor
     /// block).
+    #[must_use]
     pub fn new(
         hessian: &'a mut nalgebra::DMatrix<f64>,
         gradient: &'a mut nalgebra::DVector<f64>,
@@ -400,18 +414,22 @@ impl<'a> NormalBlocks<'a> {
     }
 
     fn transform(&self, a: usize) -> Option<&nalgebra::DMatrix<f64>> {
-        self.transforms.get(a).and_then(Option::as_ref)
+        self.transforms.get(a).and_then(|t| t.as_deref())
     }
 
     /// The blocks of an inner factor whose block `i` is this factor's block
     /// `map[i]`, or is dropped when `None`.
     pub fn remapped(&mut self, map: &[Option<usize>]) -> NormalBlocks<'_> {
         let offsets = map.iter().map(|m| m.and_then(|j| self.offset(j))).collect();
-        let transforms = if self.transforms.is_empty() {
+        let existing = &self.transforms;
+        let transforms = if existing.is_empty() {
             Vec::new()
         } else {
             map.iter()
-                .map(|m| m.and_then(|j| self.transform(j).cloned()))
+                .map(|m| {
+                    m.and_then(|j| existing.get(j).and_then(|t| t.as_deref()))
+                        .map(std::borrow::Cow::Borrowed)
+                })
                 .collect()
         };
         NormalBlocks {
@@ -423,16 +441,49 @@ impl<'a> NormalBlocks<'a> {
     }
 
     /// The blocks of an inner factor whose block `a` Jacobian this factor
-    /// right-multiplies by `t`.
+    /// right-multiplies by owned `t`.
     pub fn transformed(&mut self, a: usize, t: nalgebra::DMatrix<f64>) -> NormalBlocks<'_> {
         let blocks = self.blocks();
         let offsets = (0..blocks).map(|i| self.offset(i)).collect();
+        let existing = &self.transforms;
+        let mut owned = Some(t);
         let transforms = (0..blocks)
-            .map(|i| match (i == a, self.transform(i)) {
-                (true, Some(outer)) => Some(&t * outer),
-                (true, None) => Some(t.clone()),
-                (false, outer) => outer.cloned(),
-            })
+            .map(
+                |i| match (i == a, existing.get(i).and_then(|m| m.as_deref())) {
+                    (true, Some(outer)) => {
+                        owned.take().map(|m| std::borrow::Cow::Owned(&m * outer))
+                    }
+                    (true, None) => owned.take().map(std::borrow::Cow::Owned),
+                    (false, outer) => outer.map(std::borrow::Cow::Borrowed),
+                },
+            )
+            .collect();
+        NormalBlocks {
+            hessian: &mut *self.hessian,
+            gradient: &mut *self.gradient,
+            offsets: Offsets::Owned(offsets),
+            transforms,
+        }
+    }
+
+    /// The blocks of an inner factor whose block `a` Jacobian this factor
+    /// right-multiplies by borrowed `t` without cloning it.
+    pub fn transformed_ref<'b>(
+        &'b mut self,
+        a: usize,
+        t: &'b nalgebra::DMatrix<f64>,
+    ) -> NormalBlocks<'b> {
+        let blocks = self.blocks();
+        let offsets = (0..blocks).map(|i| self.offset(i)).collect();
+        let existing = &self.transforms;
+        let transforms = (0..blocks)
+            .map(
+                |i| match (i == a, existing.get(i).and_then(|m| m.as_deref())) {
+                    (true, Some(outer)) => Some(std::borrow::Cow::Owned(t * outer)),
+                    (true, None) => Some(std::borrow::Cow::Borrowed(t)),
+                    (false, outer) => outer.map(std::borrow::Cow::Borrowed),
+                },
+            )
             .collect();
         NormalBlocks {
             hessian: &mut *self.hessian,
@@ -666,7 +717,7 @@ mod tests {
     #[test]
     fn a_camera_error_keeps_its_leaf_as_the_source() {
         use crate::error::ErrorChainExt;
-        use apex_camera_models::ParamError;
+        use apex_sensor_models::camera::ParamError;
         let error = FactorError::from(CameraModelError::from(ParamError::FocalLengthNotPositive {
             fx: 0.0,
             fy: 1.0,

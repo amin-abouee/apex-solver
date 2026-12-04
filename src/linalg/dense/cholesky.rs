@@ -9,7 +9,6 @@ use faer::{
     },
 };
 
-use crate::error::ErrorLogging;
 use crate::linalg::{Damping, DenseMode, LinAlgError, LinAlgResult, LinearSolver};
 
 /// Factorization scratch memory. A clone starts empty and regrows on first use.
@@ -54,11 +53,17 @@ impl Clone for Scratch {
 /// step it returns.
 #[derive(Debug, Clone)]
 pub struct DenseCholeskySolver {
-    /// Dense Hessian H = J^T · J
+    /// Published dense Hessian H = J^T · J from the last successful solve.
     hessian: Option<Mat<f64>>,
 
-    /// Dense gradient g = J^T · r
+    /// Published dense gradient g = J^T · r from the last successful solve.
     gradient: Option<Mat<f64>>,
+
+    /// Staging buffer for H = J^T · J before solve succeeds (freshness contract).
+    staged_hessian: Mat<f64>,
+
+    /// Staging buffer for g = J^T · r before solve succeeds (freshness contract).
+    staged_gradient: Mat<f64>,
 
     /// Lower factor, reused so a solve does not allocate it.
     factor: Mat<f64>,
@@ -75,38 +80,35 @@ impl DenseCholeskySolver {
         Self {
             hessian: None,
             gradient: None,
+            staged_hessian: Mat::zeros(0, 0),
+            staged_gradient: Mat::zeros(0, 0),
             factor: Mat::zeros(0, 0),
             rhs: Mat::zeros(0, 0),
             scratch: Scratch::empty(),
         }
     }
 
-    /// Solve with dense Jacobian directly (the core dense implementation).
-    /// `hessian = JᵀJ` and `gradient = Jᵀr` into the retained buffers, with
-    /// the exact kernel and parallelism the `*` operator uses.
+    /// Form `hessian = JᵀJ` and `gradient = Jᵀr` into staging buffers so a failed
+    /// factorization never overwrites the previously published system.
     fn form_normal_equations(&mut self, residuals: &Mat<f64>, jacobian: &Mat<f64>) {
         let n = jacobian.ncols();
         let par = get_global_parallelism();
-        let hessian = self.hessian.get_or_insert_with(|| Mat::zeros(n, n));
-        if hessian.nrows() != n || hessian.ncols() != n {
-            *hessian = Mat::zeros(n, n);
+        if self.staged_hessian.nrows() != n || self.staged_hessian.ncols() != n {
+            self.staged_hessian = Mat::zeros(n, n);
         }
         matmul(
-            hessian.as_mut(),
+            self.staged_hessian.as_mut(),
             Accum::Replace,
             jacobian.transpose(),
             jacobian,
             1.0,
             par,
         );
-        let gradient = self
-            .gradient
-            .get_or_insert_with(|| Mat::zeros(n, residuals.ncols()));
-        if gradient.nrows() != n || gradient.ncols() != residuals.ncols() {
-            *gradient = Mat::zeros(n, residuals.ncols());
+        if self.staged_gradient.nrows() != n || self.staged_gradient.ncols() != residuals.ncols() {
+            self.staged_gradient = Mat::zeros(n, residuals.ncols());
         }
         matmul(
-            gradient.as_mut(),
+            self.staged_gradient.as_mut(),
             Accum::Replace,
             jacobian.transpose(),
             residuals,
@@ -115,32 +117,25 @@ impl DenseCholeskySolver {
         );
     }
 
-    /// Solve `(H + damping)·x = -g` from the retained `H` and `g`, factoring
-    /// into reused buffers. The arithmetic is `Llt::new` + `Llt::solve`'s.
+    /// Solve `(H + damping)·x = -g` from the staged `H` and `g`, publishing them
+    /// only once factorization and solve succeed.
     fn solve_retained(
         &mut self,
         damping: Option<&Damping>,
         context: &'static str,
     ) -> LinAlgResult<&Mat<f64>> {
         let par: Par = get_global_parallelism();
-        let (Some(hessian), Some(gradient)) = (self.hessian.as_ref(), self.gradient.as_ref())
-        else {
-            return Err(LinAlgError::NotInitialized {
-                component: "dense Cholesky system",
-            }
-            .log());
-        };
-        let n = hessian.nrows();
-        let k = gradient.ncols();
+        let n = self.staged_hessian.nrows();
+        let k = self.staged_gradient.ncols();
 
         if self.factor.nrows() != n {
             self.factor = Mat::zeros(n, n);
         }
         self.factor.fill(0.0);
-        self.factor.copy_from_triangular_lower(hessian);
+        self.factor.copy_from_triangular_lower(&self.staged_hessian);
         if let Some(damping) = damping {
             for i in 0..n {
-                let diagonal = hessian[(i, i)];
+                let diagonal = self.staged_hessian[(i, i)];
                 self.factor[(i, i)] = diagonal + damping.diagonal_term(diagonal);
             }
         }
@@ -150,7 +145,7 @@ impl DenseCholeskySolver {
         }
         for column in 0..k {
             for row in 0..n {
-                self.rhs[(row, column)] = -gradient[(row, column)];
+                self.rhs[(row, column)] = -self.staged_gradient[(row, column)];
             }
         }
 
@@ -185,6 +180,12 @@ impl DenseCholeskySolver {
             par,
             stack,
         );
+
+        let hessian_slot = self.hessian.get_or_insert_with(|| Mat::zeros(0, 0));
+        std::mem::swap(hessian_slot, &mut self.staged_hessian);
+        let gradient_slot = self.gradient.get_or_insert_with(|| Mat::zeros(0, 0));
+        std::mem::swap(gradient_slot, &mut self.staged_gradient);
+
         Ok(&self.rhs)
     }
 
@@ -504,6 +505,24 @@ mod tests {
         let jacobian = Mat::<f64>::zeros(4, 2);
         let residual = Mat::<f64>::from_fn(4, 1, |_, _| 1.0);
         assert!(solver.solve_normal_equation(&residual, &jacobian).is_err());
+    }
+
+    #[test]
+    fn failed_solve_preserves_previously_published_hessian_and_gradient() -> TestResult {
+        let mut solver = DenseCholeskySolver::new();
+        let (jacobian, residual) = create_test_data();
+        solver.solve_normal_equation(&residual, &jacobian)?;
+        let expected_h = solver.get_hessian().ok_or("missing H")?.clone();
+        let expected_g = solver.get_gradient().ok_or("missing g")?.clone();
+
+        // Now fail with a rank-deficient (zero) Jacobian: must not overwrite H/g.
+        let zero_jac = Mat::<f64>::zeros(4, 2);
+        let one_res = Mat::<f64>::from_fn(4, 1, |_, _| 1.0);
+        assert!(solver.solve_normal_equation(&one_res, &zero_jac).is_err());
+
+        assert_eq!(solver.get_hessian(), Some(&expected_h));
+        assert_eq!(solver.get_gradient(), Some(&expected_g));
+        Ok(())
     }
 
     #[test]
