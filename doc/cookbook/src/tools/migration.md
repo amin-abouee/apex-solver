@@ -180,12 +180,14 @@ back-compatibility module aliases go too: `apex_solver::manifold` and
 | `PrecomputedPlane::new`, `lidar_plane_factor_isotropic` return `FactorResult` | add `?` |
 | `GicpFactor` covariance fields removed | keep your own copy of the inputs |
 | `optimizer::notify_observers` removed | `notify_observers_generic` |
+| `BearingReprojectionFactor` (from `apex-cv`) takes the camera-in-world pose `T_wc` | pass the inverse of a camera-from-world pose; the types do not catch this |
+| Variable validation checks the manifold name (including `Rn`), not only the parameter length | declare each variable with the manifold its factor expects |
 | `AssemblyBackend` requires `hessian_as_sparse` | implement it in custom backends |
 
 ## 4. A migration checklist
 
 <div class="apx apx-check">
-<span class="apx-title">Check — moving a consumer across 1.4 → 1.6</span>
+<span class="apx-title">Check — moving a consumer across 1.4 → 1.7</span>
 
 1. Rename `get_dimension` → `residual_dim` in every custom factor.
 2. Switch from string names to `VarKey` / `FactorKey`.
@@ -203,6 +205,7 @@ back-compatibility module aliases go too: `apex_solver::manifold` and
 8. If the benchmark numbers are quoted anywhere, re-run them: the objective
    is now Ω-weighted by default.
 9. Expect the iterates to change. Compare trajectories, not just costs.
+10. Moving to 1.7, apply every row of section 3a.
 
 </div>
 
