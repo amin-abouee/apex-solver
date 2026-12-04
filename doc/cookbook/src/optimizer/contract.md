@@ -8,9 +8,10 @@ result mean.
 
 ## 1. The problem
 
-An optimizer is handed a `Problem` and a configuration, and it mutates the
-problem's variables until it decides to stop. Everything else — what a step
-means, when a step is rejected, how the damping adapts — is internal.
+An optimizer is handed a `Problem` and a configuration, clones `problem.variables`
+into an internal working copy, and updates that working copy until it stops.
+`SolverResult::parameters` carries the solved variables back out; call
+`problem.update_values_from(&result.parameters)` to apply them to `Problem`.
 
 The contract exists so that a *caller* can be written once and work with any
 of the three.
@@ -95,7 +96,7 @@ it has neither.
 
 | Type | Contents |
 |---|---|
-| `OptimizeResult` | the alias every `optimize()` returns: `Result<SolverResult<…>, ApexSolverError>` |
+| `OptimizeResult` | the alias every `optimize()` returns: `Result<SolverResult<…>, OptimizerError>` (`?` converts into `ApexSolverError`) |
 | `SolverResult<T>` | `parameters`, `status`, `initial_cost`, `final_cost`, `iterations`, `elapsed_time`, `convergence_info`, `covariances` |
 | `OptimizationStatus` | *why* the solve stopped: converged, the iteration cap, a timeout, invalid numbers, ... |
 | `ConvergenceInfo` | the detail behind the status |
@@ -120,12 +121,15 @@ $7\times7$ one.
 shared criterion, and its order is deliberate:
 
 1. **numerical validity** — a non-finite cost, step or gradient stops
-   immediately;
-2. **timeout**;
-3. **the cost floor** (`min_cost_threshold`);
-4. **gradient norm** below `gradient_tolerance`;
-5. **parameter update** below `parameter_tolerance`;
-6. **cost change** below `cost_tolerance`.
+   immediately (`InvalidNumericalValues`);
+2. **timeout** (`Timeout`);
+3. **iteration cap** (`iteration >= max_iterations`, returning `MaxIterationsReached`);
+4. **accepted-step gate** — if `!params.step_accepted`, convergence tolerances below are skipped (`None`);
+5. **gradient norm** below `gradient_tolerance` (`GradientToleranceReached`);
+6. **parameter update** below `parameter_tolerance` (when `iteration > 0` and `parameter_tolerance > 0.0`, `ParameterToleranceReached`);
+7. **cost change** below `cost_tolerance` (when `iteration > 0`, `CostToleranceReached`);
+8. **cost floor** (`cost <= min_cost_threshold`, returning `MinCostThresholdReached`);
+9. **trust-region radius floor** (`trust_region_radius <= min_trust_region_radius`, returning `TrustRegionRadiusTooSmall`).
 
 The cost that is compared is the **robust** cost the linearizer accumulated,
 not $\tfrac12\|r\|^2$ — the number the user asked to minimize.
@@ -133,18 +137,20 @@ not $\tfrac12\|r\|^2$ — the number the user asked to minimize.
 ## 7. Applying a step
 
 ```rust
-pub fn apply_parameter_step(variables, step, variable_order) -> f64
+pub fn apply_parameter_step(
+    variables: &mut SlotMap<VarKey, Box<dyn ManifoldVariable>>,
+    step: MatRef<f64>,
+    variable_order: &[VarKey],
+) -> OptimizerResult<f64>
 ```
 
-is the one place a step becomes motion. It slices the flat step vector
-according to each variable's tangent dimension and applies it through the
-variable's own `plus` — a right perturbation on the manifold. The returned
-value is the step's norm, computed over the **free columns only**, so a
-frozen coordinate cannot inflate it.
-
-The rollback path is the same function with a sign: `apply_signed_parameter_step`
-folds the sign into the per-variable copy it has to make anyway, so a rollback
-does not allocate and fill a negated copy of the whole step vector.
+is the one place a step becomes motion. It validates all variable keys and
+tangent dimensions up front, slices the flat step vector according to each
+variable's tangent dimension, and applies it through the variable's own `plus` —
+a right perturbation on the manifold. The returned value is the step's norm,
+computed over the **free columns only**, so a frozen coordinate cannot inflate
+it. (`apply_negative_parameter_step` applies the negated step for rollbacks
+without allocating a negated copy of the step vector.)
 
 <div class="apx-note">
 <span class="apx-title">Note — the step is not the update</span>
@@ -166,7 +172,7 @@ let config = LevenbergMarquardtConfig::default()
     .with_max_iterations(20);
 let mut optimizer = LevenbergMarquardt::with_config(config);
 let result = optimizer.optimize(&mut problem)?;
-println!("{:?}", result.convergence);
+println!("status={:?} info={:?}", result.status, result.convergence_info);
 ```
 
 The same call with `GaussNewton` or `DogLeg` swaps the step rule and nothing

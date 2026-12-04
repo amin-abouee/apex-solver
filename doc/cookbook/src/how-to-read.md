@@ -99,7 +99,7 @@ the chapters.
 <span class="apx-title">Check — the numbers are greppable</span>
 
 ```console
-$ grep -rn "fn whitens_internally" src/core/    # the whitening contract
+$ grep -rn "fn whitens_internally" src/factors/ # the whitening contract
 $ grep -rn "JacobianEvaluation" src/linearizer/  # the FEJ policy
 $ grep -rn "pub struct .*Factor" src/factors/   # the catalogue
 ```

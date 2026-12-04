@@ -17,7 +17,8 @@ between $x_0$ and $x_1$, the bias random walk. The remaining graph is
 the one the full window would have produced — a difference that accumulates
 every time a window slides.
 
-The fix is to summarize rather than discard: eliminate $x_0$ exactly, and\nkeep the Gaussian it left on the states it touched.
+The fix is to summarize rather than discard: eliminate $x_0$ exactly, and
+keep the Gaussian it left on the states it touched.
 
 ## 2. The mathematics
 
@@ -106,11 +107,17 @@ let marginal = marginalizer.compute(&problem, &[key_0])?;   // no mutation
 let applied   = marginalizer.apply(&mut problem, &[key_0])?;  // mutate
 ```
 
-`compute` returns a `Marginal` without touching the problem; `apply` does the
-whole transaction — remove the absorbed blocks, remove the dropped variables,
-register the prior — and reports what it did in an `AppliedMarginal` (the
-prior's key, the kept variables, the rank, the dimension, the removed
-blocks).
+`compute` returns a `Marginal` without touching the problem (excluding
+fully-fixed variables from `kept` so fixed blocks such as constant camera
+intrinsics do not enter $\Lambda_p$). `apply` is **atomic**: it deduplicates
+`marginalized` keys via `HashSet`, computes the `Marginal`, constructs the
+`MarginalPriorFactor`, and pre-validates registration with
+`problem.validate_residual_block_args(&keys, &prior, &NoiseModel::null())?`
+**before** removing any absorbed blocks or variables — so any error leaves
+`Problem` untouched. When all kept blocks share one manifold `G`,
+`Marginal::to_typed_factor::<G>()` produces the zero-closure
+`MarginalPriorFactorT<G>` (alongside `to_factor` / `into_factor`), and
+`apply` reports what it absorbed in `AppliedMarginal`.
 
 <div class="apx-table">
 <span class="apx-title">`Marginal`'s fields</span>
@@ -142,7 +149,7 @@ that fact rather than to hide it.
 | Variant | Behaviour |
 |---|---|
 | `Eigen { rank_tolerance: 1e-9 }` (default) | self-adjoint eigendecomposition; eigenvalues below `rank_tolerance · λ_max` (and any negative ones) become zero, producing **zero rows** in a square $S$ |
-| `Cholesky` | $S = L^\top$; faster, and **errors** on a rank-deficient $\Lambda_p$ (`MarginalizationError::RankDeficient`) |
+| `Cholesky` | $S = L^\top$ (reusing the same Cholesky factor to solve `offset = -chol.solve(gradient)`); faster, and **errors** on a rank-deficient $\Lambda_p$ (`MarginalizationError::RankDeficient`) |
 
 The default is the eigen variant for exactly the reason above: a marginal is
 *expected* to be rank deficient, and the zero rows are the honest encoding of

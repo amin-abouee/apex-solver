@@ -19,33 +19,39 @@ The solvers:
 | Solver | Notes |
 |---|---|
 | `SparseCholeskySolver` | the default; needs $H$ positive definite |
-| `SparseQRSolver` | least-squares directly, no squaring of the condition number |
+| `SparseQRSolver` | forms $H = J^\top J$ and applies sparse QR to $H$; tolerates rank deficiency |
 | `ExplicitSparseSchur` | eliminates the marked variables, then Cholesky (or PCG) on the reduced system |
 | `ImplicitSparseSchur` | matrix-free Schur with PCG; never forms $S$ or $J^\top J$ |
 
 ## 2. The pattern
 
-`PatternFingerprint` is the crate's handle on the sparsity structure: a
-fingerprint of the pattern, used to decide whether a cached structure is still
-valid. The structure itself is `SymbolicStructure`, re-exported from
-`core::problem` so a consumer can inspect or persist it.
+`PatternFingerprint` hashes a sparse matrix's structure `(nrows, ncols, nnz, col_ptr, row_idx)`
+with a 4-lane FNV-1a pass (using `(nrows, ncols, nnz)` as a fast reject).
+`SparseCholeskySolver` and `SparseQRSolver` key their cached symbolic
+factorizations (`SymbolicLlt` / `SymbolicQr`) by `PatternFingerprint`, and
+`NormalEquationsCache`, `ChunkLayout`, `ExplicitSparseSchur`, and
+`ImplicitSparseSchur` use the same fingerprint so any sparsity change — even an
+equal-`nnz` index permutation — invalidates and rebuilds the cache
+automatically. The graph's own structure is `SymbolicStructure`, re-exported
+from `core::problem`.
 
-The pattern is derived from the block layout at registration: which variables
-each residual block touches, and therefore which (block, variable) pairs
-exist. A block's *rows* always exist; which columns are non-zero depends on
-the factor's Jacobian, and the crate's structure is conservative about that —
-it reserves the columns the factor declares in `jacobian_shape`.
+The pattern is built at the start of `optimize()` from the active residual blocks:
+which variables each residual block touches, and therefore which `(block, variable)`
+entries exist. A block's *rows* always exist; which columns are non-zero depends
+on the factor's Jacobian, and the crate reserves the columns declared in
+`jacobian_shape`.
 
-## 3. Normal equations versus least squares
+## 3. Cholesky versus QR on the normal equations
 
-The sparse Cholesky solves $H\delta = -g$ with $H = J^\top J$. It is the
-fastest option and the most fragile: $H$ squares the condition number, so a
-problem that is ill-conditioned in $J$ can be numerically singular in $H$. The
-QR solver works on $J$ directly and does not have that weakness, at the cost of
-a larger factorization.
+Both `SparseCholeskySolver` and `SparseQRSolver` form the normal equations
+$H = J^\top J$ and $g = J^\top r$ via `LazyNormalEquations`:
 
-The choice is the same one the dense path makes, and the same advice applies:
-if a sparse Cholesky fails on a problem that should be fine, try the QR.
+- **`SparseCholeskySolver`** factors $H = L L^\top$ (or $H + \lambda D$), which
+  is the fastest path when $H$ is strictly positive definite.
+- **`SparseQRSolver`** runs sparse QR (`SymbolicQr` / `Qr`) on $H$ (or
+  $H + \lambda D$), handling rank-deficient normal matrices where Cholesky
+  rejects a non-positive pivot, at the cost of a larger factorization. Both
+  form $H = J^\top J$ rather than factoring $J$ directly.
 
 ## 4. The Schur requirement
 
@@ -91,13 +97,11 @@ more arithmetic for a problem that is 99 % empty.
 <div class="apx-warning">
 <span class="apx-title">Warning — a stale pattern is a wrong answer, not a crash</span>
 
-The symbolic structure is computed at registration. If the graph is mutated
-without telling it — a block added by a path that bypasses the problem's own
-methods, a variable removed directly — the numeric values are written into the
-wrong slots, and the solve converges to a wrong answer with no error. The
-problem's own mutators (`add_residual_block`, `remove_residual_block`,
-`try_remove_variable`) keep the structure in step; a consumer that mutates
-the graph behind its back has to keep the structure in step itself.
+The symbolic structure is rebuilt at the start of `optimize()` whenever the
+problem's rows are dirty (`add_residual_block`, `remove_residual_block`,
+`try_remove_variable`), and sparse solver caches re-key automatically via
+`PatternFingerprint`. Use `Problem`'s own mutators rather than altering blocks
+out-of-band so the structure and caches stay synchronized.
 
 </div>
 

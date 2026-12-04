@@ -75,7 +75,11 @@ dx: Mat<f64>  → manifold update
 ```
 
 `LinearizationMode` is the sparse/dense choice; `AssemblyBackend` is the trait
-that bridges the linearizer to the optimizer's solver types.
+that bridges the linearizer to the optimizer's solver types via six static
+methods (`assemble`, `compute_column_norms`, `apply_column_scaling`,
+`apply_inverse_scaling`, `hessian_vec_product`, and `hessian_as_sparse`, which
+converts either sparse or dense Hessians to sparse CSC format when an observer
+requests matrix diagnostics).
 
 <div class="apx apx-derive">
 <span class="apx-title">Derivation — the normal equations</span>
@@ -135,32 +139,33 @@ The problem's own accessors expose the same products for diagnosis:
 ## 5. Worked example
 
 A window with 7 keyframes (15 DoF each) and 200 landmarks (1 DoF each):
-111 305 unknowns, 800 residual rows. The dense Jacobian is $800 \times 111305$ —
-712 million doubles, 5.7 GB. The sparse one holds the same numbers in the
-block layout: 7 IMU blocks of 15 rows, and 200 bearing blocks of 2 rows each
-touching 2 keyframes and 1 landmark. The nonzero count is a few thousand. This
-is the whole reason the crate has a sparse path, and why `JacobianMode::Sparse`
-is the default.
+305 unknowns, 800 residual rows. The dense Jacobian is $800 \times 305$ —
+244 000 doubles (roughly 2 MB), and grows quadratically with problem scale,
+whereas a bundle-adjustment problem with 1 000 cameras and 100 000 points
+would require hundreds of gigabytes. The sparse Jacobian holds the same
+numbers in the block layout: 7 IMU blocks of 15 rows, and 200 bearing blocks of
+2 rows each touching 2 keyframes and 1 landmark. The nonzero count is a few
+thousand, which is why `JacobianMode::Sparse` is the default.
 
 ## 6. The catch
 
 <div class="apx-warning">
 <span class="apx-title">Warning — the pattern is fixed at registration</span>
 
-The symbolic structure is derived from the blocks registered when the problem
-was built. Adding or removing a block changes the structure, and a problem
-whose structure is stale assembles into the wrong slots. The crate rebuilds the
-structure when blocks are added or removed (`add_residual_block`,
-`remove_residual_block`); a consumer that mutates the graph between solves
-must let those calls do it.
+The symbolic structure is derived from the active residual blocks when
+`optimize()` initializes (`initialize_optimization_state` compacts any removed
+rows via `compact_residual_rows` and builds a fresh `SymbolicStructure`), and
+is then reused across every iteration of that solve. Removing blocks between
+solves marks the problem's row layout dirty (`rows_dirty = true`) so the next
+`optimize()` call rebuilds the pattern cleanly.
 
 </div>
 
 <div class="apx-note">
 <span class="apx-title">Note — the cost the linearizer reports is the robust one</span>
 
-The cost accumulated per block is $\rho(\|S r\|^2)$, not
-$\tfrac12\|S r\|^2$. That is the number to compare against a reference
+The cost accumulated per block is $\tfrac12 \rho(\|S r\|^2)$ rather than the
+unweighted $\tfrac12\|S r\|^2$. That is the number to compare against a reference
 implementation, and it is why the solver's convergence tests can be stated in
 "the cost stopped changing" rather than "the step stopped changing" — the two
 are not the same criterion, and the robust cost is the one the user asked for.

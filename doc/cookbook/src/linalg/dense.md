@@ -14,8 +14,8 @@ linear solvers available on it:
 
 | Solver | Assumes | Notes |
 |---|---|---|
-| `DenseCholeskySolver` | $H = J^\top J$ is symmetric positive definite | the fast path; fails on a semi-definite $H$ |
-| `DenseQRSolver` | nothing | more robust, more expensive; solves the least-squares problem directly |
+| `DenseCholeskySolver` | $H = J^\top J$ is symmetric positive definite | fast path with retained scratch buffers and staged Hessian/gradient publishing; fails on semi-definite $H$ |
+| `DenseQRSolver` | $H = J^\top J$ may be rank-deficient | forms normal equations $H = J^\top J$, then runs column-pivoted QR on $H$ |
 | `ExplicitDenseSchur` | an eliminable subset exists | Ceres' `DENSE_SCHUR` equivalent |
 
 ## 2. Cholesky
@@ -25,23 +25,25 @@ Cholesky factorization $H = LL^\top$ costs $\tfrac13 n^3$ flops and yields
 $\delta = -L^{-T}L^{-1}g$. It requires $H$ to be positive definite, which a
 least-squares problem's $H$ is only when the system is well determined.
 
+`DenseCholeskySolver` retains its `factor`, `rhs`, and `scratch` (`MemBuffer`)
+buffers across iterations of the same dimension, and provides
+`solve_augmented_equation_ref` to return `&Mat<f64>` without allocating a fresh
+step vector. Candidate normal matrices are assembled into `staged_hessian` and
+`staged_gradient` first and swapped into `hessian` / `gradient` only after
+factorization and solve succeed, so a failed trial step preserves the previously
+published diagnostics.
+
 A rank-deficient $H$ — a gauge freedom, a variable no residual observes —
 makes the factorization fail. The dense path's answer is not to regularize
 silently: it is to use the QR solver, or to fix the gauge.
 
 ## 3. QR
 
-Solving the least-squares problem directly,
-
-$$
-\min_\delta \|J\delta + \tilde r\|^2,
-$$
-
-by a QR factorization of $J$ does not square the condition number and does
-not require $H$ to be definite. The price is roughly twice the work and a
-denser factorization. For a small, ill-conditioned problem this is often the
-right trade; for a large one, the sparse path's QR (`SparseQRSolver`) does the
-same job without the density.
+`DenseQRSolver` also forms the normal equations $H = J^\top J$ and
+$g = J^\top \tilde{r}$, then factors $H$ (or $H + \lambda D$) with
+column-pivoted QR (`col_piv_qr()`). Unlike Cholesky, column-pivoted QR handles
+rank-deficient or singular $H$ without failing, at higher factorization cost;
+it does still square the condition number by forming $H = J^\top J$.
 
 ## 4. Dense Schur
 
@@ -65,13 +67,11 @@ is the only option.
 <div class="apx-warning">
 <span class="apx-title">Warning — dense hides the structure you paid for</span>
 
-A dense assembly of a sparse problem is not just slower; it changes the
-numerics. The normal equations square the condition number of $J$, so a
-problem that is perfectly conditioned in the least-squares sense can be
-numerically singular in $H$, and the dense Cholesky will fail where the
-sparse QR would have succeeded. If a dense solve reports a factorization
-failure on a problem that "should" be fine, the condition number is the
-story.
+A dense assembly of a sparse problem is not just slower; it loses the block
+sparsity that sparse Cholesky and sparse Schur exploit. Because both
+`DenseCholeskySolver` and `DenseQRSolver` form $H = J^\top J$, ill-conditioned
+problems behave similarly numerically across the two, with `DenseQRSolver`
+tolerating rank deficiency where Cholesky rejects non-positive pivots.
 
 </div>
 
