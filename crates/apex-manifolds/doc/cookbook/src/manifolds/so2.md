@@ -24,7 +24,7 @@ $$
 | Identity | $\theta = 0$ | `SO2::identity()` |
 | Composition | $\theta_1 + \theta_2$ (angles add — abelian) | `compose` |
 | Inverse | $-\theta$ | `inverse` |
-| Action | $\mathbf{R}(\theta)\,\mathbf{v}$ | `act` |
+| Action | $\big[\mathbf{R}(\theta)\,\mathbf{v}_{xy},\ v_z\big]^\top$ on `Vector3<f64>` (`jacobian_vector = blkdiag(R(θ), 1)`) | `act` |
 
 ## Lie Algebra (Hat / Vee)
 

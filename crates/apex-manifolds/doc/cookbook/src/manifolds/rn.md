@@ -60,6 +60,8 @@ Consequently the $\oplus$ / $\ominus$ Jacobians are also identity, which is why
 $\mathbb{R}^n$ variables behave like a classical (non-manifold) least-squares
 unknown.
 
+Because $\mathbb{R}^n$ is unconstrained, `Rn::normalize` is a no-op; `RnTangent::normalize` normalizes tangent vectors with norm $> 10^{-12}$ to unit length.
+
 ## Plus and Minus
 
 $$
