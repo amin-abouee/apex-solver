@@ -294,6 +294,8 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 [[package]]
 name = "apex-io"
 version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bf3e7c6d6f2f6b0ef49b642afdc3536f17296c86be4f4c2414c49fab5c47299b"
 dependencies = [
  "apex-manifolds",
  "apex-sensor-models",
@@ -336,6 +338,8 @@ dependencies = [
 [[package]]
 name = "apex-sensor-models"
 version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a36793a2b5e77d9c39b6a05dcf9d7b4e258a8ecfd9e67c4e54eabfb681109b2d"
 dependencies = [
  "apex-manifolds",
  "nalgebra 0.35.0",
