@@ -274,7 +274,3 @@ harness = false
 # workspace so every crate in the graph shares one set of manifold types.
 [patch.crates-io]
 apex-manifolds = { path = "crates/apex-manifolds" }
-# Temporary until both are on crates.io at 0.7.0: remove these two entries and their
-# `allow-git` lines in deny.toml once published.
-apex-sensor-models = { git = "https://github.com/amin-abouee/apex-sensor-models", rev = "db0b5933f55a8f7628a233a76e2e2a6fd5a438d6" }
-apex-io = { git = "https://github.com/amin-abouee/apex-io", rev = "48331684def32b70c85229ca9c3adbbffd5ab954" }
