@@ -10,8 +10,8 @@ that answers the question.
 
 | Symptom | Cause | Where |
 |---|---|---|
-| `CoreError::DimensionMismatch` at registration | the noise model's dimension ≠ the factor's `residual_dim()` | `core::noise.rs` |
-| `CoreError::DoubleWhitening` | an internally-whitening factor registered with a non-null noise model | `core::problem.rs`, `factors/mod.rs` |
+| `CoreError::DimensionMismatch` at registration | the noise model's dimension ≠ the factor's `residual_dim()`, or Jacobian shape mismatch | `core/problem.rs`, `core/noise.rs` |
+| `CoreError::DoubleWhitening` | an internally-whitening factor registered with a non-null noise model | `core/problem.rs`, `factors/mod.rs` |
 | `CoreError::Factor(FactorError::Variable…)` | the variables' number, size or manifold disagree with what the factor expects | `factors/common/validate.rs` |
 | `CoreError::UnknownVariable` | an unknown `VarKey` was registered | `core/problem.rs` |
 | a `DimensionMismatch` about the Jacobian shape | the factor's column count is not the sum of the blocks' DoF | `core/problem.rs` |
@@ -35,6 +35,8 @@ produce a confident, wrong answer.
 | `InvalidNumericalValues` | a non-finite cost, step or gradient | look for a NaN in a factor's Jacobian — a division by a near-zero residual |
 | the solve converges in one iteration | the problem is nearly linear | nothing is wrong; consider Gauss–Newton |
 | the cost oscillates | a robust loss and a bad model fighting each other | Huber for the early iterations, or better initialization |
+| `OptimizationStatus::StalledNoProgress` | `max_consecutive_rejected_steps` consecutive rejections | inspect `Problem::check_jacobians`, raise `damping_max`, or improve initialization |
+| `OptimizerError::BoundsUnsupported` | finite bounds set via `set_variable_bounds` | remove finite bounds or encode limits via barrier factors |
 
 </div>
 
@@ -99,10 +101,8 @@ check against something that does not share the factor's assumptions.
 <div class="apx-note">
 <span class="apx-title">Note — three tools that answer most questions</span>
 
-1. `Problem::compute_residual_and_jacobian_sparse` — see what the graph
-   actually produced.
-2. `Problem::log_residual_to_file` / `log_sparse_jacobian_to_file` — see it
-   in a form an editor can read.
+1. `Problem::check_jacobians`, `cost_by_factor_type`, `cost_by_factor_type_grouped`, and `gradient_by_factor_type` — pinpoint bad analytic Jacobians, outlier-dominated factor families, and imbalanced gradients.
+2. `Problem::compute_residual_and_jacobian_sparse` and `log_residual_to_file` / `log_sparse_jacobian_to_file` — inspect raw evaluated residuals and matrices.
 3. `RerunObserver` — watch the solve as it happens (chapter
    [Observers](../tools/observers.md)).
 

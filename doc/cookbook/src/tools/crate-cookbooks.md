@@ -14,7 +14,7 @@ and where the boundaries are.
 |---|---|---|
 | `apex-solver` | the factor-graph engine: variables, factors, optimizers, linear solvers, marginalization | **this book** |
 | `apex-manifolds` | the Lie groups: `SE3`, `SE23`, `SGal3`, `SO3`, `SE2`, `Sim3`, and their Jacobians | `crates/apex-manifolds/doc/cookbook/` |
-| `apex-sensor-models` | projection and unprojection: pinhole, radtan, Brown-Conrady, double sphere, EUCM, Kannala–Brandt, FOV, UCM, f-theta | `doc/cookbook/` in [amin-abouee/apex-sensor-models](https://github.com/amin-abouee/apex-sensor-models) |
+| `apex-sensor-models` | camera projection/unprojection & conversion (`camera`), IMU preintegration & rectification (`imu`), LiDAR moments/planes/voxels/registration (`lidar`) | `doc/cookbook/` in [amin-abouee/apex-sensor-models](https://github.com/amin-abouee/apex-sensor-models) |
 | `apex-io` | the recording formats: ASL, EuRoC, TUM, rosbag, CDR, mcap, pose graphs | `doc/cookbook/` in [amin-abouee/apex-io](https://github.com/amin-abouee/apex-io) |
 
 </div>
@@ -46,8 +46,10 @@ Three things are assumed and never re-derived here:
 
 1. the right-perturbation convention and the tangent-space calculus
    (`apex-manifolds`);
-2. the camera projection conventions — a camera's pose is world-to-camera,
-   $\mathbf{p}_C = R\mathbf{p}_W + \mathbf{t}$ (`apex-sensor-models`);
+2. the camera projection conventions — world-to-camera
+   $\mathbf{p}_C = R\mathbf{p}_W + \mathbf{t}$ for `apex-sensor-models` and
+   `ProjectionFactor` (with `BearingReprojectionFactor` taking camera-in-world
+   $T_{wc}$);
 3. the dataset and trajectory formats (`apex-io`).
 
 Where this book *does* restate a piece of that theory, it is because the
