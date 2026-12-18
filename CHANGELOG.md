@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Robust-loss costs no longer round to zero near an exact fit (GH-87).** `CauchyLoss`,
+  `TDistributionLoss` and `BarronGeneralLoss` (α → 0) computed `ln(1 + x)`, which is exactly 0
+  for `x` below about 1e-16, so a perfect fit made Levenberg-Marquardt stop with
+  `StalledNoProgress` (13 iterations, error 3e-9) instead of converging. They now use `ln_1p`.
+  `FairLoss` evaluated `u − ln(1 + u)` as a difference that cancels for small `u` (1e-12 in `s`
+  gave a 1.6e-4 relative error); it now sums the series below `u = 0.01`.
+
 ## [1.7.0] - 2026-12-04
 
 Released with `apex-manifolds 0.6.0`. Companion crates

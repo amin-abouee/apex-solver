@@ -550,10 +550,32 @@ impl LossFunction for CauchyLoss {
         // does not change the Gauss-Newton step, so this only cost the
         // solver extra iterations rather than a wrong optimum).
         [
-            self.scale2 * sum.ln(), // ρ(s) = δ² * ln(1 + s/δ²)
-            inv.max(f64::MIN),      // ρ'(s) = 1 / (1 + s/δ²)
-            -self.c * (inv * inv),  // ρ''(s) = -1 / (δ² * (1 + s/δ²)²)
+            // ln_1p: `(1 + s/δ²).ln()` rounds to 0 for s/δ² below ~1e-16 (GH-87).
+            self.scale2 * (s * self.c).ln_1p(), // ρ(s) = δ² * ln(1 + s/δ²)
+            inv.max(f64::MIN),                  // ρ'(s) = 1 / (1 + s/δ²)
+            -self.c * (inv * inv),              // ρ''(s) = -1 / (δ² * (1 + s/δ²)²)
         ]
+    }
+}
+
+/// `u − ln(1 + u)` for `u ≥ 0`, accurate for small `u`.
+///
+/// The direct difference cancels (≈ u²/2 left of two terms of size u), so below
+/// `u = 0.01` the alternating series `Σ (−1)^k u^k / k, k ≥ 2` is summed instead;
+/// its truncation error there is under 1e-16 relative.
+#[inline]
+fn u_minus_ln_1p_u(u: f64) -> f64 {
+    if u < 0.01 {
+        let mut term = u * u;
+        let mut sum = 0.0;
+        for k in 2..=9 {
+            let sign = if k % 2 == 0 { 1.0 } else { -1.0 };
+            sum += sign * term / f64::from(k);
+            term *= u;
+        }
+        sum
+    } else {
+        u - u.ln_1p()
     }
 }
 
@@ -639,7 +661,7 @@ impl LossFunction for FairLoss {
         let c_plus_x = self.scale + abs_x;
 
         // ρ(s) = c² * (|x|/c - ln(1 + |x|/c))
-        let rho = self.scale * self.scale * (abs_x / self.scale - (1.0 + abs_x / self.scale).ln());
+        let rho = self.scale * self.scale * u_minus_ln_1p_u(abs_x / self.scale);
 
         // dρ/ds = dρ/dx * dx/ds, x = √s: ρ'(s) = c / (2(c + |x|))
         let rho_prime = self.scale / (2.0 * c_plus_x);
@@ -1432,7 +1454,7 @@ impl LossFunction for BarronGeneralLoss {
         // general formula directly at α = 0 is a 0/0 indeterminate form.
         if self.alpha.abs() < 1e-6 {
             let inner = s / (2.0 * c2) + 1.0;
-            let rho = inner.ln();
+            let rho = (s / (2.0 * c2)).ln_1p();
             let rho_prime = 1.0 / (2.0 * c2 * inner);
             let rho_double_prime = -1.0 / (4.0 * c2 * c2 * inner * inner);
             return [rho, rho_prime, rho_double_prime];
@@ -1553,9 +1575,8 @@ impl TDistributionLoss {
 impl LossFunction for TDistributionLoss {
     #[inline]
     fn evaluate(&self, s: f64) -> [f64; 3] {
-        // ρ(s) = (ν + 1)/2 · log(1 + s/ν)
-        let inner = 1.0 + s / self.nu;
-        let rho = self.half_nu_plus_1 * inner.ln();
+        // ρ(s) = (ν + 1)/2 · log(1 + s/ν), via ln_1p so tiny s keeps its precision (GH-87)
+        let rho = self.half_nu_plus_1 * (s / self.nu).ln_1p();
 
         // ρ'(s) = (ν + 1)/(2(ν + s))
         let denom = self.nu + s;
