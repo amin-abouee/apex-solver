@@ -294,9 +294,10 @@ impl LossFunction for L1Loss {
         // `s = 0`, where `ε` only keeps the curve C∞.
         let shifted = (s + ORIGIN_SMOOTHING_EPS).sqrt();
         [
-            2.0 * (shifted - ORIGIN_SMOOTHING_EPS.sqrt()), // ρ(s) = 2(√(s+ε) - √ε)
-            1.0 / shifted,                                 // ρ'(s) = 1/√(s+ε)
-            -0.5 / (shifted * shifted * shifted),          // ρ''(s) = -1/(2(s+ε)^1.5)
+            // Rationalized form of 2(√(s+ε) - √ε) avoids cancellation for s ≪ ε (GH-87).
+            2.0 * s / (shifted + ORIGIN_SMOOTHING_EPS.sqrt()),
+            1.0 / shifted,                        // ρ'(s) = 1/√(s+ε)
+            -0.5 / (shifted * shifted * shifted), // ρ''(s) = -1/(2(s+ε)^1.5)
         ]
     }
 }
@@ -550,10 +551,32 @@ impl LossFunction for CauchyLoss {
         // does not change the Gauss-Newton step, so this only cost the
         // solver extra iterations rather than a wrong optimum).
         [
-            self.scale2 * sum.ln(), // ρ(s) = δ² * ln(1 + s/δ²)
-            inv.max(f64::MIN),      // ρ'(s) = 1 / (1 + s/δ²)
-            -self.c * (inv * inv),  // ρ''(s) = -1 / (δ² * (1 + s/δ²)²)
+            // ln_1p: `(1 + s/δ²).ln()` rounds to 0 for s/δ² below ~1e-16 (GH-87).
+            self.scale2 * (s * self.c).ln_1p(), // ρ(s) = δ² * ln(1 + s/δ²)
+            inv.max(f64::MIN),                  // ρ'(s) = 1 / (1 + s/δ²)
+            -self.c * (inv * inv),              // ρ''(s) = -1 / (δ² * (1 + s/δ²)²)
         ]
+    }
+}
+
+/// `u − ln(1 + u)` for `u ≥ 0`, accurate for small `u`.
+///
+/// The direct difference cancels (≈ u²/2 left of two terms of size u), so below
+/// `u = 0.01` the alternating series `Σ (−1)^k u^k / k, k ≥ 2` is summed instead;
+/// its truncation error there is under 1e-16 relative.
+#[inline]
+fn u_minus_ln_1p_u(u: f64) -> f64 {
+    if u < 0.01 {
+        let mut term = u * u;
+        let mut sum = 0.0;
+        for k in 2..=9 {
+            let sign = if k % 2 == 0 { 1.0 } else { -1.0 };
+            sum += sign * term / f64::from(k);
+            term *= u;
+        }
+        sum
+    } else {
+        u - u.ln_1p()
     }
 }
 
@@ -630,22 +653,29 @@ impl FairLoss {
 impl LossFunction for FairLoss {
     #[inline]
     fn evaluate(&self, s: f64) -> [f64; 3] {
-        if s < f64::EPSILON {
-            return [s, 1.0, 0.0];
+        if s <= 0.0 {
+            // Analytic limits as s → 0⁺: ρ(0) = 0, ρ'(0) = 1/2. ρ''(s) ~ -1/(4c√s)
+            // diverges to -∞, which the Corrector ignores (it only uses ρ'' > 0),
+            // so return finite 0.0 at the origin.
+            return [0.0, 0.5, 0.0];
         }
 
-        let x = s.sqrt(); // ||r|| = √s
-        let abs_x = x.abs();
-        let c_plus_x = self.scale + abs_x;
+        let x = s.sqrt(); // ||r|| = √s (non-negative for s > 0)
+        let c_plus_x = self.scale + x;
 
         // ρ(s) = c² * (|x|/c - ln(1 + |x|/c))
-        let rho = self.scale * self.scale * (abs_x / self.scale - (1.0 + abs_x / self.scale).ln());
+        let rho = self.scale * self.scale * u_minus_ln_1p_u(x / self.scale);
 
         // dρ/ds = dρ/dx * dx/ds, x = √s: ρ'(s) = c / (2(c + |x|))
         let rho_prime = self.scale / (2.0 * c_plus_x);
 
-        // ρ''(s) = -c / (4|x|(c + |x|)²)
-        let rho_double_prime = -self.scale / (4.0 * abs_x * c_plus_x * c_plus_x);
+        // ρ''(s) = -c / (4|x|(c + |x|)²); clamp to finite range for subnormal s.
+        let denom = 4.0 * x * c_plus_x * c_plus_x;
+        let rho_double_prime = if denom > 0.0 {
+            (-self.scale / denom).max(-f64::MAX)
+        } else {
+            -f64::MAX
+        };
 
         [rho, rho_prime, rho_double_prime]
     }
@@ -879,12 +909,14 @@ impl WelschLoss {
 impl LossFunction for WelschLoss {
     #[inline]
     fn evaluate(&self, s: f64) -> [f64; 3] {
-        let exp_term = (-s * self.inv_scale2).exp();
+        let neg_u = -s * self.inv_scale2;
+        let exp_term = neg_u.exp();
 
         [
-            (self.scale2 / 2.0) * (1.0 - exp_term), // ρ(s) = c²/2 * (1 - exp(-s/c²))
-            0.5 * exp_term,                         // ρ'(s) = (1/2) * exp(-s/c²)
-            -0.5 * self.inv_scale2 * exp_term,      // ρ''(s) = -(1/2c²) * exp(-s/c²)
+            // exp_m1: `1 - exp(-s/c²)` rounds to 0 for s/c² below ~1e-16 (GH-87).
+            -0.5 * self.scale2 * neg_u.exp_m1(), // ρ(s) = c²/2 * (1 - exp(-s/c²))
+            0.5 * exp_term,                      // ρ'(s) = (1/2) * exp(-s/c²)
+            -0.5 * self.inv_scale2 * exp_term,   // ρ''(s) = -(1/2c²) * exp(-s/c²)
         ]
     }
 }
@@ -941,7 +973,6 @@ impl LossFunction for WelschLoss {
 /// ```
 #[derive(Debug, Clone)]
 pub struct TukeyBiweightLoss {
-    scale: f64,
     scale2: f64,
 }
 
@@ -954,7 +985,6 @@ impl TukeyBiweightLoss {
     pub fn new(scale: f64) -> CoreResult<Self> {
         let scale = finite_positive("TukeyBiweightLoss", "scale", scale)?;
         Ok(TukeyBiweightLoss {
-            scale,
             scale2: scale * scale,
         })
     }
@@ -963,21 +993,20 @@ impl TukeyBiweightLoss {
 impl LossFunction for TukeyBiweightLoss {
     #[inline]
     fn evaluate(&self, s: f64) -> [f64; 3] {
-        let x = s.sqrt();
-
-        if x > self.scale {
+        if s > self.scale2 {
             // Complete outlier suppression
             [self.scale2 / 6.0, 0.0, 0.0]
         } else {
-            let ratio = x / self.scale;
-            let ratio2 = ratio * ratio;
-            let one_minus_ratio2 = 1.0 - ratio2;
-            let one_minus_ratio2_sq = one_minus_ratio2 * one_minus_ratio2;
+            let u = s / self.scale2;
+            let one_minus_u = 1.0 - u;
+            let one_minus_u_sq = one_minus_u * one_minus_u;
 
             [
-                (self.scale2 / 6.0) * (1.0 - one_minus_ratio2 * one_minus_ratio2_sq), // ρ(s)
-                0.5 * one_minus_ratio2_sq,                                            // ρ'(s)
-                -one_minus_ratio2 / self.scale2, // ρ''(s) = -(1-s/c²)/c²
+                // Factored form (c²/6)(1 - (1-u)³) = (s/6)(1 + (1-u) + (1-u)²)
+                // avoids cancellation for s/c² below ~1e-16 (GH-87).
+                (s / 6.0) * (1.0 + one_minus_u + one_minus_u_sq), // ρ(s)
+                0.5 * one_minus_u_sq,                             // ρ'(s)
+                -one_minus_u / self.scale2,                       // ρ''(s) = -(1-s/c²)/c²
             ]
         }
     }
@@ -1065,29 +1094,57 @@ impl LossFunction for AndrewsWaveLoss {
         if x > self.threshold {
             // Complete suppression beyond π*c
             [2.0 * self.scale2, 0.0, 0.0]
-        } else if s < 1e-6 {
-            // ρ'(s) = c·sin(x/c)/(2x) and ρ''(s) = (x·cos(x/c)-c·sin(x/c))/(4x³)
-            // both hit 0/0 as x→0 and lose precision to cancellation well
-            // before that (two O(x) terms agreeing to O(x³)); use the Taylor
-            // series in s near the origin instead. Matches the closed form's
-            // own analytic limit: ρ'(0) = 1/2, not the 0 the removable
-            // singularity naively returns.
-            let rho = self.scale2 * (1.0 - (x / self.scale).cos());
-            let rho_prime = 0.5 - s / (12.0 * self.scale2);
-            let rho_double_prime =
-                -1.0 / (12.0 * self.scale2) + s / (120.0 * self.scale2 * self.scale2);
-            [rho, rho_prime, rho_double_prime]
         } else {
             let arg = x / self.scale;
-            let sin_val = arg.sin();
-            let cos_val = arg.cos();
+            // Half-angle identity 1 - cos(θ) = 2·sin²(θ/2) avoids cancellation
+            // when s/(2c²) is below ~1e-16 (GH-87).
+            let half_sin = (0.5 * arg).sin();
+            let rho = 2.0 * self.scale2 * half_sin * half_sin;
 
-            [
-                self.scale2 * (1.0 - cos_val),                            // ρ(s)
-                self.scale * sin_val / (2.0 * x),                         // ρ'(s) = c·sin(x/c)/(2x)
-                (x * cos_val - self.scale * sin_val) / (4.0 * x * x * x), // ρ''(s)
-            ]
+            if s < 1e-6 * self.scale2 {
+                // ρ'(s) = c·sin(x/c)/(2x) and ρ''(s) = (x·cos(x/c)-c·sin(x/c))/(4x³)
+                // both hit 0/0 as x→0 and lose precision to cancellation well
+                // before that (two O(x) terms agreeing to O(x³)); use the Taylor
+                // series in s near the origin instead. Matches the closed form's
+                // own analytic limit: ρ'(0) = 1/2, not the 0 the removable
+                // singularity naively returns.
+                let rho_prime = 0.5 - s / (12.0 * self.scale2);
+                let rho_double_prime =
+                    -1.0 / (12.0 * self.scale2) + s / (120.0 * self.scale2 * self.scale2);
+                [rho, rho_prime, rho_double_prime]
+            } else {
+                let sin_val = arg.sin();
+                let cos_val = arg.cos();
+
+                [
+                    rho,
+                    self.scale * sin_val / (2.0 * x), // ρ'(s) = c·sin(x/c)/(2x)
+                    (x * cos_val - self.scale * sin_val) / (4.0 * x * x * x), // ρ''(s)
+                ]
+            }
         }
+    }
+}
+
+/// `1 − exp(−u)·(1 + u)` for `u ≥ 0`, accurate for small `u`.
+///
+/// The direct expression cancels down to `≈ u²/2` and rounds to 0 once
+/// `u²/2 ≲ 1e-16` (GH-87). Below `u = 0.1` the alternating series
+/// `Σ (−1)^k (k − 1) u^k / k!, k ≥ 2` has truncation error under 1e-16 relative.
+#[inline]
+fn one_minus_exp_neg_u_times_one_plus_u(u: f64, exp_neg_u: f64) -> f64 {
+    if u < 0.1 {
+        let mut u_over_fact = 0.5 * u * u;
+        let mut sum = 0.0;
+        let mut sign = 1.0;
+        for k in 2..=12 {
+            sum += sign * f64::from(k - 1) * u_over_fact;
+            sign = -sign;
+            u_over_fact *= u / f64::from(k + 1);
+        }
+        sum
+    } else {
+        1.0 - exp_neg_u * (1.0 + u)
     }
 }
 
@@ -1160,7 +1217,7 @@ impl LossFunction for RamsayEaLoss {
         let exp_term = (-ax).exp();
 
         // ρ(s) = a⁻² * (1 - exp(-a|x|) * (1 + a|x|))
-        let rho = self.inv_scale2 * (1.0 - exp_term * (1.0 + ax));
+        let rho = self.inv_scale2 * one_minus_exp_neg_u_times_one_plus_u(ax, exp_term);
 
         // ρ'(s) = (1/2) * exp(-a|x|)
         let rho_prime = 0.5 * exp_term;
@@ -1329,8 +1386,22 @@ impl LossFunction for LpNormLoss {
         let exp_rho_prime = exp_rho - 1.0;
         let exp_rho_double_prime = exp_rho_prime - 1.0;
 
+        // (s+ε)^(p/2) - ε^(p/2) = ε^(p/2) * (exp((p/2)*ln(1 + s/ε)) - 1)
+        // avoids cancellation for s ≪ ε; guard against 0 * inf for extreme p (GH-87).
+        let eps_pow = ORIGIN_SMOOTHING_EPS.powf(exp_rho);
+        let rho = if s < ORIGIN_SMOOTHING_EPS && eps_pow > 0.0 {
+            let exponent = exp_rho * (s / ORIGIN_SMOOTHING_EPS).ln_1p();
+            if exponent < 700.0 {
+                eps_pow * exponent.exp_m1()
+            } else {
+                shifted.powf(exp_rho) - eps_pow
+            }
+        } else {
+            shifted.powf(exp_rho) - eps_pow
+        };
+
         [
-            shifted.powf(exp_rho) - ORIGIN_SMOOTHING_EPS.powf(exp_rho), // ρ(s) = (s+ε)^(p/2) - ε^(p/2)
+            rho,                                                          // ρ(s) = (s+ε)^(p/2) - ε^(p/2)
             exp_rho * shifted.powf(exp_rho_prime), // ρ'(s) = (p/2) * (s+ε)^(p/2-1)
             exp_rho * exp_rho_prime * shifted.powf(exp_rho_double_prime), // ρ''(s)
         ]
@@ -1432,7 +1503,7 @@ impl LossFunction for BarronGeneralLoss {
         // general formula directly at α = 0 is a 0/0 indeterminate form.
         if self.alpha.abs() < 1e-6 {
             let inner = s / (2.0 * c2) + 1.0;
-            let rho = inner.ln();
+            let rho = (s / (2.0 * c2)).ln_1p();
             let rho_prime = 1.0 / (2.0 * c2 * inner);
             let rho_double_prime = -1.0 / (4.0 * c2 * c2 * inner * inner);
             return [rho, rho_prime, rho_double_prime];
@@ -1455,10 +1526,13 @@ impl LossFunction for BarronGeneralLoss {
         // the previous `|α|`-based normalization, which could go negative
         // for α < 0.)
         let b = (self.alpha - 2.0).abs();
-        let inner = s / (c2 * b) + 1.0;
+        let u = s / (c2 * b);
+        let inner = u + 1.0;
         let half_alpha = self.alpha / 2.0;
 
-        let rho = (b / self.alpha) * (inner.powf(half_alpha) - 1.0);
+        // (1 + u)^(α/2) - 1 = exp((α/2) * ln(1 + u)) - 1 avoids cancellation
+        // when u ≲ 1e-16 or |α| is small (GH-87).
+        let rho = (b / self.alpha) * (half_alpha * u.ln_1p()).exp_m1();
         let rho_prime = inner.powf(half_alpha - 1.0) / (2.0 * c2);
         let sign = if self.alpha > 2.0 { 1.0 } else { -1.0 };
         let rho_double_prime = sign * inner.powf(half_alpha - 2.0) / (4.0 * c2 * c2);
@@ -1553,9 +1627,8 @@ impl TDistributionLoss {
 impl LossFunction for TDistributionLoss {
     #[inline]
     fn evaluate(&self, s: f64) -> [f64; 3] {
-        // ρ(s) = (ν + 1)/2 · log(1 + s/ν)
-        let inner = 1.0 + s / self.nu;
-        let rho = self.half_nu_plus_1 * inner.ln();
+        // ρ(s) = (ν + 1)/2 · log(1 + s/ν), via ln_1p so tiny s keeps its precision (GH-87)
+        let rho = self.half_nu_plus_1 * (s / self.nu).ln_1p();
 
         // ρ'(s) = (ν + 1)/(2(ν + s))
         let denom = self.nu + s;
@@ -2162,10 +2235,10 @@ mod tests {
     fn test_fair_loss() -> TestResult {
         let loss = FairLoss::new(1.3999)?;
 
-        // Test at s = 0 (special case handling)
+        // Test at s = 0 (analytic limits: lim_{s→0+} c/(2(c+√s)) = 0.5)
         let [rho, rho_prime, rho_double_prime] = loss.evaluate(0.0);
         assert_eq!(rho, 0.0);
-        assert_eq!(rho_prime, 1.0);
+        assert_eq!(rho_prime, 0.5);
         assert_eq!(rho_double_prime, 0.0);
 
         // Test inlier region (s = 1.0)
