@@ -8,12 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
-- **Robust-loss costs no longer round to zero near an exact fit (GH-87).** `CauchyLoss`,
-  `TDistributionLoss` and `BarronGeneralLoss` (α → 0) computed `ln(1 + x)`, which is exactly 0
-  for `x` below about 1e-16, so a perfect fit made Levenberg-Marquardt stop with
-  `StalledNoProgress` (13 iterations, error 3e-9) instead of converging. They now use `ln_1p`.
-  `FairLoss` evaluated `u − ln(1 + u)` as a difference that cancels for small `u` (1e-12 in `s`
-  gave a 1.6e-4 relative error); it now sums the series below `u = 0.01`.
+- **Robust-loss costs no longer round to zero near an exact fit (GH-87).** Cancellation in
+  `ln(1 + x)`, `1 - exp(-x)`, `1 - cos(θ)`, and `(1 + x)^p - 1` rounded `ρ(s)` to 0 for small
+  squared residuals (below about 1e-16), making Levenberg-Marquardt stop with `StalledNoProgress`
+  (13 iterations, error 3e-9) instead of converging. `CauchyLoss`, `TDistributionLoss`, and
+  `BarronGeneralLoss` (α → 0) now use `ln_1p`; general `BarronGeneralLoss` uses
+  `exp_m1(α/2 · ln_1p(u))`; `WelschLoss` uses `exp_m1`; `TukeyBiweightLoss` uses the factored
+  polynomial `(s/6)(1 + (1 − u) + (1 − u)²)`; `AndrewsWaveLoss` uses the half-angle identity
+  `2 sin²(θ/2)` and a scale-normalized small-`s` threshold (`1e-6 · c²`); `RamsayEaLoss` sums its
+  small-`u` series below `u = 0.1`; `FairLoss` sums its small-`u` series below `u = 0.01` and
+  drops the 2× discontinuity at `s < f64::EPSILON` (returning `[0.0, 0.5, 0.0]` at `s <= 0.0`);
+  and `L1Loss` / `LpNormLoss` use cancellation-free small-`s` forms (rationalized difference and
+  `ε^(p/2) · exp_m1(p/2 · ln_1p(s/ε))`).
 
 ## [1.7.0] - 2026-12-04
 
